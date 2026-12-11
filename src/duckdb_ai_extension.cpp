@@ -4,6 +4,7 @@
 #include "duckdb_ai_provider.hpp"
 #include "duckdb_ai_json.hpp"
 #include "yyjson.hpp"
+#include "fmt/format.h"
 
 #include "duckdb.hpp"
 #include "duckdb/catalog/catalog.hpp"
@@ -8761,19 +8762,19 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 		plan.count = plan.ranges.size();
 	}
 
+	// Pass uint64_t directly to fmt. DuckDB's printf-style formatter can sign-extend
+	// unsigned long long to 128 bits on Linux, adding 16 leading f's to a high-bit hash.
 	plan.source_id = settings.source_id;
 	if (plan.source_id.empty()) {
-		plan.source_id = StringUtil::Format("source_%016llx", static_cast<unsigned long long>(StableTextHash(input)));
+		plan.source_id = duckdb_fmt::format("source_{:016x}", StableTextHash(input));
 	}
-	// Hash the same bytes incrementally, avoiding a second document-sized string. A corrected
-	// sequence needs distinct IDs so a stored vector cannot silently refer to different text.
+	// Preserve the six decimal places of the original settings string in every locale.
 	auto hash = StableTextHash(input, StableTextHash(plan.source_id + "|"));
-	hash = StableTextHash(
-	    "|" + settings.strategy + "|" + std::to_string(size) + "|" + std::to_string(settings.overlap_percent), hash);
+	hash = StableTextHash(duckdb_fmt::format("|{}|{}|{:.6f}", settings.strategy, size, settings.overlap_percent), hash);
 	if (skipped_duplicate) {
 		hash = StableTextHash("|distinct-ends", hash);
 	}
-	plan.id_prefix = StringUtil::Format("%s:%016llx:", plan.source_id, static_cast<unsigned long long>(hash));
+	plan.id_prefix = duckdb_fmt::format("{}:{:016x}:", plan.source_id, hash);
 	return plan;
 }
 

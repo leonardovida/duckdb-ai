@@ -965,6 +965,12 @@ and `NULL` input return zero rows. Every chunk adds new text. If a recursive
 split would repeat only the previous paragraph or page ending, the next
 chunk starts after that break.
 
+When upgrading to 0.10.0, refresh stored chunks and vectors together for
+documents with overlap-only chunks or old platform-specific IDs. Generated
+hashes now have exactly 16 lowercase hex digits. Older Linux builds could
+produce 32 digits and older builds could format overlap differently under
+a non-English numeric locale.
+
 Example:
 
 ```sql

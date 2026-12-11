@@ -38,11 +38,16 @@ include SQL API changes and patch versions should preserve the SQL API.
   cached entry produces a diagnostic and is evicted.
 - Chunking materializes text as DuckDB consumes it. Recursive chunking skips
   chunks that repeat only the previous overlap. Documents affected by that
-  correction receive new chunk IDs. Rebuild their stored chunks and vectors
-  together. Other IDs stay unchanged. Empty documents skip enrichment.
+  correction receive new chunk IDs. Generated hashes now use exactly 16
+  hex digits across platforms. Rebuild stored chunks and vectors together
+  if affected by duplicate chunks, sign-extended 32-digit hashes or a
+  locale-specific decimal separator in the old IDs. Empty documents skip
+  enrichment.
 - The resumable enrichment example skips usage snapshots on no-op reruns.
 - Local builds on a DuckDB release tag now use its version for extension
   downloads, so the Quack smoke test can find matching binaries.
+- Updated the documentation site's dependencies. Building the site requires
+  Node.js 20.19 or later.
 
 ## 0.9.3 - 2026-11-17
 
