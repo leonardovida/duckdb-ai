@@ -50,7 +50,14 @@ def run(duckdb_path):
                 self.reply({"data": [{"index": 0, "embedding": [1.0, 0.0]}]})
                 return
             system = body["messages"][0]["content"] if body["messages"][0]["role"] == "system" else ""
-            if "labels:" in system:
+            if body["messages"][-1]["content"] == "bad":
+                self.reply({"error": {"message": "no output"}})
+                return
+            if body["model"] == "score-test":
+                content = '{"score":0.65}'
+            elif body["model"] == "filter-test":
+                content = "true"
+            elif "labels:" in system:
                 content = system.split("labels: ", 1)[1].split(", ")[0].strip('"').rstrip(".")
                 if "JSON array" in system:
                     content = json.dumps([content])
@@ -102,6 +109,55 @@ def run(duckdb_path):
         return requests[-1]
 
     try:
+        # Project several fields from a materialized result and retry only a failed row.
+        requests.clear()
+        rows = query(
+            """
+            CREATE TEMP TABLE attempts AS
+            SELECT i, ai_complete(t, m, return_result := true) AS r
+            FROM (VALUES (1,'hello','a'), (2,'bad','b'), (3,NULL,'c'), (4,'hi','d')) v(i,t,m);
+            CREATE TEMP TABLE retried AS
+            SELECT i, ai_complete('retry', r.model, return_result := true) AS r
+            FROM attempts WHERE r.error IS NOT NULL;
+            SELECT i, r.value AS v, r.error IS NOT NULL AS failed, r.provider AS provider, r.model AS model,
+                   (SELECT count(*) FROM retried) AS retried FROM attempts ORDER BY i;
+        """
+        )
+        assert len(requests) == 4 and requests[-1]["model"] == "b", requests
+        assert [r["v"] for r in rows] == ["ok:hello", None, None, "ok:hi"], rows
+        assert [r["failed"] for r in rows] == [False, True, False, False], rows
+        assert [r["model"] for r in rows] == ["a", "b", None, "d"] and rows[0]["retried"] == 1, rows
+
+        for call, expected in (
+            (f"ai_extract_record('x', '{SCHEMA}'", {"a": "mock"}),
+            ("ai_complete_json('x'", '{"a": "mock"}'),
+            ("ai_classify('x', ['one','two']", "one"),
+            ("ai_classify_labels('x', ['one','two']", ["one"]),
+            ("ai_score('x', 'score', model := 'score-test'", 0.65),
+            ("ai_filter('x', 'filter', model := 'filter-test'", True),
+            ("ai_summarize('x'", "ok:Text:\nx"),
+        ):
+            requests.clear()
+            row = record(call + ", return_result := true)")
+            assert row["value"] == expected and row["error"] is None and row["provider"] == "openai", (call, row)
+            assert len(requests) == 1, (call, requests)
+
+        requests.clear()
+        native = record(
+            """ai_provider_call('{"model":"native-test","messages":[{"role":"user","content":"x"}]}',
+                          provider := 'openai', return_result := true)"""
+        )
+        assert native["model"] == "native-test" and native["error"] is None and len(requests) == 1, native
+        assert json.loads(native["value"])["choices"][0]["message"]["content"] == "ok:x"
+        rows = query(
+            f"""
+            CREATE TEMP TABLE records AS SELECT ai_extract_record(t, '{SCHEMA}', return_result := true) r
+            FROM (VALUES ('ok'), ('bad'), (NULL)) x(t);
+            SELECT count(r) AS attempted, count(r.value.a) AS valid, count(r.error) AS failures FROM records;
+        """
+        )
+        assert rows == [{"attempted": 2, "valid": 1, "failures": 1}], rows
+
         # Columns and macro parameters in positional slots are values, not option names.
         assert (
             last_request("SELECT ai_complete(p, m) FROM (VALUES ('hi', 'col-model')) v(p, m);")["model"] == "col-model"

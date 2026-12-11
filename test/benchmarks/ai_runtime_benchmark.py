@@ -130,10 +130,12 @@ def benchmark_sql(rows: int, workload: str, base_url: str) -> str:
 
 def run_case(duckdb_path: Path, base_url: str, workload: str, rows: int):
     BenchmarkProviderHandler.reset()
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", "OPENAI_"))}
+    env.update(OPENAI_API_KEY="benchmark-key", DUCKDB_AI_ALLOWED_HOSTS="127.0.0.1")
     process = subprocess.Popen(
         [str(duckdb_path), "-csv", "-noheader", "-c", benchmark_sql(rows, workload, base_url)],
         cwd=repo_root(),
-        env={**os.environ, "OPENAI_API_KEY": "benchmark-key"},
+        env=env,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,

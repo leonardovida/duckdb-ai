@@ -47,6 +47,26 @@ WHERE starts_with(function_name, 'ai_')
 ORDER BY function_name;
 ```
 
+## Preview a request without a model
+
+After loading `ai`, try this query before setting up a provider. It splits a
+ticket at the sentence boundary and shows the JSON for each individual input.
+It runs locally without an API key or a running model.
+
+```sql
+SELECT chunk_index, chunk,
+       ai_embedding_request_json(chunk, provider := 'ollama',
+                                 model := 'nomic-embed-text') AS request_body
+FROM ai_generate_chunks('My invoice was wrong. Please refund it.',
+                        chunk_size := 24, overlap_percent := 0)
+ORDER BY chunk_index;
+```
+
+You should see two rows. The first request body is
+`{"model":"nomic-embed-text","input":"My invoice was wrong."}`.
+When you switch to `ai_embed`, the extension can send several inputs in one
+request.
+
 ## First query
 
 With [Ollama](https://ollama.com/download) running locally and a model pulled

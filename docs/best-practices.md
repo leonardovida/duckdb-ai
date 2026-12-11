@@ -22,7 +22,7 @@ Use the most constrained provider that fits the job:
 | OpenAI-compatible gateways, vLLM, LM Studio, LiteLLM, or local Ollama `/v1` | `openai_compatible` or `local` | Uses the common chat-completions request shape. |
 | Local llama.cpp `llama-server` | `llamacpp` or `llama.cpp` | Talks to `http://localhost:8080/v1` out of the box; the server answers with its loaded model. |
 | PII redaction where raw text should stay local | `openai_privacy_filter` with local hosting | Sends raw text to a dedicated redaction service instead of a general chat model. |
-| Fixed-choice questions at high volume (routing, triage, moderation) | A decision model through `ai_decide`: `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, or `systemone` | Returns labels with confidences and probabilities instead of text, and answers several questions in one request. |
+| Fixed-choice questions at high volume (routing, triage, moderation) | A decision model through `ai_decide`: `openai`, `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, or `systemone` | Returns labels with confidences and probabilities instead of text, and answers several questions in one request. |
 | PII redaction shared across teams | `openai_privacy_filter` with a private cloud service | Centralizes deployment, auth, scaling, and audit controls while preserving the dedicated redaction contract. |
 
 `ai_redact` behaves differently for `openai_privacy_filter`: it sends the raw
@@ -260,8 +260,13 @@ certificate.
 
 ## Control cost and throughput
 
-Provider calls happen per row unless you aggregate or pre-filter first. Reduce
-cost and latency by:
+A completion typically sends one request per row. Embedding functions can
+pack many inputs into one HTTP request, including when a model column
+alternates between models. Batching saves round trips. Token charges still
+depend on how much text you send. Check `request_attempts` in
+`ai_usage_totals()` for transport attempts, including retries.
+
+To reduce cost and latency, start with these steps.
 
 - Filtering rows before AI calls.
 - Deduplicating repeated input text.

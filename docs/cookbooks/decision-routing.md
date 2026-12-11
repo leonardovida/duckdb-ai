@@ -19,7 +19,7 @@ in a review table.
 
 - A decision model. The examples use the local Ollama model `nimble`, which
   needs Ollama 0.35 or later and `ollama pull nimble`. To use another decision
-  provider (`typesafe`, `cloudflare`, `perplexity` or `systemone`), change
+  provider (`openai`, `typesafe`, `cloudflare`, `perplexity` or `systemone`), change
   `provider` and `model`. See [decision models](../provider-guides.md#decision-models).
 - A chat model for the fallback step. The examples use OpenAI `gpt-5.6-luna`,
   so set `OPENAI_API_KEY` in the environment before starting DuckDB.
@@ -33,7 +33,7 @@ in a review table.
 | Several questions about one row | One request answers all of them | One request per function call, or one JSON Schema with several fields |
 | Confidence for a threshold | Yes | No |
 | Free text, such as a reason or a summary | No | Yes |
-| Providers | `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, `systemone` | Any completion provider |
+| Providers | `openai`, `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, `systemone` | Any completion provider |
 
 Use a decision model for fixed-choice questions at volume, when you want to set
 your own threshold. Use a chat model when you need an explanation or other free
@@ -76,12 +76,12 @@ SELECT
         },
         provider := 'ollama',
         model := 'nimble',
-        on_error := 'null'
-    ) AS decision
+        return_result := true
+    ) AS result
 FROM support_tickets;
 ```
 
-Result: `decision` is a
+The decision is in `result.value`. Check `result.error` for failed calls. The value is a
 `STRUCT(team VARCHAR, team_confidence DOUBLE, severity DOUBLE, severity_confidence DOUBLE, urgent DOUBLE)`:
 
 | Field | Meaning |
@@ -110,13 +110,14 @@ SET VARIABLE min_team_confidence = 0.8;
 CREATE OR REPLACE TABLE route_assignments AS
 SELECT
     ticket_id,
-    decision.team AS team,
-    decision.team_confidence AS team_confidence,
-    decision.severity AS severity,
-    decision.urgent AS urgent_probability,
+    result.error AS decision_error,
+    result.value.team AS team,
+    result.value.team_confidence AS team_confidence,
+    result.value.severity AS severity,
+    result.value.urgent AS urgent_probability,
     CASE
-        WHEN decision IS NULL THEN 'review'
-        WHEN decision.team_confidence >= getvariable('min_team_confidence') THEN 'auto'
+        WHEN result IS NULL OR result.error IS NOT NULL THEN 'review'
+        WHEN result.value.team_confidence >= getvariable('min_team_confidence') THEN 'auto'
         ELSE 'fallback'
     END AS route
 FROM route_decisions;
@@ -201,6 +202,7 @@ CREATE OR REPLACE TABLE route_review AS
 SELECT
     r.ticket_id,
     r.route,
+    r.decision_error,
     r.team AS decision_team,
     r.team_confidence,
     r.urgent_probability,
@@ -236,11 +238,9 @@ message in the `error` column of `ai_usage()`.
 
 ## Limits
 
-- **No capture mode.** `on_error` accepts only `'fail'` (the default) and
-  `'null'`. A NULL `decision` does not say why: a NULL input also returns NULL.
-  Read the reason from `ai_usage()` rows with `function_name = 'ai_decide'` and
-  `status = 'error'`.
-- **One request per row, except TypeSafe.** `ollama`, `cloudflare`,
+- With `return_result := true`, `result IS NULL` means the input was
+  skipped. Use `result.error IS NOT NULL` to select failed rows for retry.
+- **One request per row, except TypeSafe.** `openai`, `ollama`, `cloudflare`,
   `perplexity` and `systemone` send one request per non-NULL row, run
   concurrently up to `max_concurrent_requests`. Only `typesafe` batches rows,
   up to 32 per request (`batch_size`). See [typed decisions](jev-decisions.md).

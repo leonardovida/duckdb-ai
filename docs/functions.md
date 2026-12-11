@@ -48,7 +48,7 @@ FROM ai_usage();
 | Function | Type | Description |
 | --- | --- | --- |
 | `ai_complete(prompt[, model[, provider]])` | Scalar | Calls a completion model and returns text. |
-| `ai_decide(state, questions[, ...])` | Scalar | Answers typed questions with a decision model (Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
+| `ai_decide(state, questions[, ...])` | Scalar | Answers typed questions with a decision model (OpenAI, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
 | `ai_jev(text, questions[, ...])` | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
 | `ai_provider_call(request_json, provider := ...)` | Scalar | Sends a native JSON body and returns full JSON or buffered SSE events. |
 | `ai_try_complete(prompt[, model[, provider]])` | Scalar | Calls a completion model and returns `STRUCT(response, error)` for row-level failure capture. |
@@ -100,7 +100,55 @@ FROM ai_usage();
 | `ai_provision_endpoint(profile[, ...])` | Table | Dry-runs or explicitly submits guarded asynchronous endpoint provisioning. |
 | `ai_endpoint_status(operation_id)` | Table | Returns the current normalized endpoint operation status. |
 | `ai_deprovision_endpoint(profile)` | Table | Explicitly submits asynchronous endpoint deprovisioning. |
+| `ai_model_catalog()` | Table | Lists built-in models by provider and task, including defaults and known prices. |
+| `ai_decision_request_json(state, questions[, ...])` | Scalar | Previews a single decision request locally. |
 | `ai_model_prices()` | Table | Returns the built-in provider/model pricing catalog. |
+
+## Pipeline results
+
+Pass `return_result := true` to keep the normal SQL value and capture a
+diagnostic on each failed row. This is a constant option. It works with
+`ai_decide`, `ai_jev`, `ai_complete`, `ai_complete_json`, `ai_provider_call`,
+`ai_extract_record`, `ai_embed`, `ai_similarity`, `ai_score`, `ai_rerank`,
+`ai_classify`, `ai_classify_labels`, `ai_filter`, `ai_summarize`, `ai_sentiment`,
+`ai_translate`, `ai_fix_grammar`, `ai_redact`, `ai_extract` and `ai_sql`.
+
+The result is `STRUCT(value T, error VARCHAR, provider VARCHAR, model VARCHAR)`.
+`T` is the function's normal return type, including lists and nested records.
+Read `r.value.team` for a decision, `r.value[1]` for an embedding or
+`r.value` for a boolean. Provider and model identify the requested route,
+including an alias if used. They may be unavailable on configuration errors.
+
+| Condition | How to select it | Meaning |
+| --- | --- | --- |
+| Skipped | `r IS NULL` | A required input was NULL. No request was made for this row. |
+| Failed | `r.error IS NOT NULL` | Configuration, request or output validation failed. The value is NULL. |
+| Succeeded | `r IS NOT NULL AND r.error IS NULL` | Use the typed value. False, zero and empty lists are valid results. |
+
+Materialize once before projecting multiple fields or retrying failed rows.
+Each model function is volatile. Repeating the expression can repeat charges.
+
+```sql
+CREATE TEMP TABLE triage AS
+SELECT ticket_id, ai_decide(body, {
+    team: MAP {'billing': 'Charges and refunds', 'support': 'Other requests'},
+    refund: 'Is the customer asking for a refund?'
+}, provider := 'openai', return_result := true) AS r
+FROM support_tickets;
+
+SELECT ticket_id, r.value.team, r.value.refund, r.model
+FROM triage WHERE r IS NOT NULL AND r.error IS NULL;
+
+SELECT ticket_id, r.provider, r.error FROM triage WHERE r.error IS NOT NULL;
+```
+
+This option overrides the session error policy. Choose either `return_result`
+or a per-call `on_error` or `fail_on_error` option. Invalid SQL arguments
+still fail at bind time. Interrupts and execution deadlines stop the query.
+A failed packed request can affect multiple rows. Error messages may contain
+provider output, so apply the same access controls as for source data.
+Existing calls, including `ai_try_complete` and `ai_classify_result`, retain
+their original return types.
 
 ## Native provider JSON
 
@@ -115,7 +163,10 @@ SQL model, temperature, token-limit, system or response-format options. Duplicat
 top-level fields and credential fields are rejected. Credentials belong in
 DuckDB secrets or environment variables.
 
-`api` accepts `chat`, `messages`, `responses`, `embeddings`, `rerank` and `fim`.
+`api` accepts `chat`, `messages`, `responses`, `embeddings`, `rerank`, `fim` and
+`decisions`. Use `decisions` with OpenAI, Perplexity or Cloudflare for native
+schemas, such as Perplexity `locate` questions or Cloudflare Clairic `fields`.
+Cloudflare returns its inner `result` object after the success check.
 For non-chat APIs, set `base_url` (or secret BASE_URL) to the **complete endpoint**;
 no path is appended. This supports regional and workspace-specific endpoints.
 TypeSafe Jev uses its native `/systemone` endpoint automatically with
@@ -167,6 +218,23 @@ continues to return final text. See [native APIs for reasoning providers](provid
 
 ## Completion functions
 
+#### `ai_decision_request_json(state, questions[, ...])`
+
+Constructs the single-row request body for `ai_decide` without a key, HTTP
+request or usage event. Use the same questions, profile, model, provider and
+byte limit as the real call. The preview contains the input text. TypeSafe
+uses the first row's answer keys here and may pack multiple rows at execution.
+
+```sql
+SELECT ai_decision_request_json(
+    'I was charged twice.', {refund: 'Does the customer want a refund?'},
+    provider := 'openai'
+);
+```
+
+Returns `VARCHAR` containing the provider JSON, or NULL for a NULL input.
+The preview checks the request shape, not whether an account has access.
+
 #### `ai_decide(state, questions[, ...])`
 
 Description: Answers named, typed questions about each row with a decision
@@ -178,14 +246,18 @@ every supported provider:
 
 | Provider | Models | Endpoint | Credentials |
 | --- | --- | --- | --- |
-| `typesafe` (alias `jev`) | `jev-latest` (default), `jev-1.13.0` | `/v1/systemone` | `TYPESAFE_API_KEY` |
-| `cloudflare` | `clef` (default), `clef-flash` | Workers AI `/ai/run/@cf/cloudflare/<model>` | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` |
-| `perplexity` | `pplx-decider-v1.1-27b` (default), `pplx-decider-v1-27b` | `/v1/decisions` | `PERPLEXITY_API_KEY` |
-| `ollama` | `nimble` (default), `tev1`, `tev1:0.8b` | local `/v1/systemone` (Ollama 0.35 or later) | none |
+| `openai` | `gpt-6-luna` | `/v1/decisions` | `OPENAI_API_KEY` |
+| `typesafe` (alias `jev`) | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` | `/v1/systemone` | `TYPESAFE_API_KEY` |
+| `cloudflare` | `clef` (default), `clef-2`, `clef-omni`, `clef-flash` | Workers AI `/ai/run/@cf/cloudflare/<model>` | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` |
+| `perplexity` | `pplx-decider-v1.1-27b` (default), `pplx-decider-v1.3`, `pplx-decider-flash-v1.3` | `/v1/decisions` | `PERPLEXITY_API_KEY` |
+| `ollama` | `nimble` (default), `nimble-v3`, `d3`, `tev1` and others | local `/v1/systemone` (Ollama 0.35 or later) | none |
 | `systemone` | any; `model` is required | `<base_url>/v1/systemone` | optional `SYSTEMONE_API_KEY` |
 
-OpenAI's Decisions API is not supported until OpenAI publishes its request
-schema.
+Use `SELECT * FROM ai_model_catalog() WHERE task = 'decision'` for the
+built-in list. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)
+accepts up to 400 questions and requires at least two choices. An OpenAI refusal
+fails the row, preserving the all-or-nothing contract for its typed answers.
+Use `ai_provider_call` if you need to inspect partial answers.
 
 Example:
 
@@ -216,6 +288,7 @@ result field name. Its value selects the question type:
 
 | Value | Question | Result fields |
 | --- | --- | --- |
+| `'Is a refund requested?'` | Yes/no question in plain language | `<field> DOUBLE`, the probability of yes |
 | `MAP {'label': 'description', ...}` | Choice among 1 to 255 labels | `<field> VARCHAR`, the chosen label, and `<field>_confidence DOUBLE` |
 | `['lowest level', ..., 'highest level']` | Score over 2 to 10 ordered levels | `<field> DOUBLE`, the level index from 0 to levels minus 1, and `<field>_confidence DOUBLE` |
 | `MAP {'true': 'yes criterion', 'false': 'no criterion'}` | Yes/no question (TypeSafe calls it a Noul) | `<field> DOUBLE`, the probability of yes |
@@ -225,7 +298,7 @@ Rules:
 
 - Questions must be constant, so the result type is known when the query is
   planned. Map keys, descriptions and list entries must be non-null strings.
-- Only a map with exactly the lowercase keys `true` and `false` is a yes/no
+- A map with exactly the lowercase keys `true` and `false` is a yes/no
   question. Other maps are choices.
 - The descriptions define the task. Field names are SQL names and are not sent
   as instructions; use `{instructions, criteria}` to add one.
@@ -262,16 +335,26 @@ limits.
 
 Errors: invalid choices, scores, probabilities and missing answers fail the
 affected request. With `on_error := 'null'`, every row in that request is
-NULL. `capture` is not supported. Retries repeat the whole request.
+NULL. To keep the reason, use [pipeline results](#pipeline-results).
+Retries repeat the whole request.
 
 | Option | Default | Behavior |
 | --- | --- | --- |
 | `provider`, `profile`, `secret` | Session provider | Select the decision provider and credentials. |
 | `model` | See above | Pin a model version to keep results stable. |
 | `base_url` | Provider default | Endpoint override; required for `systemone`. |
+| `return_result` | `false` | Keep typed answers in `r.value` and read failures in `r.error`. |
+| `include_probabilities` | `false` | Add a `<field>_probabilities MAP(VARCHAR, DOUBLE)` per choice and score. |
 | `batch_size` | `32` | Rows per TypeSafe request, from 1 to 32. No effect on other providers. |
 | `max_request_bytes` | `48000` | Request body cap, from 1024 to 1000000. |
 | `on_error` | `fail` | `fail` stops the query, `null` returns NULL for affected rows. |
+
+With `include_probabilities := true`, use `d.team_probabilities['billing']`
+or `d.severity_probabilities['1']`. Choice keys are the original labels.
+Score keys are zero-based level indexes as strings. A missing distribution
+returns NULL. A malformed distribution fails the request. A yes/no answer
+is already a probability. Provider confidence may differ from the winning
+probability. Re-evaluate thresholds on labeled rows when switching models.
 
 The transport options `timeout_seconds`, `retry_count`, `retry_backoff_ms`,
 `max_concurrent_requests`, `min_request_interval_ms`, `token_limit_per_minute`,
@@ -283,15 +366,14 @@ Save results with `CREATE TABLE ... AS SELECT ...` before reading several
 fields or exporting them. See [typed decisions](cookbooks/jev-decisions.md)
 for a table-to-Parquet workflow and
 [route rows by decision confidence](cookbooks/decision-routing.md) for
-thresholds and fallbacks. Use `ai_provider_call` for the raw probability
-distribution and resolved model metadata.
+thresholds and fallbacks. Use `ai_provider_call` for the native response.
 
 #### `ai_jev(text, questions[, ...])`
 
 Description: `ai_jev(text, questions, ...)` is
 `ai_decide(text, questions, provider := 'typesafe', ...)`. It does not accept
 the `{instructions, criteria}` form or the `provider`, `profile` and
-`secret_name` options. Existing queries keep working unchanged, and
+`secret_name` options or the plain-language yes/no shorthand. Existing queries keep working unchanged, and
 `ai_usage()` records its events as `ai_jev`.
 
 Example:
@@ -465,6 +547,11 @@ Result: `VARCHAR` containing provider request JSON
 #### `ai_embed(text[, model[, provider]])`
 
 Description: Calls an embedding provider and returns a DuckDB list of doubles.
+A model or provider column can vary by row. Inputs with matching options
+are packed together, and each vector is returned to its original row.
+With `on_error := 'null'`, a local input-limit violation affects that input
+only. A failed provider request affects the inputs in that request. See
+[embedding request packing](runtime-behavior.md#embedding-request-packing).
 
 Example:
 
@@ -504,7 +591,9 @@ Result: `VARCHAR` containing provider request JSON
 Description: Embeds both input strings with the same provider/model and returns
 cosine similarity in `[-1, 1]`. Norms are scaled to support finite coordinates
 with very large or small magnitudes. Zero-norm vectors are rejected;
-`fail_on_error := false` returns `NULL` for those failures.
+`fail_on_error := false` returns `NULL` for those failures. With
+`on_error := 'null'`, pairs that use a failed embedding return `NULL`.
+Pairs with two successful embeddings still receive scores.
 
 Example:
 
@@ -721,7 +810,9 @@ Description: Experimental single-label classification. The function embeds
 and returns locally when the best/second-best cosine margin meets the artifact
 threshold. It calls the fallback completion profile only when the artifact is
 unusable, embedding fails, or the margin is too small. Embeddings are packed and
-deduplicated by model options across each DuckDB vector chunk.
+deduplicated by model options across each DuckDB vector chunk. If one
+embedding request fails, only rows that need its vectors fall back. A fallback
+can incur an additional model charge.
 
 The `support_model` profile and `classifier_artifacts` table come from the
 [`ai_build_classifier`](#ai_build_classifiertext-labels-) example; profiles are created with
@@ -870,7 +961,15 @@ point counts. `recursive` prefers paragraph, sentence, line, then word
 boundaries. `overlap_percent` is limited to `0` through `50`; offsets are
 zero-based Unicode code points and `end_offset` is exclusive. IDs are stable for
 the same source text, source ID, strategy, size, overlap, and chunk index. Empty
-and `NULL` input return zero rows.
+and `NULL` input return zero rows. Every chunk adds new text. If a recursive
+split would repeat only the previous paragraph or page ending, the next
+chunk starts after that break.
+
+When upgrading to 0.10.0, refresh stored chunks and vectors together for
+documents with overlap-only chunks or old platform-specific IDs. Generated
+hashes now have exactly 16 lowercase hex digits. Older Linux builds could
+produce 32 digits and older builds could format overlap differently under
+a non-English numeric locale.
 
 Example:
 
@@ -912,7 +1011,7 @@ when `fail_on_error := false`.
 
 Like `ai_generate_chunks`, it accepts a column through a lateral join:
 `FROM documents AS d, ai_prep_search(d.body, title := d.title)`. With
-`enrich := true`, each document costs one completion request.
+`enrich := true`, each nonempty document costs one completion request.
 
 Example:
 
@@ -1413,6 +1512,31 @@ Set `DUCKDB_AI_CONTROL_PLANE_URL` for applied operations and optionally
 columns are `operation_id`, `status`, `endpoint_url`,
 `estimated_hourly_cost_usd`, `action_required`, and `response`.
 
+#### `ai_model_catalog()`
+
+Lists built-in provider defaults, priced models and known local decision
+models without reading credentials or contacting a provider. The catalog
+is a snapshot. It does not show account entitlements or installed Ollama
+models. You can still supply other compatible model IDs. Use `ai_models()`
+for external model profiles created in this database.
+
+```sql
+SELECT provider, model, task, is_default, max_batch_rows,
+       input_token_price_per_million
+FROM ai_model_catalog()
+WHERE task = 'decision'
+ORDER BY provider, is_default DESC, model;
+```
+
+Columns are `provider`, `model`, `task`, `is_default`, `max_batch_rows`,
+`input_token_price_per_million`, `output_token_price_per_million`,
+`source_url` and `last_reviewed`. Tasks are `completion`, `embedding`,
+`decision`, `fields` and `redaction`. A default is the extension fallback
+before session or environment overrides. The row cap applies to decisions
+only. A NULL price means unknown or inapplicable. Rates are USD per million
+tokens. For context windows, special rates and other conditions, consult the
+linked source and `ai_model_prices()`.
+
 #### `ai_model_prices()`
 
 Description: Returns the small built-in provider/model pricing catalog used by
@@ -1437,6 +1561,7 @@ not from direct API key arguments.
 
 | Option | Type | Applies to | Description |
 | --- | --- | --- | --- |
+| `return_result` | `BOOLEAN` | [Supported row functions](#pipeline-results) | Return a typed value, error, provider and model. Default `false`. |
 | `model` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider model name. |
 | `provider` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider name or alias. |
 | `profile`, `secret`, `secret_name` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | DuckDB secret name or profile. |
@@ -1454,7 +1579,7 @@ not from direct API key arguments.
 | `cache` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Enables the current database instance's in-memory response cache for successful provider responses. |
 | `cache_ttl_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Optional response-cache expiration from 0 to 31536000 seconds. `0` means entries do not expire by age. The `DUCKDB_AI_CACHE_TTL_SECONDS` environment variable sets the default. |
 | `cache_max_entries` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Maximum in-memory response-cache entries from 0 to 1000000. `0` disables response-cache storage. The `DUCKDB_AI_CACHE_MAX_ENTRIES` environment variable sets the default. |
-| `prompt_cache` | `BOOLEAN` | Completion, task wrappers, and SQL assistant | Emits provider-side prompt-cache controls where supported. OpenAI requests include a stable `prompt_cache_key`; GPT-5.6 requests also mark the stable system-message prefix with an explicit cache breakpoint. Anthropic requests attach ephemeral cache control to the system prompt; xAI requests send `x-grok-conv-id`. The `DUCKDB_AI_PROMPT_CACHE` environment variable enables this by default. |
+| `prompt_cache` | `BOOLEAN` | Completion, task wrappers, and SQL assistant | Emits provider-side prompt-cache controls where supported. OpenAI requests include a stable `prompt_cache_key`; GPT-5.6 and GPT-6 requests also mark the stable system-message prefix with an explicit cache breakpoint. Anthropic requests attach ephemeral cache control to the system prompt; xAI requests send `x-grok-conv-id`. The `DUCKDB_AI_PROMPT_CACHE` environment variable enables this by default. |
 | `allowed_hosts` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Comma-separated provider/logging host allowlist. Entries may be hostnames, `host:port`, full URLs, `*.example.com`, or `*`. |
 | `on_error` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Error handling mode: `fail`, `null`, or `capture`. `capture` is used by `ai_try_complete`; scalar/table functions that cannot return an error field use `NULL` behavior. |
 | `fail_on_error` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Compatibility alias: `true` maps to `on_error := 'fail'`, `false` maps to `on_error := 'null'`. |

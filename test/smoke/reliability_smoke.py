@@ -201,6 +201,23 @@ def run(duckdb, library=None):
             assert cursor == len(text) and "".join(c["text"] for c in chunks) == text
             checks += 1
 
+            # Overlap may repeat a prefix, but each chunk must cover at least one new character.
+            size = generator.randrange(1, 35)
+            overlap = generator.randrange(51)
+            for strategy in ("fixed", "recursive"):
+                chunks = execute(
+                    f"SELECT start_offset,end_offset,chunk AS text FROM ai_generate_chunks({literal(text)}, "
+                    f"chunk_size := {size}, overlap_percent := {overlap}, strategy := '{strategy}') ORDER BY chunk_index;"
+                )[-1]
+                cursor = 0
+                for chunk in chunks:
+                    start, end = int(chunk["start_offset"]), int(chunk["end_offset"])
+                    assert 0 <= cursor - start <= size * overlap // 100 and cursor < end <= start + size
+                    assert text[start:end] == chunk["text"]
+                    cursor = end
+                assert cursor == len(text)
+                checks += 1
+
         before = len(RegressionProvider.requests)
         sql = "SELECT CASE WHEN bool_and(ai_complete('return JSON:ok', cache := true, max_concurrent_requests := 4)='ok') THEN 1 ELSE error('bad concurrent result') END FROM range(128);"
         with ThreadPoolExecutor(max_workers=4) as pool:

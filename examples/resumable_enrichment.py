@@ -27,6 +27,8 @@ def main():
     args = parser.parse_args()
     if args.batch_size < 1 or not args.config_version.strip():
         parser.error("batch-size must be positive and config-version must be nonempty")
+    if not args.provider.strip() or not args.model.strip():
+        parser.error("provider and model must be nonempty")
     # Include fixed generation settings if this example is adapted to add any.
     config = json.dumps([args.provider, args.model, args.base_url, args.config_version], ensure_ascii=False)
     fingerprint = hashlib.sha256(config.encode()).hexdigest()
@@ -38,7 +40,7 @@ SELECT source_id, prompt, sha256(prompt) AS prompt_hash
 FROM read_csv({literal(args.input.resolve())}, header=true,
                types={{source_id: 'VARCHAR', prompt: 'VARCHAR'}});
 SELECT CASE WHEN count(*) != count(DISTINCT source_id)
-                 OR count(*) FILTER (WHERE source_id IS NULL OR prompt IS NULL OR source_id = '') > 0
+                 OR count(*) FILTER (WHERE source_id IS NULL OR prompt IS NULL OR trim(source_id) = '') > 0
             THEN error('input requires unique nonempty source_id and non-null prompt')
             ELSE 'input validated' END FROM job_input;
 CREATE TABLE IF NOT EXISTS enrichment_results (
@@ -69,7 +71,14 @@ INSERT OR REPLACE INTO enrichment_results
 SELECT source_id, prompt_hash, {literal(fingerprint)}, {literal(args.config_version)},
        prompt, result.response, result.error, attempts, current_timestamp
 FROM batch_results;
-INSERT INTO enrichment_batch_usage SELECT {literal(fingerprint)}, current_timestamp, * FROM ai_usage_totals();
+INSERT INTO enrichment_batch_usage (
+    config_hash, completed_at, provider_events, request_attempts, failures,
+    cache_hits, known_total_tokens, unknown_token_events
+)
+SELECT {literal(fingerprint)}, current_timestamp, provider_events, request_attempts,
+       failures, cache_hits, known_total_tokens, unknown_token_events
+FROM ai_usage_totals()
+WHERE EXISTS (SELECT 1 FROM batch_results);
 COMMIT;
 SELECT count(*) AS attempted,
        count(*) FILTER (WHERE result.error IS NULL) AS succeeded,

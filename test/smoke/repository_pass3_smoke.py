@@ -141,6 +141,11 @@ SET duckdb_ai_retry_count = 0;
         assert rows[:2] == [["true"], ["true"]] and int(rows[2][0]) >= 1, rows
         checks += 1
 
+        # There is no chunk to enrich for an empty document.
+        rows = execute("SELECT count(*) FROM ai_prep_search('', enrich := true);")
+        assert rows == [["0"]] and not Provider.requests, (rows, Provider.requests)
+        checks += 1
+
         # A reply cut at the token limit with no text block reports the limit and keeps the billed tokens.
         rows = execute(
             "SELECT (ai_try_complete('NULLLENGTH')).error;"

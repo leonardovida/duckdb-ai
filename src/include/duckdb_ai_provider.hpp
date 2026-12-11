@@ -47,6 +47,7 @@ struct CompletionOptions {
 	bool explicit_model = false;
 	bool explicit_provider = false;
 	bool explicit_base_url = false;
+	bool return_result = false;
 	std::string system_prompt;
 	std::string base_url;
 	std::string api_key;
@@ -129,6 +130,8 @@ bool ParseJevAnswer(const std::string &response, const std::string &question_key
 
 //! Parsed result from an embedding provider response.
 struct EmbeddingResult {
+	//! Set only in COLLECT mode. A failed input has no vector and must never enter a cache.
+	std::string error;
 	std::vector<double> values;
 	std::string raw_response;
 	long http_status;
@@ -199,6 +202,7 @@ struct ModelPrice {
 	std::string source_url;
 	std::string source_note;
 	std::string last_reviewed;
+	bool decision = false;
 };
 
 //! A JSON Schema property projected by ai_complete_record().
@@ -231,6 +235,13 @@ struct JsonExtractedValue {
 ProviderConfig ResolveProvider(const std::string &provider, const std::string &model);
 //! Resolve provider configuration from a full option set.
 ProviderConfig ResolveProvider(const CompletionOptions &options);
+//! For local previews and result attribution. Never returns a credential or endpoint.
+struct ModelIdentity {
+	std::string provider;
+	std::string model;
+};
+ModelIdentity DescribeModel(const CompletionOptions &options);
+
 //! Snapshot non-secret environment defaults into options once for a query bind.
 void SnapshotEnvironmentOptions(CompletionOptions &options);
 //! Normalize provider aliases such as claude -> anthropic and local -> openai_compatible.
@@ -273,10 +284,13 @@ EmbeddingResult Embed(const std::string &input, const std::string &model, const 
 EmbeddingResult Embed(const std::string &input, const CompletionOptions &options);
 //! Runs task(i) for every i below task_count and returns once all of them have finished. Tasks may run concurrently.
 using TaskRunner = std::function<void(idx_t task_count, const std::function<void(idx_t)> &task)>;
+//! Training requires every vector. Row-wise callers can instead retain successful independent requests.
+enum class EmbeddingErrorMode { THROW, COLLECT };
 //! Execute a batched embedding request from a full option set. Separate batches go through run_tasks when given, and
 //! run one after another otherwise.
 std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, const CompletionOptions &options,
-                                       const TaskRunner &run_tasks = nullptr);
+                                       const TaskRunner &run_tasks = nullptr,
+                                       EmbeddingErrorMode mode = EmbeddingErrorMode::THROW);
 //! Record an embedding served by the query-local similarity cache.
 void RecordEmbeddingCacheHit(const std::string &input, int64_t dimensions, const CompletionOptions &options);
 //! POST a JSON control-plane request to DUCKDB_AI_CONTROL_PLANE_URL.
@@ -310,6 +324,13 @@ void RecordLocalUsageEvent(ClientContext *context, const std::string &event, int
                            int64_t response_chars);
 //! Return the built-in model pricing catalog.
 std::vector<ModelPrice> ModelPrices();
+
+struct CatalogModel {
+	ModelPrice price;
+	bool is_default;
+};
+//! Offline union of provider defaults, priced models and known local decision models.
+std::vector<CatalogModel> ModelCatalog();
 //! Validate that the input is one complete JSON document.
 bool ValidateJsonDocument(const std::string &input, std::string &error);
 //! Validate a JSON document against the supported JSON Schema subset.

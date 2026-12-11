@@ -35,7 +35,7 @@ class Provider(BaseHTTPRequestHandler):
 
 def measure(binary, base_url, key_chars, entries, hits):
     env = {k: v for k, v in os.environ.items() if not k.startswith("DUCKDB_AI_")}
-    env["OPENAI_API_KEY"] = "benchmark-dummy"
+    env.update(OPENAI_API_KEY="benchmark-dummy", DUCKDB_AI_ALLOWED_HOSTS="127.0.0.1")
     prefix = "cache bound " + "x" * key_chars
 
     def query(index):

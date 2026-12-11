@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 namespace duckdb {
@@ -38,10 +39,10 @@ inline std::string EscapeJsonString(const std::string &input, bool short_backspa
 			break;
 		default:
 			if (static_cast<unsigned char>(c) < 0x20) {
-				auto value = static_cast<unsigned char>(c);
+				auto value = static_cast<uint32_t>(static_cast<unsigned char>(c));
 				out += "\\u00";
-				out.push_back(hex[(value >> 4) & 0xf]);
-				out.push_back(hex[value & 0xf]);
+				out.push_back(hex[(value >> 4U) & 0xfU]);
+				out.push_back(hex[value & 0xfU]);
 			} else {
 				out.push_back(c);
 			}

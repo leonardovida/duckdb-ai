@@ -709,7 +709,7 @@ bool EndsWith(const std::string &value, const std::string &suffix) {
 
 bool IsDecisionProtocol(const std::string &protocol) {
 	return protocol == "typesafe_jev" || protocol == "systemone" || protocol == "cloudflare_decision" ||
-	       protocol == "perplexity_decisions";
+	       protocol == "perplexity_decisions" || protocol == "openai_decisions";
 }
 
 bool StartsWith(const std::string &value, const std::string &prefix) {
@@ -920,20 +920,191 @@ bool HasEstimatedCost(double estimated_cost_usd) {
 const std::vector<ModelPrice> &BuiltinModelPrices() {
 	static const std::vector<ModelPrice> prices {
 	    {"typesafe", "jev-latest", "completion", 0.042, 0.00, "https://docs.typesafe.ai/models.md",
-	     "Jev input tokens only", "2026-09-18"},
+	     "decision model input tokens only", "2026-12-12", true},
 	    {"typesafe", "jev-preview", "completion", 0.042, 0.00, "https://docs.typesafe.ai/models.md",
-	     "Jev input tokens only", "2026-09-18"},
+	     "decision model input tokens only", "2026-12-12", true},
+	    {"typesafe", "jev-1.14.0", "completion", 0.042, 0.00, "https://docs.typesafe.ai/models.md",
+	     "decision model input tokens only", "2026-12-12", true},
 	    {"typesafe", "jev-1.13.0", "completion", 0.042, 0.00, "https://docs.typesafe.ai/models.md",
-	     "Jev input tokens only", "2026-09-18"},
-	    {"cloudflare", "clef", "completion", 0.24, 0.00, "https://developers.cloudflare.com/workers-ai/models/clef/",
-	     "Clef decision model input tokens only", "2026-10-06"},
-	    {"cloudflare", "clef-flash", "completion", 0.09, 0.00,
-	     "https://developers.cloudflare.com/workers-ai/models/clef-flash/", "Clef decision model input tokens only",
-	     "2026-10-08"},
+	     "decision model input tokens only", "2026-12-12", true},
+	    {"cloudflare", "clef", "completion", 0.24, 0.00,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "decision model input tokens only",
+	     "2026-12-12", true},
+	    {"cloudflare", "clef-2", "completion", 0.24, 0.00,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "decision model input tokens only",
+	     "2026-12-12", true},
+	    {"cloudflare", "clef-omni", "completion", 0.15, 0.00,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "decision model input tokens only",
+	     "2026-12-12", true},
+	    {"cloudflare", "clef-flash", "completion", 0.038, 0.00,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "decision model input tokens only",
+	     "2026-12-12", true},
+	    {"perplexity", "pplx-decider-v1.3", "completion", 0.02, 0.00,
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"perplexity", "pplx-decider-v1.2", "completion", 0.02, 0.00,
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"perplexity", "pplx-decider-latest", "completion", 0.02, 0.00,
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"perplexity", "pplx-decider-flash-v1.3", "completion", 0.01, 0.00,
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"perplexity", "pplx-decider-flash-v1.2", "completion", 0.01, 0.00,
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"perplexity", "pplx-decider-flash-latest", "completion", 0.01, 0.00,
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
 	    {"perplexity", "pplx-decider-v1.1-27b", "completion", 0.02, 0.00,
-	     "https://docs.perplexity.ai/docs/decisions/quickstart", "Decisions API input tokens only", "2026-10-08"},
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
 	    {"perplexity", "pplx-decider-v1-27b", "completion", 0.02, 0.00,
-	     "https://docs.perplexity.ai/docs/decisions/quickstart", "Decisions API input tokens only", "2026-10-08"},
+	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"cloudflare", "@cf/meta/llama-3.2-1b-instruct", "completion", 0.027, 0.201,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.2-3b-instruct", "completion", 0.051, 0.335,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.1-8b-instruct-fp8-fast", "completion", 0.045, 0.384,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.2-11b-vision-instruct", "completion", 0.049, 0.676,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.1-70b-instruct-fp8-fast", "completion", 0.293, 2.253,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast", "completion", 0.293, 2.253,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b", "completion", 0.497, 4.881,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/deepseek-ai/deepseek-v4-flash-0731", "completion", 0.440, 1.320,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "completion", 0.300, 1.200,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/deepseek-ai/deepseek-v4-pro-0813", "completion", 1.320, 3.960,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/mistral/mistral-7b-instruct-v0.1", "completion", 0.110, 0.190,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/mistralai/mistral-small-3.1-24b-instruct", "completion", 0.351, 0.555,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.1-8b-instruct", "completion", 0.282, 0.827,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.1-8b-instruct-fp8", "completion", 0.152, 0.287,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3.1-8b-instruct-awq", "completion", 0.123, 0.266,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3-8b-instruct", "completion", 0.282, 0.827,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-3-8b-instruct-awq", "completion", 0.123, 0.266,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-2-7b-chat-fp16", "completion", 0.556, 6.667,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/meta/llama-4-scout-17b-16e-instruct", "completion", 0.270, 0.850,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/google/gemma-3-12b-it", "completion", 0.345, 0.556,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/qwen/qwq-32b", "completion", 0.660, 1.000,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/qwen/qwen2.5-coder-32b-instruct", "completion", 0.660, 1.000,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/qwen/qwen3-30b-a3b-fp8", "completion", 0.051, 0.335,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/qwen/qwen3.8-27b", "completion", 0.450, 3.200,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/openai/gpt-oss-120b", "completion", 0.350, 0.750,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/openai/gpt-oss-20b", "completion", 0.200, 0.300,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/aisingapore/gemma-sea-lion-v4-27b-it", "completion", 0.351, 0.555,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/ibm-granite/granite-4.0-h-micro", "completion", 0.017, 0.112,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/zai-org/glm-4.7-flash", "completion", 0.060, 0.400,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/zai-org/glm-5.2", "completion", 1.400, 4.400,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/zai-org/glm-5.3", "completion", 1.400, 4.400,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/zai-org/glm-5.3-flash", "completion", 0.150, 0.500,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/nvidia/nemotron-3-120b-a12b", "completion", 0.500, 1.500,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/moonshotai/kimi-k2.5", "completion", 0.600, 3.000,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/moonshotai/kimi-k2.6", "completion", 0.950, 4.000,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/moonshotai/kimi-k2.7-code", "completion", 0.950, 4.000,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/google/gemma-4-26b-a4b-it", "completion", 0.100, 0.300,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/thinkingmachines/inkling-2-small", "completion", 0.300, 1.000,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/baai/bge-small-en-v1.5", "embedding", 0.020, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/baai/bge-base-en-v1.5", "embedding", 0.067, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/baai/bge-large-en-v1.5", "embedding", 0.204, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/baai/bge-m3", "embedding", 0.012, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/pfnet/plamo-embedding-1b", "embedding", 0.019, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/qwen/qwen3-embedding-0.6b", "embedding", 0.012, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "@cf/google/embeddinggemma-2", "embedding", 0.0017, -1,
+	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
+	     "2026-12-12"},
+	    {"cloudflare", "clairic", "fields", 0.24, 0, "https://developers.cloudflare.com/workers-ai/models/clairic/",
+	     "typed fields via native decisions API", "2026-12-12"},
+	    {"cloudflare", "clairic-flash", "fields", 0.10, 0,
+	     "https://developers.cloudflare.com/workers-ai/models/clairic-flash/", "typed fields via native decisions API",
+	     "2026-12-12"},
+	    {"openai", "gpt-6-luna", "decision", 0.10, 0, "https://developers.openai.com/api/docs/guides/decisions",
+	     "decision input tokens only up to 272K", "2026-12-12", true},
+	    {"openai", "gpt-6.3-astra", "completion", 8.00, 40.00, "https://developers.openai.com/api/docs/pricing",
+	     "standard text pricing up to 272K input tokens", "2026-12-12"},
+	    {"openai", "gpt-6.2-astra", "completion", 8.00, 40.00, "https://developers.openai.com/api/docs/pricing",
+	     "standard text pricing up to 272K input tokens", "2026-12-12"},
+	    {"openai", "gpt-6.2-sol", "completion", 2.00, 10.00, "https://developers.openai.com/api/docs/pricing",
+	     "standard text pricing up to 272K input tokens", "2026-12-12"},
+	    {"openai", "gpt-6.1-terra", "completion", 1.00, 5.00, "https://developers.openai.com/api/docs/pricing",
+	     "standard text pricing up to 272K input tokens", "2026-12-12"},
 	    {"openai", "gpt-6-astra", "completion", 10.00, 50.00,
 	     "https://developers.openai.com/api/docs/models/gpt-6-astra", "standard text pricing up to 272K input tokens",
 	     "2026-09-30"},
@@ -944,10 +1115,10 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "standard text pricing up to 272K input tokens", "2026-09-30"},
 	    {"openai", "gpt-6-luna", "completion", 0.10, 0.50, "https://developers.openai.com/api/docs/models/gpt-6-luna",
 	     "standard text pricing up to 272K input tokens", "2026-09-30"},
-	    {"openai", "gpt-5.6", "completion", 4.00, 20.00, "https://developers.openai.com/api/docs/models",
-	     "standard text token pricing; alias routes to gpt-5.6-sol", "2026-08-26"},
-	    {"openai", "gpt-5.6-sol", "completion", 4.00, 20.00, "https://developers.openai.com/api/docs/models",
-	     "standard text token pricing", "2026-08-26"},
+	    {"openai", "gpt-5.6", "completion", 5.00, 30.00, "https://developers.openai.com/api/docs/pricing",
+	     "standard text token pricing; alias routes to gpt-5.6-sol", "2026-12-12"},
+	    {"openai", "gpt-5.6-sol", "completion", 5.00, 30.00, "https://developers.openai.com/api/docs/pricing",
+	     "standard text token pricing", "2026-12-12"},
 	    {"openai", "gpt-5.6-terra", "completion", 2.00, 12.00, "https://developers.openai.com/api/docs/pricing",
 	     "standard text token pricing", "2026-07-30"},
 	    {"openai", "gpt-5.6-luna", "completion", 0.20, 1.20, "https://developers.openai.com/api/docs/pricing",
@@ -960,11 +1131,15 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "https://developers.openai.com/api/docs/models/gpt-5.4-mini", "standard text token pricing", "2026-06-30"},
 	    {"openai", "gpt-5.4-nano", "completion", 0.20, 1.25, "https://developers.openai.com/api/docs/pricing",
 	     "standard text token pricing", "2026-06-30"},
+	    {"openai", "text-embedding-3-large", "embedding", 0.13, -1, "https://developers.openai.com/api/docs/pricing",
+	     "embedding input tokens only", "2026-12-12"},
 	    {"openai", "text-embedding-3-small", "embedding", 0.02, -1,
 	     "https://developers.openai.com/api/docs/models/text-embedding-3-small", "embedding input tokens only",
 	     "2026-06-30"},
 	    {"anthropic", "claude-fable-5-1", "completion", 10.00, 50.00,
 	     "https://platform.claude.com/docs/en/models/fable-5-1/overview", "standard text token pricing", "2026-09-30"},
+	    {"anthropic", "claude-fable-5-2", "completion", 8.00, 40.00,
+	     "https://platform.claude.com/docs/en/models/fable-5-2/overview", "standard text token pricing", "2026-12-12"},
 	    {"anthropic", "claude-opus-5-5", "completion", 4.00, 20.00,
 	     "https://platform.claude.com/docs/en/models/opus-5-5/overview", "standard text token pricing", "2026-09-30"},
 	    {"anthropic", "claude-sonnet-5-5", "completion", 2.00, 10.00,
@@ -986,16 +1161,129 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "standard text token pricing starting 2027-01-01", "2026-08-21"},
 	    {"gemini", "gemini-3.8-flash", "completion", 1.50, 7.50, "https://ai.google.dev/gemini-api/docs/pricing",
 	     "standard text token pricing starting 2027-01-01", "2026-10-08"},
+	    {"gemini", "gemini-4-hydrogen", "completion", 1.50, 7.50, "https://ai.google.dev/gemini-api/docs/pricing",
+	     "standard text token pricing", "2026-12-12"},
+	    {"gemini", "gemini-4-carbon", "completion", 4.00, 20.00, "https://ai.google.dev/gemini-api/docs/pricing",
+	     "standard text token pricing", "2026-12-12"},
+	    {"gemini", "gemini-4-neon", "completion", 3.00, 15.00, "https://ai.google.dev/gemini-api/docs/pricing",
+	     "standard text token pricing", "2026-12-12"},
 	    {"gemini", "gemini-embedding-2", "embedding", 0.20, -1, "https://ai.google.dev/gemini-api/docs/pricing",
 	     "standard text embedding input tokens only", "2026-07-17"},
+	    {"anthropic", "claude-mythos-5-2", "completion", 8.00, 40.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "limited availability, standard text rates",
+	     "2026-12-12"},
+	    {"gemini", "gemini-4-argon", "completion", 4.00, 20.00, "https://ai.google.dev/gemini-api/docs/pricing",
+	     "deprecated, routes to Carbon from 2026-12-15", "2026-12-12"},
+	    {"minimax", "MiniMax-M4", "completion", 0.80, 3.10, "https://platform.minimax.io/docs/guides/pricing-paygo",
+	     "standard text pricing", "2026-12-12"},
+	    {"minimax", "MiniMax-M3.1-Flash", "completion", 0.15, 0.60,
+	     "https://platform.minimax.io/docs/guides/pricing-paygo", "standard text pricing", "2026-12-12"},
+	    {"mistral", "mistral-large-4", "completion", 0.7, 2.1, "https://docs.mistral.ai/models/mistral-large-4-0",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "mistral-large-4-0", "completion", 0.7, 2.1, "https://docs.mistral.ai/models/mistral-large-4-0",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "mistral-small-2603", "completion", 0.15, 0.6,
+	     "https://docs.mistral.ai/models/mistral-small-4-0-26-03", "standard text pricing", "2026-12-12"},
+	    {"mistral", "zai-glm-5-4", "completion", 1.4, 4.4, "https://docs.mistral.ai/models/zai-glm-5-4",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "zai-glm-5-3", "completion", 1.4, 4.4, "https://docs.mistral.ai/models/zai-glm-5-3",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "zai-glm-5", "completion", 1.4, 4.4, "https://docs.mistral.ai/models/zai-glm-5-3",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "zai-glm-latest", "completion", 1.4, 4.4, "https://docs.mistral.ai/models/zai-glm-5-3",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "zai-glm-5-3-flash", "completion", 0.15, 0.5, "https://docs.mistral.ai/models/zai-glm-5-3-flash",
+	     "standard text pricing", "2026-12-12"},
+	    {"mistral", "deepseek-v4-1-flash-1017", "completion", 0.3, 1.2,
+	     "https://docs.mistral.ai/models/deepseek-v4-flash-1017", "standard text pricing", "2026-12-12"},
 	    {"mistral", "mistral-small-latest", "completion", 0.15, 0.60, "https://mistral.ai/pricing/api/",
 	     "standard text token pricing", "2026-07-08"},
+	    {"mistral", "mistral-large-latest", "completion", 0.70, 2.10,
+	     "https://docs.mistral.ai/models/mistral-large-4-0", "standard text token pricing", "2026-12-12"},
 	    {"mistral", "mistral-embed", "embedding", 0.10, -1, "https://mistral.ai/pricing/",
 	     "embedding input tokens only", "2026-06-30"},
 	    {"deepseek", "deepseek-flash", "completion", 0.30, 1.20, "https://api-docs.deepseek.com/quick_start/pricing",
 	     "peak-hour cache-miss pricing; off-peak rates are 50% lower", "2026-10-08"},
+	    {"deepseek", "deepseek-v4-pro", "completion", 1.32, 3.96, "https://api-docs.deepseek.com/quick_start/pricing",
+	     "peak-hour cache-miss pricing; off-peak rates are 50% lower", "2026-12-12"},
 	    {"deepseek", "deepseek-v4-flash", "completion", 0.30, 1.20, "https://api-docs.deepseek.com/updates",
 	     "retired ID routed to deepseek-flash; peak-hour cache-miss pricing", "2026-10-08"},
+	    {"zai", "glm-5.4", "completion", 1.4, 4.4, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5.3", "completion", 1.4, 4.4, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5.3-flash", "completion", 0.15, 0.50, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5.3-flashx", "completion", 0.37, 1.25, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5.3-flashx-legal", "completion", 0.37, 1.25, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5.2", "completion", 1.4, 4.4, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5.1", "completion", 1.4, 4.4, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"zai", "glm-5", "completion", 1, 3.2, "https://docs.z.ai/guides/overview/pricing",
+	     "standard text pricing, uncached input", "2026-12-12"},
+	    {"openrouter", "openai/gpt-6.3-astra", "completion", 8, 40, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "meta/muse-ember-1.1:free", "completion", 0, 0, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "qwen/qwen4-35b-a3b", "completion", 0.024, 0.144, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "qwen/qwen4-35b-a3b:tee", "completion", 0.039, 0.29, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "minimax/minimax-m4", "completion", 0.8, 3.1, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "~recursive/flint-latest:free", "completion", 0, 0, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "recursive/flint-v1.1:free", "completion", 0, 0, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "z-ai/glm-5.4", "completion", 1.4, 4.4, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "amazon/ergo-1.0", "completion", 1, 3, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "amazon/ergo-1.0:tee", "completion", 0.765, 2.385, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "scaledown/toolcall:free", "completion", 0, 0, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "~google/gemini-hydrogen-latest", "completion", 1.5, 7.5, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "~google/gemini-carbon-latest", "completion", 4, 20, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "~google/gemini-neon-latest", "completion", 3, 15, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "~moonshotai/kimi-pro-latest", "completion", 0.2403, 8.1523,
+	     "https://openrouter.ai/api/v1/models", "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "stepfun/step-5", "completion", 1, 2.7, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "inclusionai/lingsante-3.1-air-vl", "completion", 0.12, 0.36,
+	     "https://openrouter.ai/api/v1/models", "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "inclusionai/ling-3.2-air", "completion", 0.5, 1, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "upstage/solar-mini-4-5", "completion", 0.01, 0.04, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "upstage/solar-pro-4-contributor", "completion", 0.09, 0.36,
+	     "https://openrouter.ai/api/v1/models", "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "xiaomi/mimo-v2.6-flash-mopd", "completion", 0.5, 1, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "thinkingmachines/inkling-2-mini", "completion", 0.06, 0.24,
+	     "https://openrouter.ai/api/v1/models", "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "thinkingmachines/inkling-2-mini:tee", "completion", 0.0241, 0.0965,
+	     "https://openrouter.ai/api/v1/models", "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "radixark/daisyrose-27b", "completion", 0.15, 1.875, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "mistralai/pixtral-large-2502", "completion", 2, 6, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "google/gemini-4-neon", "completion", 3, 15, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "openai/gpt-6.2-astra-pro", "completion", 8, 40, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "openai/gpt-6.2-astra", "completion", 8, 40, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "openai/gpt-6.2-sol-pro", "completion", 2, 10, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
+	    {"openrouter", "openai/gpt-6.2-sol", "completion", 2, 10, "https://openrouter.ai/api/v1/models",
+	     "published text token rates at review time", "2026-12-12"},
 	    {"zai", "glm-4.7-flash", "completion", 0.00, 0.00, "https://docs.z.ai/guides/overview/pricing",
 	     "standard text token pricing", "2026-06-30"},
 	    {"zai", "glm-4.7-flashx", "completion", 0.07, 0.40, "https://docs.z.ai/guides/overview/pricing",
@@ -1010,12 +1298,25 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "live model feed pricing", "2026-10-08"},
 	    {"openrouter", "z-ai/glm-4.7-flash", "completion", 0.06, 0.40, "https://openrouter.ai/api/v1/models",
 	     "live model feed pricing", "2026-06-30"},
+	    {"openrouter", "anthropic/claude-fable-5.2", "completion", 8.00, 40.00, "https://openrouter.ai/api/v1/models",
+	     "live model feed pricing", "2026-12-12"},
+	    {"openrouter", "cohere/command-a-plus", "completion", 0.30, 1.50, "https://openrouter.ai/api/v1/models",
+	     "live model feed pricing", "2026-12-12"},
+	    {"openrouter", "deepseek/deepseek-v4-pro", "completion", 0.47165, 1.5157, "https://openrouter.ai/api/v1/models",
+	     "live model feed pricing", "2026-12-12"},
+	    {"openrouter", "google/gemini-3.8-flash", "completion", 0.825, 4.125, "https://openrouter.ai/api/v1/models",
+	     "live model feed pricing", "2026-12-12"},
+	    {"openrouter", "mistralai/mistral-large-4-0", "completion", 0.70, 2.10, "https://openrouter.ai/api/v1/models",
+	     "live model feed pricing", "2026-12-12"},
+	    {"openrouter", "x-ai/grok-4.20", "completion", 1.25, 2.50, "https://openrouter.ai/api/v1/models",
+	     "live model feed pricing", "2026-12-12"},
 	    {"xai", "grok-4.5", "completion", 2.00, 6.00, "https://docs.x.ai/developers/models/grok-4.5",
 	     "standard text token pricing for prompts below 200K tokens", "2026-08-28"},
 	    {"xai", "grok-4.6", "completion", 2.00, 6.00, "https://docs.x.ai/developers/grok-4-6",
 	     "standard text token pricing for prompts below 200K tokens", "2026-08-28"},
 	    {"xai", "grok-4.7", "completion", 2.00, 6.00, "https://docs.x.ai/docs/models",
 	     "standard text token pricing for prompts below 200K tokens", "2026-10-08"},
+
 	};
 	return prices;
 }
@@ -1032,18 +1333,24 @@ void ApplyCurrentModelPrice(ModelPrice &price) {
 
 bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &model, const std::string &operation,
                               ModelPrice &result) {
-	auto provider_key = LowerAscii(provider);
-	auto model_key = LowerAscii(model);
-	auto operation_key = LowerAscii(operation);
-	for (auto &price : BuiltinModelPrices()) {
-		if (LowerAscii(price.provider) == provider_key && LowerAscii(price.model) == model_key &&
-		    LowerAscii(price.operation) == operation_key) {
-			result = price;
-			ApplyCurrentModelPrice(result);
-			return true;
+	// The catalog is immutable. Cache the index, but still apply date-dependent rates at lookup time.
+	auto key = [](const std::string &p, const std::string &m, const std::string &op) {
+		return LowerAscii(p) + '\n' + LowerAscii(op) + '\n' + LowerAscii(m);
+	};
+	static const auto index = [&]() {
+		std::unordered_map<std::string, const ModelPrice *> entries;
+		for (auto &price : BuiltinModelPrices()) {
+			entries.emplace(key(price.provider, price.model, price.operation), &price);
 		}
+		return entries;
+	}();
+	auto entry = index.find(key(provider, model, operation));
+	if (entry == index.end()) {
+		return false;
 	}
-	return false;
+	result = *entry->second;
+	ApplyCurrentModelPrice(result);
+	return true;
 }
 
 bool BuiltinModelPricingEnabled(const CompletionOptions &options) {
@@ -1963,7 +2270,7 @@ bool JsonValueEquals(const JsonValue &left, const JsonValue &right) {
 }
 
 void HashCombine(size_t &seed, size_t value) {
-	seed ^= value + 0x9e3779b9 + (seed << 6) + (seed >> 2);
+	seed ^= value + 0x9e3779b9 + (seed << 6U) + (seed >> 2U);
 }
 
 size_t JsonValueHash(const JsonValue &value) {
@@ -2015,11 +2322,11 @@ std::string JsonValueToJson(const JsonValue &value) {
 		std::string output = "[";
 		for (idx_t i = 0; i < value.array_value.size(); i++) {
 			if (i > 0) {
-				output += ",";
+				output += ',';
 			}
 			output += JsonValueToJson(value.array_value[i]);
 		}
-		output += "]";
+		output += ']';
 		return output;
 	}
 	case JsonValueType::OBJECT: {
@@ -2027,12 +2334,12 @@ std::string JsonValueToJson(const JsonValue &value) {
 		bool first = true;
 		for (auto &entry : value.object_value) {
 			if (!first) {
-				output += ",";
+				output += ',';
 			}
 			first = false;
 			output += "\"" + JsonEscape(entry.first) + "\":" + JsonValueToJson(entry.second);
 		}
-		output += "}";
+		output += '}';
 		return output;
 	}
 	}
@@ -2445,7 +2752,7 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 	if (value.type == JsonValueType::STRING) {
 		// JSON Schema lengths count Unicode code points, including combining marks.
 		auto string_length = std::count_if(value.string_value.begin(), value.string_value.end(),
-		                                   [](unsigned char c) { return (c & 0xc0) != 0x80; });
+		                                   [](unsigned char c) { return (c & 0xc0U) != 0x80; });
 		int64_t string_limit;
 		if (SchemaNonNegativeIntegerField(schema, "minLength", string_limit) && string_length < string_limit) {
 			error = path + " length must be at least " + std::to_string(string_limit);
@@ -3035,7 +3342,7 @@ std::string TruncateErrorBody(const std::string &body) {
 		return body;
 	}
 	idx_t cut = MAX_ERROR_BODY_BYTES;
-	while (cut > 0 && (static_cast<unsigned char>(body[cut]) & 0xc0) == 0x80) {
+	while (cut > 0 && (static_cast<unsigned char>(body[cut]) & 0xc0U) == 0x80) {
 		cut--;
 	}
 	return body.substr(0, cut) + "... (" + std::to_string(body.size() - cut) + " more bytes)";
@@ -3292,7 +3599,7 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 			}
 			detail += "code=" + error_code;
 		}
-		detail += "]";
+		detail += ']';
 	}
 	if (!message.empty()) {
 		detail += ": " + message;
@@ -3972,16 +4279,32 @@ void ValidateResolvedProviderConfig(const ProviderConfig &config, bool require_a
 }
 
 bool IsDecisionFunction(const std::string &function_name) {
-	return function_name == "ai_decide" || function_name == "ai_jev";
+	return function_name == "ai_decide" || function_name == "ai_jev" || function_name == "ai_decision_request_json";
 }
 
-std::string DecisionModel(const ProviderConfig &config, const CompletionOptions &options, const char *fallback) {
+std::string DefaultDecisionModel(const std::string &provider) {
+	if (provider == "openai") {
+		return "gpt-6-luna";
+	}
+	if (provider == "typesafe") {
+		return ProviderDefaults(provider).default_model;
+	}
+	if (provider == "ollama") {
+		return "nimble";
+	}
+	if (provider == "perplexity") {
+		return "pplx-decider-v1.1-27b";
+	}
+	return provider == "cloudflare" ? "clef" : "";
+}
+
+std::string DecisionModel(const ProviderConfig &config, const CompletionOptions &options) {
 	if (!options.model.empty()) {
 		return options.model;
 	}
 	// Chat model defaults (for example OLLAMA_MODEL) name text models, so decision models use their own variable.
 	auto model = GetEnv(ProviderSpecificEnvPrefix(config.provider) + "_DECISION_MODEL");
-	return model.empty() ? fallback : model;
+	return model.empty() ? DefaultDecisionModel(config.provider) : model;
 }
 
 std::string CloudflareDecisionEndpoint(const std::string &base_url, const std::string &route) {
@@ -4025,17 +4348,17 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 	}
 	if (config.provider == "ollama") {
 		config.protocol = "systemone";
-		config.model = DecisionModel(config, options, "nimble");
+		config.model = DecisionModel(config, options);
 		return;
 	}
 	if (config.provider == "perplexity") {
 		config.protocol = "perplexity_decisions";
-		config.model = DecisionModel(config, options, "pplx-decider-v1.1-27b");
+		config.model = DecisionModel(config, options);
 		return;
 	}
 	if (config.provider == "cloudflare") {
 		static const std::string prefix = "@cf/cloudflare/";
-		auto model = DecisionModel(config, options, "clef");
+		auto model = DecisionModel(config, options);
 		// The model becomes a path segment of the request URL, so it must not carry a query, a fragment, an
 		// escape or a parent-directory step that would send the account token to another route.
 		if (model.find_first_of("?#%\\ \t\r\n") != std::string::npos || model.find("..") != std::string::npos) {
@@ -4043,16 +4366,24 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 		}
 		config.protocol = "cloudflare_decision";
 		config.model = StartsWith(model, prefix) ? model.substr(prefix.size()) : model;
+		if (config.model == "clairic" || config.model == "clairic-flash") {
+			throw InvalidInputException(
+			    "Clairic uses fields. Use ai_provider_call with api := 'decisions' and a full base_url");
+		}
 		config.base_url =
 		    CloudflareDecisionEndpoint(config.base_url, StartsWith(model, "@cf/") ? model : prefix + model);
 		return;
 	}
 	if (config.provider == "openai") {
-		throw InvalidInputException("OpenAI has not published a Decisions API schema yet; ai_decide supports "
-		                            "typesafe, cloudflare, perplexity, ollama, and systemone");
+		config.protocol = "openai_decisions";
+		config.model = DecisionModel(config, options);
+		if (config.model != "gpt-6-luna") {
+			throw InvalidInputException("OpenAI decisions require model gpt-6-luna");
+		}
+		return;
 	}
 	throw InvalidInputException("AI provider \"%s\" has no supported decision model API; ai_decide supports "
-	                            "typesafe, cloudflare, perplexity, ollama, and systemone",
+	                            "openai, typesafe, cloudflare, perplexity, ollama, and systemone",
 	                            config.provider);
 }
 
@@ -4066,13 +4397,23 @@ ProviderConfig ResolveProviderConfig(const CompletionOptions &options, bool requ
 		if (options.function_name != "ai_provider_call") {
 			throw InvalidInputException("api is only supported by ai_provider_call");
 		}
-		if (options.api == "messages") {
+		if (options.api == "decisions") {
+			if (config.provider == "openai") {
+				config.protocol = "openai_decisions";
+			} else if (config.provider == "cloudflare") {
+				config.protocol = "cloudflare_decision";
+			} else if (config.provider == "perplexity") {
+				config.protocol = "perplexity_decisions";
+			} else {
+				throw InvalidInputException("api decisions requires openai, cloudflare or perplexity");
+			}
+		} else if (options.api == "messages") {
 			config.protocol = "anthropic_messages";
 		} else if (options.api == "responses" || options.api == "embeddings" || options.api == "rerank" ||
 		           options.api == "fim") {
 			config.protocol = options.api;
 		} else {
-			throw InvalidInputException("api must be chat, messages, responses, embeddings, rerank, or fim");
+			throw InvalidInputException("api must be chat, messages, responses, embeddings, rerank, fim, or decisions");
 		}
 		// Non-chat services can use different regions, workspace paths, and credentials.
 		// Require the exact public endpoint rather than guessing from a chat base URL.
@@ -4093,7 +4434,7 @@ std::string RequestEndpoint(const ProviderConfig &config) {
 	if (config.protocol == "cloudflare_decision") {
 		return config.base_url;
 	}
-	if (config.protocol == "perplexity_decisions") {
+	if (config.protocol == "perplexity_decisions" || config.protocol == "openai_decisions") {
 		if (EndsWith(config.base_url, "/decisions")) {
 			return config.base_url;
 		}
@@ -4239,16 +4580,26 @@ bool GeminiOmitsSamplingParameters(const ProviderConfig &config) {
 	} else {
 		return false;
 	}
-	return model == "gemini-3.8-flash" || model == "gemini-3.7-flash" || model == "gemini-3.6-flash" ||
-	       model == "gemini-3.5-flash-lite";
+	return StartsWith(model, "gemini-4-") || model == "gemini-3.8-flash" || model == "gemini-3.7-flash" ||
+	       model == "gemini-3.6-flash" || model == "gemini-3.5-flash-lite";
+}
+
+bool OpenAIUsesFivePercentCache(const std::string &model) {
+	return model == "gpt-6.3-astra" || model == "gpt-6.2-astra" || model == "gpt-6.2-sol" || model == "gpt-6.1-terra" ||
+	       model == "gpt-6.1-sol";
+}
+
+bool OpenAIExplicitCacheModel(const std::string &model) {
+	return model == "gpt-5.6" || StartsWith(model, "gpt-5.6-") || StartsWith(model, "gpt-6-") ||
+	       StartsWith(model, "gpt-6.1-") || OpenAIUsesFivePercentCache(model);
 }
 
 bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
-	if (config.provider != "openai" || (config.model != "gpt-6-astra" && config.model != "gpt-6.1-sol" &&
+	if (config.provider != "openai" || (config.model != "gpt-6-astra" && !OpenAIUsesFivePercentCache(config.model) &&
 	                                    config.model != "gpt-6-sol" && config.model != "gpt-6-luna")) {
 		return false;
 	}
-	if (config.model == "gpt-6-sol" || config.model == "gpt-6-luna") {
+	if (config.model == "gpt-6-sol" || config.model == "gpt-6-luna" || config.model == "gpt-6.1-terra") {
 		std::string error;
 		auto doc = ReadYyjsonDocument(options.request_options, error);
 		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
@@ -4262,7 +4613,8 @@ bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const Completio
 
 bool AnthropicOmitsSamplingParameters(const ProviderConfig &config) {
 	return config.protocol == "anthropic_messages" &&
-	       (config.model == "claude-fable-5-1" || config.model == "claude-opus-5-5" ||
+	       (config.model == "claude-fable-5-1" || config.model == "claude-fable-5-2" ||
+	        config.model == "claude-mythos-5-2" || config.model == "claude-opus-5-5" ||
 	        config.model == "claude-sonnet-5-5" || config.model == "claude-haiku-5-5" ||
 	        config.model == "claude-sonnet-5");
 }
@@ -4274,7 +4626,8 @@ bool DatabricksOmitsSamplingParameters(const ProviderConfig &config) {
 	auto model = LowerAscii(config.model);
 	return EndsWith(model, "claude-sonnet-5") || EndsWith(model, "claude-opus-5") ||
 	       EndsWith(model, "claude-sonnet-5-5") || EndsWith(model, "claude-opus-5-5") ||
-	       EndsWith(model, "claude-haiku-5-5") || EndsWith(model, "claude-fable-5-1");
+	       EndsWith(model, "claude-haiku-5-5") || EndsWith(model, "claude-fable-5-1") ||
+	       EndsWith(model, "claude-fable-5-2") || EndsWith(model, "claude-mythos-5-2");
 }
 
 bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
@@ -4297,8 +4650,7 @@ void ValidateProviderResponseFormat(const ProviderConfig &config, const Completi
 bool OpenAIUsesExplicitPromptCache(const ProviderConfig &config, const CompletionOptions &options) {
 	auto model = LowerAscii(config.model);
 	return config.provider == "openai" && PromptCacheEnabled(options) && !options.system_prompt.empty() &&
-	       (model == "gpt-5.6" || StartsWith(model, "gpt-5.6-") || StartsWith(model, "gpt-6-") ||
-	        StartsWith(model, "gpt-6.1-"));
+	       OpenAIExplicitCacheModel(model);
 }
 
 std::string OllamaFormatJson(const CompletionOptions &options) {
@@ -4361,13 +4713,13 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 			}
 			if (options.has_max_tokens) {
 				if (wrote_option) {
-					payload += ",";
+					payload += ',';
 				}
 				payload += "\"num_predict\":" + std::to_string(options.max_tokens);
 			}
-			payload += "}";
+			payload += '}';
 		}
-		payload += "}";
+		payload += '}';
 		return payload;
 	}
 	auto explicit_openai_prompt_cache = OpenAIUsesExplicitPromptCache(config, options);
@@ -4405,7 +4757,7 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 			payload += ",\"prompt_cache_options\":{\"mode\":\"explicit\"}";
 		}
 	}
-	payload += "}";
+	payload += '}';
 	return payload;
 }
 
@@ -4465,6 +4817,14 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 		    lower_name == "headers" || lower_name == "accesstoken" || lower_name == "authtoken" ||
 		    lower_name == "token" || lower_name == "password" || lower_name == "clientsecret") {
 			throw InvalidInputException("Credentials belong in a DuckDB secret or environment variable");
+		}
+		if (!native && AnthropicOmitsSamplingParameters(config) && (name == "top_p" || name == "top_k")) {
+			throw InvalidInputException("Anthropic model %s does not support %s", config.model, name);
+		}
+		if (!native && config.provider == "openai" && OpenAIOmitsSamplingParameters(config, options) &&
+		    (name == "top_p" || name == "logprobs" || name == "top_logprobs")) {
+			throw InvalidInputException("OpenAI model %s does not support %s with this reasoning effort", config.model,
+			                            name);
 		}
 		if (!native &&
 		    (name == "model" || name == "messages" || name == "input" || name == "stream" || name == "temperature" ||
@@ -4534,7 +4894,7 @@ std::string EmbeddingPayload(const ProviderConfig &config, const std::vector<std
 	std::string payload = "{\"model\":\"" + JsonEscape(config.model) + "\",\"input\":[";
 	for (idx_t i = 0; i < inputs.size(); i++) {
 		if (i > 0) {
-			payload += ",";
+			payload += ',';
 		}
 		payload += "\"" + JsonEscape(inputs[i]) + "\"";
 	}
@@ -4567,9 +4927,11 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 			size_t max;
 			yyjson_arr_foreach(embedding_values, index, max, entry) {
 				std::vector<double> values;
-				if (YyjsonNumericArray(entry, values)) {
-					embeddings.push_back(std::move(values));
+				if (!YyjsonNumericArray(entry, values)) {
+					throw IOException("AI provider embedding response contained an invalid vector at position %llu",
+					                  static_cast<unsigned long long>(index));
 				}
+				embeddings.push_back(std::move(values));
 			}
 		}
 		return embeddings;
@@ -4582,14 +4944,15 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 		size_t max;
 		yyjson_arr_foreach(data, index, max, entry) {
 			ParsedEmbeddingArray parsed;
-			if (YyjsonDirectNumberArray(entry, "embedding", parsed.values)) {
-				auto index_value = YyjsonObjectGet(entry, "index");
-				parsed.has_index = index_value != nullptr;
-				if (parsed.has_index && !YyjsonDirectInteger(entry, "index", parsed.index)) {
-					throw IOException("AI provider embedding response contained a non-integer index");
-				}
-				parsed_embeddings.push_back(std::move(parsed));
+			if (!YyjsonDirectNumberArray(entry, "embedding", parsed.values)) {
+				throw IOException("AI provider embedding response contained an invalid vector at position %llu",
+				                  static_cast<unsigned long long>(index));
 			}
+			parsed.has_index = YyjsonObjectGet(entry, "index") != nullptr;
+			if (parsed.has_index && !YyjsonDirectInteger(entry, "index", parsed.index)) {
+				throw IOException("AI provider embedding response contained a non-integer index");
+			}
+			parsed_embeddings.push_back(std::move(parsed));
 		}
 		bool has_index = false;
 		bool has_unindexed = false;
@@ -4607,9 +4970,9 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 			return embeddings;
 		}
 		if (parsed_embeddings.size() != expected_count) {
-			throw IOException("AI provider embedding response returned %llu embeddings for %llu inputs",
+			throw IOException("AI provider embedding response returned %llu embeddings for %llu input%s",
 			                  static_cast<unsigned long long>(parsed_embeddings.size()),
-			                  static_cast<unsigned long long>(expected_count));
+			                  static_cast<unsigned long long>(expected_count), expected_count == 1 ? "" : "s");
 		}
 		embeddings.resize(expected_count);
 		std::vector<bool> seen_indexes(expected_count, false);
@@ -4631,49 +4994,41 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 	return embeddings;
 }
 
-EmbeddingResult ParseEmbeddingResult(const ProviderConfig &config, const HttpResponse &response,
-                                     duckdb_yyjson::yyjson_val *root) {
-	EmbeddingResult result;
-	result.values = FindEmbeddingArray(root, config.protocol == "ollama_embed" ? "embeddings" : "embedding");
-	if (result.values.empty() && config.protocol != "ollama_embed") {
-		result.values = FindEmbeddingArray(root, "embeddings");
-	}
-	if (result.values.empty()) {
-		throw IOException("AI provider embedding response contained an empty embedding: %s",
-		                  ErrorBodySnippet(config, response.body));
-	}
-	result.raw_response = response.body;
-	result.http_status = response.status;
-	result.elapsed_ms = response.elapsed_ms;
-	result.retries = response.retries;
-	result.cache_hit = response.cache_hit;
-	result.prompt_tokens = FindYyjsonIntegerValue(root, "prompt_tokens");
-	result.total_tokens = FindYyjsonIntegerValue(root, "total_tokens");
-	return result;
-}
-
-EmbeddingResult ParseEmbeddingResult(const ProviderConfig &config, const HttpResponse &response) {
-	std::string error;
-	auto doc = ReadYyjsonDocument(response.body, error);
-	return ParseEmbeddingResult(config, response, doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr);
-}
-
 std::vector<EmbeddingResult> ParseEmbeddingResults(const ProviderConfig &config, const HttpResponse &response,
                                                    idx_t expected_count) {
 	// Keep one document alive for all array and usage lookups, including scalar fallback.
 	std::string error;
 	auto doc = ReadYyjsonDocument(response.body, error);
 	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
-	auto values = ParseEmbeddingArrays(config, root, expected_count);
-	if (values.size() != expected_count) {
-		if (expected_count == 1) {
-			return {ParseEmbeddingResult(config, response, root)};
+	// Standard responses must match the request even for one input. Only use the permissive
+	// single-vector lookup for providers without a standard batch envelope.
+	std::vector<std::vector<double>> values;
+	auto ollama = config.protocol == "ollama_embed";
+	auto envelope = YyjsonObjectGet(root, ollama ? "embeddings" : "data");
+	if (expected_count == 1 && ollama && duckdb_yyjson::yyjson_is_num(duckdb_yyjson::yyjson_arr_get_first(envelope))) {
+		std::vector<double> flat;
+		if (!YyjsonNumericArray(envelope, flat)) {
+			throw IOException("AI provider embedding response contained an invalid vector");
 		}
-		throw IOException("AI provider embedding response returned %llu embeddings for %llu inputs",
-		                  static_cast<unsigned long long>(values.size()),
-		                  static_cast<unsigned long long>(expected_count));
+		values.push_back(std::move(flat));
+	} else if (expected_count == 1 && !duckdb_yyjson::yyjson_is_arr(envelope)) {
+		auto embedding = FindEmbeddingArray(root, ollama ? "embeddings" : "embedding");
+		if (embedding.empty() && !ollama) {
+			embedding = FindEmbeddingArray(root, "embeddings");
+		}
+		values.push_back(std::move(embedding));
+	} else {
+		values = ParseEmbeddingArrays(config, root, expected_count);
 	}
-	// The single-input parser rejects an empty vector; a batch must not return one for the same input.
+	if (expected_count == 1 && (values.empty() || values.front().empty())) {
+		throw IOException("AI provider embedding response contained an empty embedding: %s",
+		                  ErrorBodySnippet(config, response.body));
+	}
+	if (values.size() != expected_count) {
+		throw IOException("AI provider embedding response returned %llu embeddings for %llu input%s",
+		                  static_cast<unsigned long long>(values.size()),
+		                  static_cast<unsigned long long>(expected_count), expected_count == 1 ? "" : "s");
+	}
 	for (auto &embedding : values) {
 		if (embedding.empty()) {
 			throw IOException("AI provider embedding response contained an empty embedding");
@@ -4979,7 +5334,7 @@ std::string NativeResponseJson(const std::string &body) {
 			done = true;
 		}
 		if (!first) {
-			events += ",";
+			events += ',';
 		}
 		first = false;
 		events += data;
@@ -4997,7 +5352,7 @@ std::string NativeResponseJson(const std::string &body) {
 				value.erase(0, 1);
 			}
 			if (!data.empty()) {
-				data += "\n";
+				data += '\n';
 			}
 			data += value;
 		}
@@ -5136,7 +5491,11 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	}
 	if (native && IsDecisionProtocol(config.protocol)) {
 		auto answers = YyjsonObjectGet(root, "answers");
-		if (!answers || !duckdb_yyjson::yyjson_is_obj(answers)) {
+		if (config.protocol == "openai_decisions") {
+			if (!duckdb_yyjson::yyjson_is_arr(answers)) {
+				throw IOException("OpenAI decision response must contain an answers array");
+			}
+		} else if (!duckdb_yyjson::yyjson_is_obj(answers)) {
 			throw IOException("Decision model response must contain an answers object");
 		}
 	}
@@ -5167,6 +5526,11 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 		auto usage = YyjsonObjectGet(root, "usage");
 		result.prompt_tokens = YyjsonIntegerOrMissing(usage, "input_tokens");
 		result.completion_tokens = YyjsonIntegerOrMissing(usage, "output_tokens");
+		if (config.protocol == "openai_decisions") {
+			auto details = YyjsonObjectGet(usage, "input_tokens_details");
+			result.cached_prompt_tokens = YyjsonIntegerOrMissing(details, "cached_tokens");
+			result.cache_creation_prompt_tokens = YyjsonIntegerOrMissing(details, "cache_write_tokens");
+		}
 		if (result.prompt_tokens >= 0 && result.completion_tokens >= 0) {
 			result.total_tokens = CheckedTokenSum({result.prompt_tokens, result.completion_tokens});
 		}
@@ -5252,7 +5616,26 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	auto output_price = options.output_token_price_per_million;
 	if (BuiltinModelPricingEnabled(options)) {
 		ModelPrice price;
-		if (TryFindBuiltinModelPrice(config.provider, config.model, "completion", price)) {
+		auto operation = config.protocol == "openai_decisions" ? "decision" : "completion";
+		if (config.protocol == "cloudflare_decision" &&
+		    (config.model == "clairic" || config.model == "clairic-flash")) {
+			operation = "fields";
+		}
+		if (TryFindBuiltinModelPrice(config.provider, config.model, operation, price)) {
+			// Long-context rates apply to the whole request. Leave explicit per-call prices untouched.
+			if (config.provider == "openai" && OpenAIExplicitCacheModel(LowerAscii(config.model)) &&
+			    result.prompt_tokens > 272000) {
+				price.input_token_price_per_million *= 2;
+				price.output_token_price_per_million *= 1.5;
+			}
+			if (price.provider == "anthropic" && price.model == "claude-haiku-5-5" &&
+			    (result.prompt_tokens > 100000 ||
+			     std::max<int64_t>(0, result.cached_prompt_tokens) > 100000 - result.prompt_tokens ||
+			     std::max<int64_t>(0, result.cache_creation_prompt_tokens) >
+			         100000 - result.prompt_tokens - std::max<int64_t>(0, result.cached_prompt_tokens))) {
+				price.input_token_price_per_million *= 5;
+				price.output_token_price_per_million *= 5;
+			}
 			if (!has_input_price) {
 				input_price = price.input_token_price_per_million;
 				has_input_price = input_price >= 0;
@@ -5272,23 +5655,26 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	auto billable_prompt_tokens =
 	    config.protocol == "anthropic_messages"
 	        ? result.prompt_tokens
-	        : std::max<int64_t>(0, result.prompt_tokens - cached_prompt_tokens - cache_creation_prompt_tokens);
+	        : std::max<int64_t>(0, std::max<int64_t>(0, result.prompt_tokens - cached_prompt_tokens) -
+	                                   cache_creation_prompt_tokens);
 	auto model = LowerAscii(config.model);
 	auto cached_input_multiplier = config.protocol == "anthropic_messages" ? 0.1 : 0.5;
-	if (config.provider == "anthropic" && model == "claude-fable-5-1") {
+	if (config.provider == "anthropic" &&
+	    (model == "claude-fable-5-1" || model == "claude-fable-5-2" || model == "claude-mythos-5-2")) {
 		cached_input_multiplier = 0.025;
 	} else if (config.provider == "anthropic" && (model == "claude-opus-5-5" || model == "claude-sonnet-5-5")) {
 		cached_input_multiplier = 0.05;
-	} else if (config.provider == "openai" && model == "gpt-6.1-sol") {
+	} else if (config.provider == "gemini" && StartsWith(model, "gemini-4-")) {
 		cached_input_multiplier = 0.05;
-	} else if (config.provider == "openai" &&
-	           (model == "gpt-5.6" || StartsWith(model, "gpt-5.6-") || StartsWith(model, "gpt-6-"))) {
+	} else if (config.provider == "minimax" && model == "minimax-m4") {
+		cached_input_multiplier = 0.0625;
+	} else if (config.provider == "minimax" && model == "minimax-m3.1-flash") {
 		cached_input_multiplier = 0.1;
+	} else if (config.provider == "openai" && OpenAIExplicitCacheModel(model)) {
+		cached_input_multiplier = OpenAIUsesFivePercentCache(model) ? 0.05 : 0.1;
 	}
 	auto cache_creation_multiplier =
-	    config.protocol == "anthropic_messages" ||
-	            (config.provider == "openai" && (model == "gpt-5.6" || StartsWith(model, "gpt-5.6-") ||
-	                                             StartsWith(model, "gpt-6-") || StartsWith(model, "gpt-6.1-")))
+	    config.protocol == "anthropic_messages" || (config.provider == "openai" && OpenAIExplicitCacheModel(model))
 	        ? 1.25
 	        : 1.0;
 	auto input_cost = static_cast<double>(billable_prompt_tokens) * input_price;
@@ -5346,7 +5732,7 @@ void PushUsageEvent(ProviderRuntimeState &state, UsageEvent event) {
 int64_t Utf8Length(const std::string &text) {
 	int64_t count = 0;
 	for (auto c : text) {
-		count += (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+		count += (static_cast<unsigned char>(c) & 0xC0U) != 0x80;
 	}
 	return count;
 }
@@ -5537,7 +5923,7 @@ void SubmitUsageLog(const CompletionOptions &options, const std::string &log_end
 
 void AppendJsonAttribute(std::string &payload, bool &wrote, const std::string &attribute) {
 	if (wrote) {
-		payload += ",";
+		payload += ',';
 	}
 	payload += attribute;
 	wrote = true;
@@ -5653,7 +6039,7 @@ void MaybePostUsageLog(const ProviderConfig &config, const std::string &prompt, 
 		if (!log_tags.empty()) {
 			payload += ",\"tags\":\"" + JsonEscape(log_tags) + "\"";
 		}
-		payload += "}";
+		payload += '}';
 	}
 
 	SubmitUsageLog(options, log_endpoint, std::move(payload), "AI usage log request failed");
@@ -5710,14 +6096,14 @@ void MaybePostEmbeddingLog(const ProviderConfig &config, const std::string &inpu
 		if (!log_tags.empty()) {
 			payload += ",\"tags\":\"" + JsonEscape(log_tags) + "\"";
 		}
-		payload += "}";
+		payload += '}';
 	}
 
 	SubmitUsageLog(options, log_endpoint, std::move(payload), "AI embedding log request failed");
 }
 
 //! Serialize one embedding into a minimal single-input response body so batched results can be
-//! stored in the response cache and replayed later through ParseEmbeddingResult.
+//! stored in the response cache and replayed later through ParseEmbeddingResults.
 std::string SerializeEmbeddingCacheBody(const ProviderConfig &config, const EmbeddingResult &result) {
 	std::string body = config.protocol == "ollama_embed" ? "{\"embeddings\":[[" : "{\"data\":[{\"embedding\":[";
 	// Shortest round-trip formatting parses back to the same doubles and is far cheaper than an ostringstream per
@@ -5737,7 +6123,7 @@ std::string SerializeEmbeddingCacheBody(const ProviderConfig &config, const Embe
 	if (result.total_tokens >= 0) {
 		body += ",\"total_tokens\":" + std::to_string(result.total_tokens);
 	}
-	body += "}";
+	body += '}';
 	return body;
 }
 
@@ -5749,11 +6135,14 @@ void ValidateEmbeddingInputLimits(const std::string &input, idx_t request_bytes,
 		    "AI embedding input has %lld estimated tokens; external model request limit is %lld",
 		    static_cast<long long>(input_tokens), static_cast<long long>(capabilities.max_batch_tokens));
 	}
-	if ((capabilities.context_tokens > 0 && input_tokens > capabilities.context_tokens) ||
-	    (capabilities.max_input_tokens > 0 && input_tokens > capabilities.max_input_tokens)) {
+	auto limit = capabilities.context_tokens;
+	if (capabilities.max_input_tokens > 0 && (limit <= 0 || capabilities.max_input_tokens < limit)) {
+		limit = capabilities.max_input_tokens;
+	}
+	if (limit > 0 && input_tokens > limit) {
 		throw InvalidInputException(
 		    "AI embedding input has %lld estimated tokens; external model context limit is %lld",
-		    static_cast<long long>(input_tokens), static_cast<long long>(capabilities.context_tokens));
+		    static_cast<long long>(input_tokens), static_cast<long long>(limit));
 	}
 	if (NumericCast<int64_t>(request_bytes) > capabilities.max_request_bytes) {
 		throw InvalidInputException("AI embedding request has %llu bytes; external model request limit is %lld",
@@ -5785,7 +6174,8 @@ EmbeddingResult ParseValidatedEmbeddingResult(const ProviderConfig &config, cons
 	};
 	EmbeddingResult result;
 	try {
-		result = ParseEmbeddingResult(config, response);
+		auto results = ParseEmbeddingResults(config, response, 1);
+		result = std::move(results.front());
 	} catch (std::exception &ex) {
 		record_failure(UsageErrorMessage(ex));
 		throw;
@@ -5988,6 +6378,12 @@ ProviderConfig ResolveProvider(const std::string &provider, const std::string &m
 
 ProviderConfig ResolveProvider(const CompletionOptions &options) {
 	return ResolveProviderConfig(options, true);
+}
+
+ModelIdentity DescribeModel(const CompletionOptions &options) {
+	bool embedding = options.function_name == "ai_embed" || options.function_name == "ai_similarity";
+	auto config = embedding ? ResolveEmbeddingProviderConfig(options, false) : ResolveProviderConfig(options, false);
+	return {config.provider, config.model};
 }
 
 void SnapshotEnvironmentOptions(CompletionOptions &options) {
@@ -6344,134 +6740,154 @@ EmbeddingResult Embed(const std::string &input, const CompletionOptions &options
 }
 
 std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, const CompletionOptions &options,
-                                       const TaskRunner &run_tasks) {
+                                       const TaskRunner &run_tasks, EmbeddingErrorMode mode) {
 	if (inputs.empty()) {
 		return {};
 	}
+	std::vector<EmbeddingResult> results(inputs.size());
 	if (inputs.size() == 1) {
-		return {Embed(inputs[0], options)};
-	}
-	for (auto &input : inputs) {
-		if (input.empty()) {
-			throw InvalidInputException("ai_embed input must not be empty");
+		try {
+			results[0] = Embed(inputs[0], options);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
+			}
+			results[0].error = UsageErrorMessage(ex);
 		}
+		return results;
 	}
 	auto config = ResolveEmbeddingProviderConfig(options, true);
 	auto endpoint = EmbeddingEndpoint(config);
 	EnforceAllowedHost(endpoint, options);
 	auto capabilities = GetProviderCapabilities(options, true);
-	for (auto &input : inputs) {
-		try {
-			ValidateEmbeddingInputLimits(input, EmbeddingPayload(config, input).size(), capabilities);
-		} catch (std::exception &ex) {
-			RecordFailedEmbeddingUsageEvent(config, input, options, 0, UsageErrorMessage(ex), 0);
-			throw;
-		}
-	}
-
-	std::vector<EmbeddingResult> results(inputs.size());
-	std::vector<idx_t> miss_rows;
-	miss_rows.reserve(inputs.size());
 	auto cache_enabled = ResponseCacheEnabled(options);
 	auto &runtime_state = RuntimeState(options);
-	if (cache_enabled) {
-		// Serve cached inputs individually and batch only the misses, so enabling the response
-		// cache does not disable batched embedding requests.
-		for (idx_t i = 0; i < inputs.size(); i++) {
-			auto cache_key = ResponseCacheKey("embedding", config, endpoint, EmbeddingPayload(config, inputs[i]));
-			HttpResponse cached_response;
-			if (TryGetCachedResponse(runtime_state, cache_key, options, cached_response)) {
-				results[i] =
-				    ParseValidatedEmbeddingResult(config, inputs[i], cached_response, options, capabilities, cache_key);
+	// A scalar payload is the empty array envelope with [] replaced by the quoted input.
+	// Keep its exact escaped size so packing does not need to escape every string again.
+	auto envelope_bytes = NumericCast<int64_t>(EmbeddingPayload(config, std::vector<std::string> {}).size());
+	struct PendingInput {
+		idx_t row;
+		int64_t tokens;
+		int64_t bytes;
+	};
+	std::vector<PendingInput> pending;
+	pending.reserve(inputs.size());
+	for (idx_t i = 0; i < inputs.size(); i++) {
+		auto &input = inputs[i];
+		auto payload = EmbeddingPayload(config, input);
+		try {
+			if (input.empty()) {
+				throw InvalidInputException("ai_embed input must not be empty");
+			}
+			ValidateEmbeddingInputLimits(input, payload.size(), capabilities);
+		} catch (InvalidInputException &ex) {
+			auto error = UsageErrorMessage(ex);
+			RecordFailedEmbeddingUsageEvent(config, input, options, 0, error, 0);
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
+			}
+			results[i].error = std::move(error);
+			continue;
+		}
+		if (cache_enabled) {
+			auto cache_key = ResponseCacheKey("embedding", config, endpoint, payload);
+			HttpResponse cached;
+			if (TryGetCachedResponse(runtime_state, cache_key, options, cached)) {
 				auto cache_options = ChildOperationOptions(options);
-				RecordEmbeddingUsageEvent(config, inputs[i], results[i], cache_options);
-				MaybePostEmbeddingLog(config, inputs[i], results[i], cache_options);
+				try {
+					results[i] =
+					    ParseValidatedEmbeddingResult(config, input, cached, cache_options, capabilities, cache_key);
+					RecordEmbeddingUsageEvent(config, input, results[i], cache_options);
+					MaybePostEmbeddingLog(config, input, results[i], cache_options);
+				} catch (InterruptException &) {
+					throw;
+				} catch (std::exception &ex) {
+					if (mode == EmbeddingErrorMode::THROW) {
+						throw;
+					}
+					results[i].error = UsageErrorMessage(ex);
+				}
 				continue;
 			}
-			miss_rows.push_back(i);
 		}
-	} else {
-		for (idx_t i = 0; i < inputs.size(); i++) {
-			miss_rows.push_back(i);
-		}
+		pending.push_back({i, ProfileTokenEstimate(input, capabilities.token_estimate_multiplier),
+		                   NumericCast<int64_t>(payload.size()) - envelope_bytes + 2});
 	}
 
 	std::vector<std::pair<idx_t, idx_t>> batches;
-	idx_t batch_start = 0;
-	while (batch_start < miss_rows.size()) {
-		auto batch_end = batch_start;
-		int64_t batch_tokens = 0;
-		int64_t batch_bytes = NumericCast<int64_t>(EmbeddingPayload(config, std::vector<std::string> {}).size());
-		while (batch_end < miss_rows.size()) {
-			auto &input = inputs[miss_rows[batch_end]];
-			auto input_tokens = ProfileTokenEstimate(input, capabilities.token_estimate_multiplier);
-			auto input_bytes = NumericCast<int64_t>(JsonEscape(input).size()) + 2 + (batch_end > batch_start ? 1 : 0);
-			auto input_count = NumericCast<int64_t>(batch_end - batch_start + 1);
-			if (batch_end > batch_start && (input_count > capabilities.max_batch_inputs ||
-			                                batch_tokens + input_tokens > capabilities.max_batch_tokens ||
-			                                batch_bytes + input_bytes > capabilities.max_request_bytes)) {
+	for (idx_t start = 0; start < pending.size();) {
+		auto end = start;
+		int64_t tokens = 0;
+		auto bytes = envelope_bytes;
+		while (end < pending.size()) {
+			auto &item = pending[end];
+			auto next_bytes = bytes + item.bytes + (end > start ? 1 : 0);
+			if (end > start &&
+			    (NumericCast<int64_t>(end - start) >= capabilities.max_batch_inputs ||
+			     tokens + item.tokens > capabilities.max_batch_tokens || next_bytes > capabilities.max_request_bytes)) {
 				break;
 			}
-			batch_tokens += input_tokens;
-			batch_bytes += input_bytes;
-			batch_end++;
+			tokens += item.tokens;
+			bytes = next_bytes;
+			end++;
 		}
-		batches.emplace_back(batch_start, batch_end);
-		batch_start = batch_end;
+		batches.emplace_back(start, end);
+		start = end;
 	}
 
-	std::function<std::vector<EmbeddingResult>(const std::vector<std::string> &)> execute_batch;
-	execute_batch = [&](const std::vector<std::string> &batch_inputs) -> std::vector<EmbeddingResult> {
+	// Each leaf owns a disjoint range, including after a 413 split. Write through to the
+	// original rows so one failed request cannot discard a successful sibling or cache hit.
+	std::function<void(idx_t, idx_t)> execute_batch;
+	execute_batch = [&](idx_t begin, idx_t end) {
 		auto batch_options = ChildOperationOptions(options);
-		if (batch_inputs.size() == 1) {
-			return {Embed(batch_inputs[0], batch_options)};
-		}
 		try {
-			return EmbedBatchRequest(config, endpoint, batch_inputs, batch_options);
+			if (end - begin == 1) {
+				auto row = pending[begin].row;
+				results[row] = Embed(inputs[row], batch_options);
+				return;
+			}
+			std::vector<std::string> batch_inputs;
+			batch_inputs.reserve(end - begin);
+			for (auto i = begin; i < end; i++) {
+				batch_inputs.push_back(inputs[pending[i].row]);
+			}
+			auto batch_results = EmbedBatchRequest(config, endpoint, batch_inputs, batch_options);
+			for (auto i = begin; i < end; i++) {
+				auto row = pending[i].row;
+				auto &result = batch_results[i - begin];
+				if (cache_enabled) {
+					auto key = ResponseCacheKey("embedding", config, endpoint, EmbeddingPayload(config, inputs[row]));
+					HttpResponse entry(SerializeEmbeddingCacheBody(config, result), result.http_status, 0, -1);
+					StoreCachedResponse(runtime_state, key, entry, options);
+				}
+				results[row] = std::move(result);
+			}
 		} catch (EmbeddingBatchTooLargeException &) {
-			auto split = batch_inputs.size() / 2;
-			std::vector<std::string> left(batch_inputs.begin(),
-			                              batch_inputs.begin() +
-			                                  NumericCast<std::vector<std::string>::difference_type>(split));
-			std::vector<std::string> right(batch_inputs.begin() +
-			                                   NumericCast<std::vector<std::string>::difference_type>(split),
-			                               batch_inputs.end());
-			auto left_results = execute_batch(left);
-			auto right_results = execute_batch(right);
-			left_results.insert(left_results.end(), std::make_move_iterator(right_results.begin()),
-			                    std::make_move_iterator(right_results.end()));
-			return left_results;
+			auto middle = begin + (end - begin) / 2;
+			execute_batch(begin, middle);
+			execute_batch(middle, end);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
+			}
+			auto error = UsageErrorMessage(ex);
+			for (auto i = begin; i < end; i++) {
+				results[pending[i].row].error = error;
+			}
 		}
 	};
-
-	// Batches are independent requests, so the caller may send them concurrently instead of one round trip after
-	// another.
-	auto run_batch = [&](idx_t batch_index) {
-		auto first_miss = batches[batch_index].first;
-		auto end_miss = batches[batch_index].second;
-		std::vector<std::string> batch_inputs;
-		batch_inputs.reserve(end_miss - first_miss);
-		for (idx_t i = first_miss; i < end_miss; i++) {
-			batch_inputs.push_back(inputs[miss_rows[i]]);
-		}
-		auto batch_results = execute_batch(batch_inputs);
-		for (idx_t i = 0; i < batch_results.size(); i++) {
-			auto input_row = miss_rows[first_miss + i];
-			if (cache_enabled && batch_inputs.size() > 1) {
-				auto cache_key =
-				    ResponseCacheKey("embedding", config, endpoint, EmbeddingPayload(config, inputs[input_row]));
-				HttpResponse cache_entry(SerializeEmbeddingCacheBody(config, batch_results[i]),
-				                         batch_results[i].http_status, 0, -1);
-				StoreCachedResponse(runtime_state, cache_key, cache_entry, options);
-			}
-			results[input_row] = std::move(batch_results[i]);
-		}
+	auto run_batch = [&](idx_t index) {
+		execute_batch(batches[index].first, batches[index].second);
 	};
 	if (run_tasks && batches.size() > 1) {
 		run_tasks(batches.size(), run_batch);
 	} else {
-		for (idx_t batch_index = 0; batch_index < batches.size(); batch_index++) {
-			run_batch(batch_index);
+		for (idx_t i = 0; i < batches.size(); i++) {
+			run_batch(i);
 		}
 	}
 	return results;
@@ -6609,6 +7025,52 @@ std::vector<ModelPrice> ModelPrices() {
 		ApplyCurrentModelPrice(price);
 	}
 	return prices;
+}
+
+std::vector<CatalogModel> ModelCatalog() {
+	std::vector<CatalogModel> models;
+	for (auto &price : ModelPrices()) {
+		if (price.decision) {
+			price.operation = "decision";
+		}
+		models.push_back({std::move(price), false});
+	}
+	// Add defaults even if the provider publishes no comparable per-token rate.
+	auto add_default = [&](const std::string &provider, const std::string &model, const std::string &task) {
+		if (model.empty()) {
+			return;
+		}
+		for (auto &item : models) {
+			if (item.price.provider == provider && item.price.model == model && item.price.operation == task) {
+				item.is_default = true;
+				return;
+			}
+		}
+		models.push_back({{provider, model, task, -1, -1, "", "", ""}, true});
+	};
+	for (auto model : {"autotrust-jev", "clef", "clef-flash", "d1", "d1-omni", "d3", "kev", "laya", "nimble",
+	                   "nimble-v3", "pplx-decider", "pplx-decider-flash", "strands-decider", "tev1", "tev1:0.8b"}) {
+		models.push_back({{"ollama", model, "decision", -1, -1, std::string("https://ollama.com/library/") + model,
+		                   "Ollama library", "2026-12-12", true},
+		                  false});
+	}
+	// IDs with no verified comparable price are discoverable without implying a zero rate.
+	for (auto model : {"embed-v5.0-pro", "embed-v5.0-fast"}) {
+		models.push_back(
+		    {{"cohere", model, "embedding", -1, -1, "https://docs.cohere.com/docs/models", "", "2026-12-12"}, false});
+	}
+	models.push_back({{"moonshot", "kimi-k3.1-pro", "completion", -1, -1, "https://platform.kimi.ai/docs/pricing/chat",
+	                   "", "2026-12-12"},
+	                  false});
+	for (auto &spec : ProviderCatalog()) {
+		std::string provider = spec.provider;
+		if (provider != "typesafe") {
+			add_default(provider, spec.default_model, provider == "openai_privacy_filter" ? "redaction" : "completion");
+		}
+		add_default(provider, spec.embedding_model, "embedding");
+		add_default(provider, DefaultDecisionModel(provider), "decision");
+	}
+	return models;
 }
 
 void RecordLocalUsageEvent(ClientContext *context, const std::string &event_name, int64_t input_chars,

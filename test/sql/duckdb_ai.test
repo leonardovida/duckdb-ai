@@ -73,6 +73,7 @@ SELECT provider, model, operation, printf('%.2f', input_token_price_per_million)
 ----
 deepseek	deepseek-flash	completion	0.30	1.20
 deepseek	deepseek-v4-flash	completion	0.30	1.20
+deepseek	deepseek-v4-pro	completion	1.32	3.96
 
 query IIIII rowsort
 SELECT provider, model, operation, printf('%.2f', input_token_price_per_million), printf('%.2f', output_token_price_per_million) FROM ai_model_prices() WHERE provider = 'xai';
@@ -84,13 +85,13 @@ xai	grok-4.7	completion	2.00	6.00
 query IIIII rowsort
 SELECT provider, model, operation, printf('%.2f', input_token_price_per_million), printf('%.2f', output_token_price_per_million) FROM ai_model_prices() WHERE provider = 'openai' AND model IN ('gpt-5.6', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna');
 ----
-openai	gpt-5.6	completion	4.00	20.00
+openai	gpt-5.6	completion	5.00	30.00
 openai	gpt-5.6-luna	completion	0.20	1.20
-openai	gpt-5.6-sol	completion	4.00	20.00
+openai	gpt-5.6-sol	completion	5.00	30.00
 openai	gpt-5.6-terra	completion	2.00	12.00
 
 query IIIII rowsort
-SELECT provider, model, operation, printf('%.2f', input_token_price_per_million), printf('%.2f', output_token_price_per_million) FROM ai_model_prices() WHERE provider = 'openai' AND model IN ('gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna');
+SELECT provider, model, operation, printf('%.2f', input_token_price_per_million), printf('%.2f', output_token_price_per_million) FROM ai_model_prices() WHERE provider = 'openai' AND operation = 'completion' AND model IN ('gpt-6-astra', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-6-luna');
 ----
 openai	gpt-6-astra	completion	10.00	50.00
 openai	gpt-6-luna	completion	0.10	0.50
@@ -686,7 +687,7 @@ query IIII rowsort
 SELECT provider, model, printf('%.2f', input_token_price_per_million), printf('%.2f', output_token_price_per_million) FROM ai_model_prices() WHERE model IN ('clef', 'clef-flash', 'pplx-decider-v1-27b', 'pplx-decider-v1.1-27b');
 ----
 cloudflare	clef	0.24	0.00
-cloudflare	clef-flash	0.09	0.00
+cloudflare	clef-flash	0.04	0.00
 perplexity	pplx-decider-v1-27b	0.02	0.00
 perplexity	pplx-decider-v1.1-27b	0.02	0.00
 
@@ -1276,6 +1277,35 @@ SELECT
 ----
 true
 
+# An overlap ending at the same paragraph break must not become its own chunk.
+query III
+SELECT chunk_index, start_offset, end_offset
+FROM ai_generate_chunks('abc' || chr(10) || chr(10) || 'abcdefghijklmnop',
+                        chunk_size := 8, overlap_percent := 25)
+ORDER BY chunk_index;
+----
+0	0	5
+1	5	13
+2	11	19
+3	17	21
+
+# Existing IDs remain stable when the chunk sequence is unchanged.
+query T
+SELECT chunk_id FROM ai_generate_chunks('é🙂abc', chunk_size := 2, overlap_percent := 0, strategy := 'fixed')
+WHERE chunk_index = 1;
+----
+source_89e0a108fa98c01f:9bb353dc4cbf2a4d:1
+
+# Cross several output vectors, then reset heading, page and offsets for the next document.
+query IIIII
+SELECT id, count(*), max(c.end_offset), max(c.page), count(c.heading)
+FROM (VALUES (1, '# A' || chr(10) || repeat('🙂', 5000) || chr(12) || 'x'), (2, '中')) d(id, body),
+     ai_prep_search(d.body, chunk_size := 1, strategy := 'fixed') c
+GROUP BY id ORDER BY id;
+----
+1	5006	5006	2	5006
+2	1	1	1	0
+
 statement error
 SELECT * FROM ai_generate_chunks('invalid overlap', overlap_percent := 51);
 ----
@@ -1720,9 +1750,9 @@ SELECT ai_decide('text', {u: ['a', 'b']}, provider := 'anthropic');
 has no supported decision model API
 
 statement error
-SELECT ai_decide('text', {u: ['a', 'b']}, provider := 'openai');
+SELECT ai_decide('text', {u: ['a', 'b']}, provider := 'openai', model := 'unsupported');
 ----
-OpenAI has not published a Decisions API schema yet
+OpenAI decisions require model gpt-6-luna
 
 # Classifier labels must stay unique under the normalization used by prompts.
 statement error
