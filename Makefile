@@ -7,6 +7,13 @@ EXT_CONFIG=${PROJ_DIR}extension_config.cmake
 # Include the Makefile from extension-ci-tools
 include extension-ci-tools/makefiles/duckdb_extension.Makefile
 
+# DuckDB 2.0 otherwise labels even a release checkout as a dev build. That
+# makes INSTALL look for httpfs and quack under a commit-specific URL.
+# Only infer an exact release tag and respect explicit CI or developer overrides.
+ifneq ($(wildcard $(DUCKDB_SRCDIR)/.git),)
+OVERRIDE_GIT_DESCRIBE ?= $(shell git -C "$(DUCKDB_SRCDIR)" tag --points-at HEAD --list 'v[0-9]*' | grep -E '^v[0-9]+[.][0-9]+[.][0-9]+$$' | head -n 1)
+endif
+
 # The generic `test/*` filter also selects DuckDB's built-in tests because the
 # unittest runner reports those with the same prefix. Keep this extension's test
 # target scoped to its SQLLogic suite.
@@ -21,7 +28,7 @@ tidy-check-ai: tidy-check
 
 # Deterministic smoke suites against local mock providers; CI runs this target after `make release`.
 # mock_provider_smoke.py also runs the provider, Jev, schema and transport smokes it imports.
-SMOKE_TESTS = mock_provider repository_pass3 docs_coverage decision_providers chaining native_types output_parsing extension_upload \
+SMOKE_TESTS = mock_provider embedding_batches repository_pass3 docs_coverage decision_providers chaining native_types output_parsing extension_upload \
 	resumable_enrichment jev_batch_evaluation accuracy_gate execution_deadline quack_server
 SHARED_LIBRARY_SUFFIX := $(if $(filter Darwin,$(shell uname -s)),dylib,so)
 

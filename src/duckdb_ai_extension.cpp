@@ -13,6 +13,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
+#include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate_function.hpp"
 #include "duckdb/function/scalar_function.hpp"
@@ -86,7 +87,8 @@ static_assert(sizeof(duckdb_ai::CompletionOptions) == 760 || sizeof(duckdb_ai::C
 
 bool CompletionOptionsEqual(const duckdb_ai::CompletionOptions &left, const duckdb_ai::CompletionOptions &right) {
 	// Request operation IDs intentionally do not affect batching or provider configuration equality.
-	return left.api == right.api && left.request_options == right.request_options && left.model == right.model &&
+	return left.return_result == right.return_result && left.api == right.api &&
+	       left.request_options == right.request_options && left.model == right.model &&
 	       left.provider == right.provider && left.secret_name == right.secret_name &&
 	       left.explicit_model == right.explicit_model && left.explicit_provider == right.explicit_provider &&
 	       left.explicit_base_url == right.explicit_base_url && left.system_prompt == right.system_prompt &&
@@ -171,15 +173,25 @@ struct AiUsageSummaryScanData : public GlobalTableFunctionState {
 	duckdb_ai::UsageBufferStats stats;
 };
 
-struct AiTextChunk {
+//! A document stays in one string. Fixed boundaries are arithmetic, and recursive
+//! boundaries need only two code point offsets. DuckDB strings fit in 32 bits.
+struct TextChunkPlan {
+	struct Range {
+		uint32_t start;
+		uint32_t end;
+	};
+
+	idx_t ByteOffset(idx_t character) const {
+		return byte_offsets.empty() ? character : byte_offsets[character];
+	}
+
+	idx_t codepoints = 0;
+	idx_t count = 0;
+	idx_t stride = 0;
+	vector<uint32_t> byte_offsets;
+	vector<Range> ranges;
 	std::string source_id;
-	std::string chunk_id;
-	idx_t chunk_index;
-	idx_t start_offset;
-	idx_t end_offset;
-	std::string text;
-	std::string heading;
-	idx_t page;
+	std::string id_prefix;
 };
 
 struct AiChunkBindData : public FunctionData {
@@ -224,7 +236,11 @@ struct AiChunkScanData : public LocalTableFunctionState {
 	idx_t input_row = 0;
 	bool row_loaded = false;
 	std::string input;
-	vector<AiTextChunk> chunks;
+	TextChunkPlan chunks;
+	idx_t heading_line_start = 0;
+	idx_t page_offset = 0;
+	idx_t page = 1;
+	std::string heading;
 	idx_t offset = 0;
 	std::string document_context;
 	std::string enrichment_error;
@@ -1297,8 +1313,37 @@ bool ApplyCompletionValueOption(duckdb_ai::CompletionOptions &options, const std
 	return false;
 }
 
+//! A constant opt-in keeps all existing return types intact. Wrap the final bound type, including
+//! a user-defined record or decision schema, so pipelines never have to serialize or reparse it.
+LogicalType ModelResultType(duckdb_ai::CompletionOptions &options, const LogicalType &type) {
+	if (!options.return_result) {
+		return type;
+	}
+	options.fail_on_error = false;
+	options.on_error = "capture";
+	child_list_t<LogicalType> fields;
+	fields.emplace_back("value", type);
+	fields.emplace_back("error", LogicalType::VARCHAR);
+	fields.emplace_back("provider", LogicalType::VARCHAR);
+	fields.emplace_back("model", LogicalType::VARCHAR);
+	return LogicalType::STRUCT(std::move(fields));
+}
+
 void ApplyNamedOption(ClientContext &context, duckdb_ai::CompletionOptions &options, Expression &expr,
                       const std::string &name) {
+	if (name == "return_result") {
+		static const std::set<std::string> supported = {
+		    "ai_complete",  "ai_provider_call",   "ai_complete_json", "ai_extract_record", "ai_decide",
+		    "ai_jev",       "ai_embed",           "ai_similarity",    "ai_score",          "ai_rerank",
+		    "ai_classify",  "ai_classify_labels", "ai_filter",        "ai_summarize",      "ai_sentiment",
+		    "ai_translate", "ai_redact",          "ai_fix_grammar",   "ai_extract",        "ai_sql"};
+		if (!supported.count(options.function_name)) {
+			throw BinderException("%s does not support return_result", options.function_name);
+		}
+		auto value = EvaluateConstantOption(context, expr, name, LogicalType::BOOLEAN);
+		options.return_result = BooleanValue::Get(value);
+		return;
+	}
 	auto target_type = OptionType(name);
 	// A NULL option, for example model := getvariable('unset_model'), leaves the session or provider default.
 	RequireResolvedArgument(expr);
@@ -1685,7 +1730,8 @@ void ApplyAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptions 
 	// Chat providers switch to a separate decision API for ai_decide, so a chat model stored in their secret
 	// does not apply. TypeSafe and systemone secrets name decision models.
 	auto resolved_provider = duckdb_ai::NormalizeProviderName(options.provider);
-	bool decision_on_chat_provider = (options.function_name == "ai_decide" || options.function_name == "ai_jev") &&
+	bool decision_on_chat_provider = (options.function_name == "ai_decide" || options.function_name == "ai_jev" ||
+	                                  options.function_name == "ai_decision_request_json") &&
 	                                 resolved_provider != "typesafe" && resolved_provider != "systemone";
 	if (options.model.empty() && !decision_on_chat_provider) {
 		TryReadSecretString(secret, "model", options.model);
@@ -1735,7 +1781,7 @@ unique_ptr<FunctionData> AiCompletionBindInternal(ClientContext &context, BoundS
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
 	}
-	bound_function.SetReturnType(LogicalType::VARCHAR);
+	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::VARCHAR));
 	return std::move(bind_data);
 }
 
@@ -1784,12 +1830,17 @@ struct StringVectorReader {
 		values = UnifiedVectorFormat::GetData<string_t>(data);
 	}
 
+	const string_t *Get(idx_t row) const {
+		auto index = data.sel->get_index(row);
+		return data.validity.RowIsValid(index) ? &values[index] : nullptr;
+	}
+
 	bool Read(idx_t row, std::string &value) const {
-		auto mapped_row = data.sel->get_index(row);
-		if (!data.validity.RowIsValid(mapped_row)) {
+		auto text = Get(row);
+		if (!text) {
 			return false;
 		}
-		value = values[mapped_row].GetString();
+		value = text->GetString();
 		return true;
 	}
 
@@ -1861,16 +1912,92 @@ struct ProviderJobBase {
 	bool completed = false;
 };
 
-bool ProviderJobResultAvailable(const ProviderJobBase &job, ValidityMask &result_validity) {
-	if (job.exception && job.fail_on_error) {
-		std::rethrow_exception(job.exception);
+//! Write to the original vector or the wrapped value child in place. In particular, keep the
+//! direct DOUBLE[] writes in ai_embed. NULL input skips the entire result, while a failed
+//! request has a valid outer struct and a NULL value (including every nested child).
+struct ModelResultWriter {
+	ModelResultWriter(Vector &output_p, bool capture_p)
+	    : output(output_p), capture(capture_p), values(capture ? StructVector::GetEntries(output)[0] : output) {
 	}
-	if (job.exception || !job.completed) {
-		result_validity.SetInvalid(job.row);
-		return false;
+
+	void Skip(idx_t row) {
+		FlatVector::SetNull(output, row, true);
 	}
-	return true;
-}
+
+	void SetInfo(idx_t row, const duckdb_ai::CompletionOptions &options, const std::string &error = "") {
+		if (!error.empty()) {
+			FlatVector::SetNull(values, row, true);
+		}
+		if (!capture) {
+			return;
+		}
+		auto &children = StructVector::GetEntries(output);
+		children[1].SetValue(row, error.empty() ? Value(LogicalType::VARCHAR) : Value(error));
+		// Adjacent rows typically share configuration. Keep only the public identity, never credentials.
+		if (!has_identity || options.provider != provider || options.model != model) {
+			provider = options.provider;
+			model = options.model;
+			try {
+				identity = duckdb_ai::DescribeModel(options);
+			} catch (InterruptException &) {
+				throw;
+			} catch (std::exception &) {
+				identity = {provider, model};
+			}
+			if (options.function_name == "ai_provider_call") {
+				identity.model = model;
+			}
+			has_identity = true;
+		}
+		children[2].SetValue(row, identity.provider.empty() ? Value(LogicalType::VARCHAR) : Value(identity.provider));
+		children[3].SetValue(row, identity.model.empty() ? Value(LogicalType::VARCHAR) : Value(identity.model));
+	}
+
+	void Fail(idx_t row, const duckdb_ai::CompletionOptions &options, const std::exception &ex) {
+		if (!capture) {
+			Skip(row);
+			return;
+		}
+		auto message = ErrorData(ex).RawMessage();
+		SetInfo(row, options, message.empty() ? "Unknown provider error" : message);
+	}
+
+	bool Available(const ProviderJobBase &job) {
+		if (job.exception && job.fail_on_error) {
+			std::rethrow_exception(job.exception);
+		}
+		if (job.exception || !job.completed) {
+			if (!capture) {
+				Skip(job.row);
+			} else if (job.exception) {
+				try {
+					std::rethrow_exception(job.exception);
+				} catch (InterruptException &) {
+					throw;
+				} catch (std::exception &ex) {
+					Fail(job.row, job.options, ex);
+				} catch (...) {
+					SetInfo(job.row, job.options, "Unknown provider error");
+				}
+			} else {
+				SetInfo(job.row, job.options, job.error_message.empty() ? "No provider result" : job.error_message);
+			}
+			return false;
+		}
+		if (capture) {
+			SetInfo(job.row, job.options);
+		}
+		return true;
+	}
+
+	Vector &output;
+	bool capture;
+	Vector &values;
+	bool has_identity = false;
+	std::string provider;
+	std::string model;
+	duckdb_ai::ModelIdentity identity;
+};
 
 struct ProviderStringJob : public ProviderJobBase {
 	std::string input;
@@ -2062,124 +2189,35 @@ void ApplyAiProviderSecretCached(ClientContext &context, duckdb_ai::CompletionOp
 	cache.push_back(std::move(entry));
 }
 
+idx_t ProviderWorkerCount(idx_t task_count, idx_t cap) {
+	if (cap == 0) {
+		auto hardware_workers = std::thread::hardware_concurrency();
+		cap = std::min<idx_t>(hardware_workers == 0 ? 4 : static_cast<idx_t>(hardware_workers), 8);
+	}
+	return std::min<idx_t>(task_count, std::min<idx_t>(cap, MAX_PROVIDER_CHUNK_WORKERS));
+}
+
 template <class JOB>
 idx_t ProviderWorkerCount(const std::vector<JOB> &jobs) {
 	if (jobs.size() <= 1) {
 		return 1;
 	}
-	idx_t configured_workers = 0;
+	idx_t cap = 0;
 	for (auto &job : jobs) {
-		auto cap = duckdb_ai::EffectiveMaxConcurrentRequests(job.options);
-		if (cap > 0) {
-			auto bounded_cap = static_cast<idx_t>(std::min<int64_t>(cap, MAX_PROVIDER_CHUNK_WORKERS));
-			configured_workers =
-			    configured_workers == 0 ? bounded_cap : MinValue<idx_t>(configured_workers, bounded_cap);
+		auto limit = duckdb_ai::EffectiveMaxConcurrentRequests(job.options);
+		if (limit > 0) {
+			cap = cap == 0 ? NumericCast<idx_t>(limit) : MinValue<idx_t>(cap, NumericCast<idx_t>(limit));
 		}
 	}
-	idx_t worker_count = configured_workers;
-	if (worker_count == 0) {
-		auto hardware_workers = std::thread::hardware_concurrency();
-		worker_count = hardware_workers == 0 ? 4 : static_cast<idx_t>(hardware_workers);
-		worker_count = std::min<idx_t>(worker_count, 8);
-	}
-	worker_count = std::min<idx_t>(worker_count, jobs.size());
-	return std::max<idx_t>(1, std::min<idx_t>(worker_count, MAX_PROVIDER_CHUNK_WORKERS));
-}
-
-template <class JOB, class CALLBACK>
-void RunProviderJobs(std::vector<JOB> &jobs, CALLBACK callback) {
-	if (jobs.empty()) {
-		return;
-	}
-	auto worker_count = ProviderWorkerCount(jobs);
-	std::atomic<bool> stop {false};
-	// A cancelled or timed-out query stops every job and fails, whatever on_error says.
-	std::mutex interrupt_mutex;
-	std::exception_ptr interrupt;
-	auto run_one = [&](JOB &job) {
-		try {
-			callback(job);
-			job.completed = true;
-		} catch (InterruptException &) {
-			std::lock_guard<std::mutex> guard(interrupt_mutex);
-			if (!interrupt) {
-				interrupt = std::current_exception();
-			}
-			stop.store(true);
-		} catch (std::exception &ex) {
-			job.exception = std::current_exception();
-			job.error_message = ex.what();
-			if (job.fail_on_error) {
-				stop.store(true);
-			}
-		} catch (...) {
-			job.exception = std::current_exception();
-			job.error_message = "unknown AI provider error";
-			if (job.fail_on_error) {
-				stop.store(true);
-			}
-		}
-	};
-
-	if (worker_count <= 1) {
-		for (auto &job : jobs) {
-			if (stop.load()) {
-				break;
-			}
-			run_one(job);
-		}
-		if (interrupt) {
-			std::rethrow_exception(interrupt);
-		}
-		return;
-	}
-
-	struct BatchWaitState {
-		std::mutex mutex;
-		std::condition_variable cv;
-		idx_t remaining = 0;
-	};
-	auto wait_state = std::make_shared<BatchWaitState>();
-	wait_state->remaining = worker_count;
-	auto next_job = std::make_shared<std::atomic<idx_t>>(0);
-	auto &executor = ProviderExecutor(jobs[0].options);
-	executor.EnsureWorkers(worker_count);
-	for (idx_t worker = 0; worker < worker_count; worker++) {
-		executor.Submit([&, next_job, wait_state]() {
-			while (!stop.load()) {
-				auto job_index = next_job->fetch_add(1);
-				if (job_index >= jobs.size()) {
-					break;
-				}
-				run_one(jobs[job_index]);
-			}
-			{
-				std::lock_guard<std::mutex> lock(wait_state->mutex);
-				wait_state->remaining--;
-			}
-			wait_state->cv.notify_one();
-		});
-	}
-	std::unique_lock<std::mutex> lock(wait_state->mutex);
-	wait_state->cv.wait(lock, [&]() { return wait_state->remaining == 0; });
-	if (interrupt) {
-		std::rethrow_exception(interrupt);
-	}
+	return ProviderWorkerCount(jobs.size(), cap);
 }
 
 //! Runs task(0..task_count) on the provider executor, whose long-lived threads keep their curl handles. The calling
 //! thread also takes tasks and only waits for tasks that are running, so a nested call never waits on queued workers.
 void RunProviderTasks(const duckdb_ai::CompletionOptions &options, idx_t task_count,
-                      const std::function<void(idx_t)> &task) {
-	auto configured_workers = duckdb_ai::EffectiveMaxConcurrentRequests(options);
-	idx_t worker_count;
-	if (configured_workers > 0) {
-		worker_count = static_cast<idx_t>(std::min<int64_t>(configured_workers, MAX_PROVIDER_CHUNK_WORKERS));
-	} else {
-		auto hardware_workers = std::thread::hardware_concurrency();
-		worker_count = std::min<idx_t>(hardware_workers == 0 ? 4 : static_cast<idx_t>(hardware_workers), 8);
-	}
-	worker_count = std::min<idx_t>(worker_count, task_count);
+                      const std::function<void(idx_t)> &task, idx_t worker_limit = 0) {
+	auto cap = worker_limit ? worker_limit : NumericCast<idx_t>(duckdb_ai::EffectiveMaxConcurrentRequests(options));
+	auto worker_count = ProviderWorkerCount(task_count, cap);
 	if (worker_count <= 1) {
 		for (idx_t i = 0; i < task_count; i++) {
 			task(i);
@@ -2226,8 +2264,14 @@ void RunProviderTasks(const duckdb_ai::CompletionOptions &options, idx_t task_co
 	};
 	auto &executor = ProviderExecutor(options);
 	executor.EnsureWorkers(worker_count - 1);
-	for (idx_t worker = 1; worker < worker_count; worker++) {
-		executor.Submit(take_tasks);
+	try {
+		for (idx_t worker = 1; worker < worker_count; worker++) {
+			executor.Submit(take_tasks);
+		}
+	} catch (...) {
+		// A partial submission must also drain running callbacks before their captured data goes out of scope.
+		std::lock_guard<std::mutex> lock(state->mutex);
+		state->error = std::current_exception();
 	}
 	take_tasks();
 	std::unique_lock<std::mutex> lock(state->mutex);
@@ -2238,9 +2282,42 @@ void RunProviderTasks(const duckdb_ai::CompletionOptions &options, idx_t task_co
 }
 
 duckdb_ai::TaskRunner ProviderTaskRunner(const duckdb_ai::CompletionOptions &options) {
-	return [options](idx_t task_count, const std::function<void(idx_t)> &task) {
+	// EmbedMany runs synchronously. Borrow its options instead of copying credentials into the callback.
+	return [&options](idx_t task_count, const std::function<void(idx_t)> &task) {
 		RunProviderTasks(options, task_count, task);
 	};
+}
+
+template <class JOB, class CALLBACK>
+void RunProviderJobs(std::vector<JOB> &jobs, CALLBACK callback) {
+	if (jobs.empty()) {
+		return;
+	}
+	std::atomic<bool> stop {false};
+	auto run_one = [&](idx_t index) {
+		if (stop.load()) {
+			return;
+		}
+		auto &job = jobs[index];
+		try {
+			callback(job);
+			job.completed = true;
+			return;
+		} catch (InterruptException &) {
+			// Cancellation and timeouts must fail the query even with on_error := 'null'.
+			throw;
+		} catch (std::exception &ex) {
+			job.exception = std::current_exception();
+			job.error_message = ex.what();
+		} catch (...) {
+			job.exception = std::current_exception();
+			job.error_message = "unknown AI provider error";
+		}
+		if (job.fail_on_error) {
+			stop.store(true);
+		}
+	};
+	RunProviderTasks(jobs.front().options, jobs.size(), run_one, ProviderWorkerCount(jobs));
 }
 
 bool ReadRuntimeOptions(ClientContext &context, const duckdb_ai::CompletionOptions &base_options, bool has_model_arg,
@@ -2281,7 +2358,7 @@ std::string BuildJsonCompletionSystemPrompt(const std::string &response_schema) 
 	if (!response_schema.empty()) {
 		output += "The JSON response must follow this JSON Schema:\n";
 		output += response_schema;
-		output += "\n";
+		output += '\n';
 	} else {
 		output += "The JSON response must be a top-level object or array.\n";
 	}
@@ -2357,13 +2434,39 @@ bool ValidateJsonCompletionOutput(const std::string &output, const std::string &
 	return true;
 }
 
-void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+using SqlYyjsonDoc = std::unique_ptr<duckdb_yyjson::yyjson_doc, decltype(&duckdb_yyjson::yyjson_doc_free)>;
+
+SqlYyjsonDoc ParseSqlJson(const std::string &input) {
+	if (!duckdb_ai::JsonNestingWithinLimit(input)) {
+		return SqlYyjsonDoc(nullptr, duckdb_yyjson::yyjson_doc_free);
+	}
+	duckdb_yyjson::yyjson_read_err error;
+	// NOFLAG copies the buffer; yyjson mutates input only with READ_INSITU.
+	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
+	auto doc = duckdb_yyjson::yyjson_read_opts(const_cast<char *>(input.data()), input.size(),
+	                                           duckdb_yyjson::YYJSON_READ_NOFLAG, nullptr, &error);
+	return SqlYyjsonDoc(doc, duckdb_yyjson::yyjson_doc_free);
+}
+
+std::string SqlJsonString(duckdb_yyjson::yyjson_val *root, const char *name) {
+	if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
+		return "";
+	}
+	auto value = duckdb_yyjson::yyjson_obj_get(root, name);
+	if (!value || !duckdb_yyjson::yyjson_is_str(value)) {
+		return "";
+	}
+	return std::string(duckdb_yyjson::yyjson_get_str(value), duckdb_yyjson::yyjson_get_len(value));
+}
+
+void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiCompletionBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<string_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	StringVectorReader prompt_reader(args, bind_data.prompt_index);
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
 	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
@@ -2374,19 +2477,25 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	for (idx_t row = 0; row < args.size(); row++) {
 		std::string prompt;
 		if (!prompt_reader.Read(row, prompt)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		try {
 			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
+			if (options.return_result && options.function_name == "ai_provider_call") {
+				// For native calls the model lives in the body, even if a chat model is set in the session.
+				auto doc = ParseSqlJson(prompt);
+				auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+				options.model = SqlJsonString(root, "model");
+			}
 			ProviderStringJob job;
 			job.row = row;
 			if (bind_data.validate_json_output) {
@@ -2402,7 +2511,7 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &resul
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -2424,7 +2533,7 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	});
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = StringVector::AddString(result, job.output);
@@ -2863,15 +2972,17 @@ unique_ptr<FunctionData> AiExtractRecordBind(ClientContext &context, BoundScalar
 		bind_data->columns.push_back(BuildAiRecordColumn(property));
 	}
 	ValidateRecordFieldNames(AiRecordStructType(bind_data->columns), FunctionName(bound_function));
-	bound_function.SetReturnType(AiRecordStructType(bind_data->columns));
+	bound_function.SetReturnType(ModelResultType(bind_data->options, AiRecordStructType(bind_data->columns)));
 	return std::move(bind_data);
 }
 
-void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiExtractRecordBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	StringVectorReader input_reader(args, 0);
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
 	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
@@ -2882,14 +2993,14 @@ void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &re
 	for (idx_t row = 0; row < args.size(); row++) {
 		std::string input_text;
 		if (!input_reader.Read(row, input_text)) {
-			FlatVector::SetNull(result, row, true);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			FlatVector::SetNull(result, row, true);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -2908,7 +3019,7 @@ void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &re
 			if (options.fail_on_error) {
 				throw;
 			}
-			FlatVector::SetNull(result, row, true);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -2921,12 +3032,7 @@ void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &re
 	});
 
 	for (auto &job : jobs) {
-		if (job.exception && job.fail_on_error) {
-			std::rethrow_exception(job.exception);
-		}
-		if (job.exception || !job.completed) {
-			// SetNull also marks the struct fields NULL; clearing only the struct's validity bit leaves them readable.
-			FlatVector::SetNull(result, job.row, true);
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result.SetValue(job.row, job.record);
@@ -2960,19 +3066,20 @@ unique_ptr<FunctionData> AiEmbeddingBindInternal(ClientContext &context, BoundSc
 			BindModelProviderPositionalOption(*bind_data, bound_function, i, positional_option_count);
 			continue;
 		}
-		if (!IsEmbeddingOption(alias)) {
+		if (alias != "return_result" && !IsEmbeddingOption(alias)) {
 			throw BinderException(
 			    "Unsupported AI embedding option \"%s\". Supported options: model, provider, "
 			    "profile, secret, base_url, timeout_seconds, retry_count, retry_backoff_ms, fail_on_error, "
 			    "on_error, max_concurrent_requests, min_request_interval_ms, token_limit_per_minute, "
 			    "cache, cache_ttl_seconds, cache_max_entries, allowed_hosts, connect_timeout_seconds, "
 			    "input_token_price_per_million, output_token_price_per_million, use_builtin_model_prices, "
-			    "log_format, log_tags, log_sample_rate",
+			    "log_format, log_tags, log_sample_rate, return_result",
 			    alias);
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
 	}
-	bound_function.SetReturnType(request_json ? LogicalType::VARCHAR : LogicalType::LIST(LogicalType::DOUBLE));
+	bound_function.SetReturnType(ModelResultType(
+	    bind_data->options, request_json ? LogicalType::VARCHAR : LogicalType::LIST(LogicalType::DOUBLE)));
 	return std::move(bind_data);
 }
 
@@ -3002,19 +3109,19 @@ unique_ptr<FunctionData> AiSimilarityBind(ClientContext &context, BoundScalarFun
 			BindModelProviderPositionalOption(*bind_data, bound_function, i, positional_option_count);
 			continue;
 		}
-		if (!IsEmbeddingOption(alias)) {
+		if (alias != "return_result" && !IsEmbeddingOption(alias)) {
 			throw BinderException(
 			    "Unsupported AI similarity option \"%s\". Supported options: model, provider, "
 			    "profile, secret, base_url, timeout_seconds, retry_count, retry_backoff_ms, fail_on_error, "
 			    "on_error, max_concurrent_requests, min_request_interval_ms, token_limit_per_minute, cache, "
 			    "cache_ttl_seconds, cache_max_entries, allowed_hosts, connect_timeout_seconds, "
 			    "input_token_price_per_million, output_token_price_per_million, use_builtin_model_prices, "
-			    "log_format, log_tags, log_sample_rate",
+			    "log_format, log_tags, log_sample_rate, return_result",
 			    alias);
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
 	}
-	bound_function.SetReturnType(LogicalType::DOUBLE);
+	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::DOUBLE));
 	return std::move(bind_data);
 }
 
@@ -3036,13 +3143,13 @@ unique_ptr<FunctionData> AiRerankBind(ClientContext &context, BoundScalarFunctio
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
 	}
-	bound_function.SetReturnType(LogicalType::DOUBLE);
+	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::DOUBLE));
 	return std::move(bind_data);
 }
 
 template <class JOB>
 std::vector<JOB> PrepareEmbeddingJobs(ClientContext &context, DataChunk &args, const AiCompletionBindData &bind_data,
-                                      ValidityMask &result_validity) {
+                                      ModelResultWriter &writer) {
 	StringVectorReader input_reader(args, bind_data.prompt_index);
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
 	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
@@ -3052,14 +3159,14 @@ std::vector<JOB> PrepareEmbeddingJobs(ClientContext &context, DataChunk &args, c
 	for (idx_t row = 0; row < args.size(); row++) {
 		std::string input;
 		if (!input_reader.Read(row, input)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(context, bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -3073,11 +3180,11 @@ std::vector<JOB> PrepareEmbeddingJobs(ClientContext &context, DataChunk &args, c
 			jobs.push_back(std::move(job));
 		} catch (InterruptException &) {
 			throw;
-		} catch (std::exception &) {
+		} catch (std::exception &ex) {
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 	return jobs;
@@ -3189,14 +3296,15 @@ bool ParseRerankScore(const std::string &input, double &score) {
 	return true;
 }
 
-void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiCompletionBindData>();
 	auto generic_score = func_expr.Function().GetName() == "ai_score";
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<double>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	StringVectorReader query_reader(args, 0);
 	StringVectorReader candidate_reader(args, 1);
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
@@ -3209,14 +3317,14 @@ void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		std::string query;
 		std::string candidate;
 		if (!query_reader.Read(row, query) || !candidate_reader.Read(row, candidate)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -3235,7 +3343,7 @@ void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -3257,7 +3365,7 @@ void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	});
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = job.output;
@@ -3267,9 +3375,9 @@ void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 //! Fails a job whose embedding input is empty, with the provider's own message. One batched request carries many
 //! rows, so an input the provider rejects locally must not fail the rows that share its request.
 template <class JOB>
-bool FailEmptyEmbeddingInput(JOB &job, bool empty) {
+void FailEmptyEmbeddingInput(JOB &job, bool empty) {
 	if (!empty) {
-		return false;
+		return;
 	}
 	if (job.fail_on_error) {
 		throw InvalidInputException("ai_embed input must not be empty");
@@ -3277,27 +3385,59 @@ bool FailEmptyEmbeddingInput(JOB &job, bool empty) {
 	InvalidInputException error("ai_embed input must not be empty");
 	job.error_message = error.what();
 	job.exception = std::make_exception_ptr(error);
-	return true;
+}
+
+//! Keep first-seen group and row order. Model and provider narrow the search, but only
+//! full option equality permits rows to share credentials, limits and a request.
+struct EmbeddingOptionsHash {
+	size_t operator()(const duckdb_ai::CompletionOptions *options) const {
+		return std::hash<std::string> {}(options->model) ^ (std::hash<std::string> {}(options->provider) << 1U);
+	}
+};
+
+struct EmbeddingOptionsEqual {
+	bool operator()(const duckdb_ai::CompletionOptions *left, const duckdb_ai::CompletionOptions *right) const {
+		return CompletionOptionsEqual(*left, *right);
+	}
+};
+
+template <class GET_OPTIONS>
+std::vector<std::vector<idx_t>> GroupEmbeddingRows(idx_t count, GET_OPTIONS get_options) {
+	std::unordered_map<const duckdb_ai::CompletionOptions *, idx_t, EmbeddingOptionsHash, EmbeddingOptionsEqual>
+	    indexes;
+	std::vector<std::vector<idx_t>> groups;
+	for (idx_t row = 0; row < count; row++) {
+		auto options = get_options(row);
+		if (!options) {
+			continue;
+		}
+		auto inserted = indexes.emplace(options, groups.size());
+		if (inserted.second) {
+			groups.emplace_back();
+		}
+		groups[inserted.first->second].push_back(row);
+	}
+	return groups;
+}
+
+template <class JOB>
+std::vector<std::vector<idx_t>> GroupEmbeddingJobs(const std::vector<JOB> &jobs) {
+	return GroupEmbeddingRows(jobs.size(), [&](idx_t i) { return jobs[i].exception ? nullptr : &jobs[i].options; });
+}
+
+duckdb_ai::EmbeddingErrorMode EmbeddingMode(const duckdb_ai::CompletionOptions &options) {
+	return options.fail_on_error ? duckdb_ai::EmbeddingErrorMode::THROW : duckdb_ai::EmbeddingErrorMode::COLLECT;
 }
 
 //! Embeds every distinct input once per option set and scores each job. The query cache lock covers only lookups and
 //! inserts, so threads scanning other chunks keep sending their embedding requests while this one waits.
 void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJob> &jobs) {
 	auto query_cache = SimilarityCache(context);
-	std::vector<bool> grouped(jobs.size(), false);
-	for (idx_t group_start = 0; group_start < jobs.size(); group_start++) {
-		if (grouped[group_start] || jobs[group_start].exception) {
-			continue;
-		}
-		auto &group_options = jobs[group_start].options;
-		std::vector<idx_t> group_rows;
-		for (idx_t row = group_start; row < jobs.size(); row++) {
-			if (!grouped[row] && !jobs[row].exception && CompletionOptionsEqual(group_options, jobs[row].options)) {
-				grouped[row] = true;
-				group_rows.push_back(row);
-			}
-		}
-
+	for (auto &job : jobs) {
+		FailEmptyEmbeddingInput(job, job.left.empty() || job.right.empty());
+	}
+	for (auto &group_rows : GroupEmbeddingJobs(jobs)) {
+		auto &group_options = jobs[group_rows.front()].options;
 		std::vector<std::string> unique_inputs;
 		std::unordered_map<std::string, idx_t> input_indexes;
 		std::vector<std::pair<idx_t, idx_t>> row_inputs;
@@ -3309,14 +3449,6 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 			}
 			return inserted.first->second;
 		};
-		std::vector<idx_t> scored_rows;
-		scored_rows.reserve(group_rows.size());
-		for (auto row : group_rows) {
-			if (!FailEmptyEmbeddingInput(jobs[row], jobs[row].left.empty() || jobs[row].right.empty())) {
-				scored_rows.push_back(row);
-			}
-		}
-		group_rows = std::move(scored_rows);
 		for (auto row : group_rows) {
 			auto left = input_index(jobs[row].left);
 			row_inputs.emplace_back(left, input_index(jobs[row].right));
@@ -3325,6 +3457,7 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 		try {
 			// Cached embeddings never move: option groups live in a list and map nodes keep their address.
 			std::vector<const std::vector<double> *> resolved_embeddings(unique_inputs.size(), nullptr);
+			std::unordered_map<idx_t, std::string> errors;
 			std::vector<std::string> missing_inputs;
 			std::vector<idx_t> missing_indexes;
 			SimilarityOptionCache *option_cache = nullptr;
@@ -3361,7 +3494,8 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 				}
 			}
 
-			auto embeddings = duckdb_ai::EmbedMany(missing_inputs, group_options, ProviderTaskRunner(group_options));
+			auto embeddings = duckdb_ai::EmbedMany(missing_inputs, group_options, ProviderTaskRunner(group_options),
+			                                       EmbeddingMode(group_options));
 			if (embeddings.size() != missing_inputs.size()) {
 				throw InvalidInputException("AI embedding provider returned %llu embeddings for %llu inputs",
 				                            static_cast<unsigned long long>(embeddings.size()),
@@ -3370,6 +3504,10 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 			{
 				std::lock_guard<std::mutex> cache_lock(query_cache->mutex);
 				for (idx_t missing_index = 0; missing_index < missing_inputs.size(); missing_index++) {
+					if (!embeddings[missing_index].error.empty()) {
+						errors.emplace(missing_indexes[missing_index], std::move(embeddings[missing_index].error));
+						continue;
+					}
 					auto &embedding = embeddings[missing_index].values;
 					auto estimated_bytes =
 					    missing_inputs[missing_index].size() + embedding.size() * sizeof(double) + 64;
@@ -3390,9 +3528,14 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 			}
 			for (idx_t i = 0; i < group_rows.size(); i++) {
 				auto &job = jobs[group_rows[i]];
+				auto left = resolved_embeddings[row_inputs[i].first];
+				auto right = resolved_embeddings[row_inputs[i].second];
+				if (!left || !right) {
+					job.error_message = errors.at(!left ? row_inputs[i].first : row_inputs[i].second);
+					continue;
+				}
 				try {
-					job.output = CosineSimilarity(*resolved_embeddings[row_inputs[i].first],
-					                              *resolved_embeddings[row_inputs[i].second]);
+					job.output = CosineSimilarity(*left, *right);
 					job.completed = true;
 				} catch (std::exception &ex) {
 					job.exception = std::current_exception();
@@ -3413,13 +3556,14 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 	}
 }
 
-void AiSimilarityFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiSimilarityFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiCompletionBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<double>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	StringVectorReader left_reader(args, 0);
 	StringVectorReader right_reader(args, 1);
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
@@ -3432,14 +3576,14 @@ void AiSimilarityFunction(DataChunk &args, ExpressionState &state, Vector &resul
 		std::string left;
 		std::string right;
 		if (!left_reader.Read(row, left) || !right_reader.Read(row, right)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -3458,101 +3602,107 @@ void AiSimilarityFunction(DataChunk &args, ExpressionState &state, Vector &resul
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
 	ComputeSimilarityScores(state.GetContext(), jobs);
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = job.output;
 	}
 }
 
-void AiEmbeddingRequestJsonFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiEmbeddingRequestJsonFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiCompletionBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<string_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
-	auto jobs = PrepareEmbeddingJobs<ProviderStringJob>(state.GetContext(), args, bind_data, result_validity);
+	auto jobs = PrepareEmbeddingJobs<ProviderStringJob>(state.GetContext(), args, bind_data, writer);
 
 	RunProviderJobs(jobs, [&](ProviderStringJob &job) {
 		job.output = duckdb_ai::BuildEmbeddingRequestJson(job.input, job.options);
 	});
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = StringVector::AddString(result, job.output);
 	}
 }
 
-void AiEmbedFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiEmbedFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiCompletionBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<list_entry_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
-	auto jobs = PrepareEmbeddingJobs<ProviderEmbeddingJob>(state.GetContext(), args, bind_data, result_validity);
+	auto jobs = PrepareEmbeddingJobs<ProviderEmbeddingJob>(state.GetContext(), args, bind_data, writer);
 
-	auto can_batch = jobs.size() > 1;
-	for (idx_t i = 1; i < jobs.size() && can_batch; i++) {
-		can_batch = CompletionOptionsEqual(jobs[0].options, jobs[i].options);
+	for (auto &job : jobs) {
+		FailEmptyEmbeddingInput(job, job.input.empty());
 	}
-	if (can_batch) {
-		std::vector<idx_t> batch_jobs;
-		batch_jobs.reserve(jobs.size());
-		for (idx_t i = 0; i < jobs.size(); i++) {
-			if (!FailEmptyEmbeddingInput(jobs[i], jobs[i].input.empty())) {
-				batch_jobs.push_back(i);
-			}
+	auto groups = GroupEmbeddingJobs(jobs);
+	auto embed_group = [&](idx_t group_index) {
+		auto &rows = groups[group_index];
+		auto &options = jobs[rows.front()].options;
+		std::vector<std::string> inputs;
+		inputs.reserve(rows.size());
+		for (auto row : rows) {
+			inputs.push_back(std::move(jobs[row].input));
 		}
 		try {
-			std::vector<std::string> inputs;
-			inputs.reserve(batch_jobs.size());
-			for (auto index : batch_jobs) {
-				inputs.push_back(jobs[index].input);
-			}
-			auto outputs = duckdb_ai::EmbedMany(inputs, jobs[0].options, ProviderTaskRunner(jobs[0].options));
-			if (outputs.size() != batch_jobs.size()) {
-				throw InvalidInputException("AI embedding provider returned %llu embeddings for %llu inputs",
-				                            static_cast<unsigned long long>(outputs.size()),
-				                            static_cast<unsigned long long>(batch_jobs.size()));
-			}
-			for (idx_t i = 0; i < batch_jobs.size(); i++) {
-				jobs[batch_jobs[i]].output = std::move(outputs[i].values);
-				jobs[batch_jobs[i]].completed = true;
+			// Parallelize either groups or packed requests, never both.
+			auto runner = groups.size() == 1 ? ProviderTaskRunner(options) : duckdb_ai::TaskRunner {};
+			auto outputs = duckdb_ai::EmbedMany(inputs, options, runner, EmbeddingMode(options));
+			for (idx_t i = 0; i < rows.size(); i++) {
+				auto &job = jobs[rows[i]];
+				job.output = std::move(outputs[i].values);
+				job.error_message = std::move(outputs[i].error);
+				job.completed = job.error_message.empty();
 			}
 		} catch (InterruptException &) {
 			throw;
-		} catch (std::exception &ex) {
-			for (auto index : batch_jobs) {
-				jobs[index].exception = std::current_exception();
-				jobs[index].error_message = ex.what();
+		} catch (std::exception &) {
+			if (options.fail_on_error) {
+				throw;
+			}
+			for (auto row : rows) {
+				jobs[row].exception = std::current_exception();
 			}
 		}
-	} else {
-		RunProviderJobs(
-		    jobs, [&](ProviderEmbeddingJob &job) { job.output = duckdb_ai::Embed(job.input, job.options).values; });
+	};
+	if (groups.size() == 1) {
+		embed_group(0);
+	} else if (!groups.empty()) {
+		RunProviderTasks(jobs.front().options, groups.size(), embed_group, ProviderWorkerCount(jobs));
 	}
 
 	// Copy each embedding straight into the child vector; boxing every element in a Value is slow at 1000+ dimensions.
 	auto list_size = ListVector::GetListSize(result);
+	auto total_size = list_size;
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (writer.Available(job)) {
+			total_size += job.output.size();
+		}
+	}
+	ListVector::Reserve(result, total_size);
+	auto child_data = FlatVector::GetDataMutable<double>(ListVector::GetChildMutable(result));
+	for (auto &job : jobs) {
+		if (!job.completed) {
 			continue;
 		}
 		result_data[job.row].offset = list_size;
 		result_data[job.row].length = job.output.size();
-		ListVector::Reserve(result, list_size + job.output.size());
-		auto child_data = FlatVector::GetDataMutable<double>(ListVector::GetChildMutable(result));
 		std::copy(job.output.begin(), job.output.end(), child_data + list_size);
 		list_size += job.output.size();
 	}
@@ -3591,7 +3741,7 @@ unique_ptr<FunctionData> AiTaskBindInternal(ClientContext &context, BoundScalarF
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
 	}
-	bound_function.SetReturnType(LogicalType::VARCHAR);
+	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::VARCHAR));
 	return std::move(bind_data);
 }
 
@@ -3696,7 +3846,8 @@ unique_ptr<FunctionData> AiClassifyLabelsBind(ClientContext &context, BoundScala
                                               vector<unique_ptr<Expression>> &arguments) {
 	auto bind_data = AiTaskBindInternal(context, bound_function, arguments, AiTaskKind::CLASSIFY, 2);
 	BindClassificationLabels(context, bound_function, arguments, bind_data->Cast<AiTaskBindData>());
-	bound_function.SetReturnType(LogicalType::LIST(LogicalType::VARCHAR));
+	bound_function.SetReturnType(
+	    ModelResultType(bind_data->Cast<AiTaskBindData>().options, LogicalType::LIST(LogicalType::VARCHAR)));
 	return bind_data;
 }
 
@@ -3708,7 +3859,7 @@ unique_ptr<FunctionData> AiExtractBind(ClientContext &context, BoundScalarFuncti
 unique_ptr<FunctionData> AiFilterBind(ClientContext &context, BoundScalarFunction &bound_function,
                                       vector<unique_ptr<Expression>> &arguments) {
 	auto bind_data = AiTaskBindInternal(context, bound_function, arguments, AiTaskKind::FILTER, 2);
-	bound_function.SetReturnType(LogicalType::BOOLEAN);
+	bound_function.SetReturnType(ModelResultType(bind_data->Cast<AiTaskBindData>().options, LogicalType::BOOLEAN));
 	return bind_data;
 }
 
@@ -3771,7 +3922,7 @@ unique_ptr<FunctionData> AiPromptSqlBind(ClientContext &context, BoundScalarFunc
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
 	}
-	bound_function.SetReturnType(LogicalType::VARCHAR);
+	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::VARCHAR));
 	return std::move(bind_data);
 }
 
@@ -3899,7 +4050,7 @@ std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const s
 
 idx_t Utf8SafeChunkEnd(const std::string &input, idx_t start, idx_t requested_end) {
 	auto end = MinValue<idx_t>(requested_end, input.size());
-	while (end > start && end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0) == 0x80) {
+	while (end > start && end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0U) == 0x80) {
 		end--;
 	}
 	if (end != start) {
@@ -3907,7 +4058,7 @@ idx_t Utf8SafeChunkEnd(const std::string &input, idx_t start, idx_t requested_en
 	}
 	// The limit is smaller than one character: take the whole character instead of splitting it.
 	end = MinValue<idx_t>(start + 1, input.size());
-	while (end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0) == 0x80) {
+	while (end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0U) == 0x80) {
 		end++;
 	}
 	return end;
@@ -4222,11 +4373,11 @@ std::string BuildJevChoiceRequest(const std::string &input, const std::string &p
 	std::string criteria = "{";
 	for (idx_t i = 0; i < labels.size(); i++) {
 		if (i > 0) {
-			criteria += ",";
+			criteria += ',';
 		}
 		criteria += QuoteJevString(labels[i]) + ":null";
 	}
-	criteria += "}";
+	criteria += '}';
 	std::string instructions = "Choose exactly one label from the supplied criteria.";
 	auto guidance = BuildClassificationGuidance(bind_data);
 	if (!guidance.empty()) {
@@ -4569,7 +4720,7 @@ std::string BuildPromptSqlSystemPrompt(const std::string &schema_context) {
 	if (!schema_context.empty()) {
 		prompt += "\nAvailable schema/context:\n";
 		prompt += schema_context;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	return prompt;
 }
@@ -4761,7 +4912,7 @@ std::string NormalizeSampleValue(std::string value) {
 	if (value.size() > 160) {
 		// Cut on a character boundary; a split multibyte character is invalid UTF-8.
 		idx_t cut = 157;
-		while (cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xc0) == 0x80) {
+		while (cut > 0 && (static_cast<unsigned char>(value[cut]) & 0xc0U) == 0x80) {
 			cut--;
 		}
 		value = value.substr(0, cut) + "...";
@@ -4969,13 +5120,14 @@ void RequireValidClassificationLabels(const std::string &function_name, const st
 	}
 }
 
-void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiTaskBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<string_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	StringVectorReader input_reader(args, 0);
 	auto parameter_reader =
 	    OptionalStringReader(args, bind_data.required_args == 2 && !bind_data.parameter_is_label_list, 1);
@@ -4992,7 +5144,7 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	for (idx_t row = 0; row < args.size(); row++) {
 		std::string input;
 		if (!input_reader.Read(row, input)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 		std::string parameter;
@@ -5000,7 +5152,7 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto read_parameter = bind_data.parameter_is_label_list ? label_list_reader->Read(row, parameter)
 			                                                        : parameter_reader->Read(row, parameter);
 			if (!read_parameter) {
-				result_validity.SetInvalid(row);
+				writer.Skip(row);
 				continue;
 			}
 		}
@@ -5008,7 +5160,7 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -5027,7 +5179,7 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -5085,20 +5237,21 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	});
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = StringVector::AddString(result, job.output);
 	}
 }
 
-void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiTaskBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<list_entry_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	for (idx_t row = 0; row < args.size(); row++) {
 		result_data[row] = list_entry_t(0, 0);
 	}
@@ -5120,14 +5273,14 @@ void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &r
 		auto read_labels =
 		    bind_data.parameter_is_label_list ? label_list_reader->Read(row, labels) : label_reader->Read(row, labels);
 		if (!input_reader.Read(row, input) || !read_labels) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -5146,7 +5299,7 @@ void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &r
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -5167,7 +5320,7 @@ void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &r
 	});
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row].offset = ListVector::GetListSize(result);
@@ -5414,11 +5567,11 @@ uint64_t ClassifierSamplePriority(const char *data, idx_t size) {
 		hash *= 1099511628211ULL;
 	}
 	// Avalanche sequential text hashes before selecting the bottom-k priorities.
-	hash ^= hash >> 30;
+	hash ^= hash >> 30U;
 	hash *= 0xbf58476d1ce4e5b9ULL;
-	hash ^= hash >> 27;
+	hash ^= hash >> 27U;
 	hash *= 0x94d049bb133111ebULL;
-	return hash ^ (hash >> 31);
+	return hash ^ (hash >> 31U);
 }
 
 void ClassifierAppendSample(ClassifierBuildState &state, const char *data, idx_t size, idx_t sample_size) {
@@ -5717,13 +5870,14 @@ bool ParseAiBooleanResult(const std::string &input, bool &value) {
 	return (word == "true" || word == "false" || word == "yes" || word == "no") && ParseAiBooleanWord(word, value);
 }
 
-void AiFilterFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiFilterFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiTaskBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<bool>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	StringVectorReader input_reader(args, 0);
 	StringVectorReader predicate_reader(args, 1);
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
@@ -5736,14 +5890,14 @@ void AiFilterFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		std::string input;
 		std::string predicate;
 		if (!input_reader.Read(row, input) || !predicate_reader.Read(row, predicate)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -5762,7 +5916,7 @@ void AiFilterFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -5791,7 +5945,7 @@ void AiFilterFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	});
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = job.output;
@@ -5975,7 +6129,7 @@ std::string BuildPromptExplainSystemPrompt(const std::string &schema_context) {
 	if (!schema_context.empty()) {
 		prompt += "\nAvailable schema/context:\n";
 		prompt += schema_context;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	return prompt;
 }
@@ -5997,7 +6151,7 @@ std::string BuildPromptFixupSystemPrompt(const std::string &schema_context) {
 	if (!schema_context.empty()) {
 		prompt += "\nAvailable schema/context:\n";
 		prompt += schema_context;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	return prompt;
 }
@@ -6008,12 +6162,12 @@ std::string BuildPromptFixupPrompt(const std::string &sql, const std::string &er
 	if (!question.empty()) {
 		prompt += "\nOriginal question:\n";
 		prompt += question;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	if (!error_message.empty()) {
 		prompt += "\nError message:\n";
 		prompt += error_message;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	prompt += "\nBroken SQL query:\n";
 	prompt += sql;
@@ -6050,7 +6204,7 @@ std::string BuildPromptFixLineSystemPrompt(const std::string &schema_context) {
 	if (!schema_context.empty()) {
 		prompt += "\nAvailable schema/context:\n";
 		prompt += schema_context;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	return prompt;
 }
@@ -6060,7 +6214,7 @@ std::string BuildPromptFixLinePrompt(const std::string &sql, const std::string &
 	if (!error_message.empty()) {
 		prompt += "\nError message:\n";
 		prompt += error_message;
-		prompt += "\n";
+		prompt += '\n';
 	}
 	prompt += "\nLine to correct: ";
 	prompt += std::to_string(line_number);
@@ -6078,7 +6232,7 @@ std::string ReplaceSqlLine(const std::string &sql, idx_t one_based_line_number, 
 		auto has_newline = line_end != std::string::npos;
 		auto line = sql.substr(line_start, has_newline ? line_end - line_start : std::string::npos);
 		if (!output.empty()) {
-			output += "\n";
+			output += '\n';
 		}
 		output += current_line == one_based_line_number ? replacement : line;
 		if (!has_newline) {
@@ -6183,9 +6337,9 @@ PromptQueryCacheState &PromptQueryCache(ClientContext &context) {
 
 void AppendPromptQueryCacheKeyPart(std::string &key, const std::string &value) {
 	key += std::to_string(value.size());
-	key += ":";
+	key += ':';
 	key += value;
-	key += "\n";
+	key += '\n';
 }
 
 void AppendPromptQueryCacheKeyPart(std::string &key, int64_t value) {
@@ -6343,13 +6497,14 @@ unique_ptr<TableRef> PromptQueryBindReplace(ClientContext &context, TableFunctio
 	}
 }
 
-void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
 	auto &bind_data = func_expr.BindInfo()->Cast<AiPromptSqlBindData>();
 
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<string_t>(result);
-	auto &result_validity = FlatVector::ValidityMutable(result);
 	std::string auto_schema_context;
 	bool has_auto_schema_context = false;
 	StringVectorReader question_reader(args, 0);
@@ -6364,13 +6519,13 @@ void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &result
 	for (idx_t row = 0; row < args.size(); row++) {
 		std::string question;
 		if (!question_reader.Read(row, question)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
 		auto schema_context = bind_data.schema_context;
 		if (bind_data.has_schema_context_arg && !schema_context_reader->Read(row, schema_context)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 		if (schema_context.empty()) {
@@ -6384,7 +6539,7 @@ void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &result
 		duckdb_ai::CompletionOptions options;
 		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
 		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			result_validity.SetInvalid(row);
+			writer.Skip(row);
 			continue;
 		}
 
@@ -6403,7 +6558,7 @@ void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &result
 			if (options.fail_on_error) {
 				throw;
 			}
-			result_validity.SetInvalid(row);
+			writer.Fail(row, options, ex);
 		}
 	}
 
@@ -6428,7 +6583,7 @@ void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &result
 	}
 
 	for (auto &job : jobs) {
-		if (!ProviderJobResultAvailable(job, result_validity)) {
+		if (!writer.Available(job)) {
 			continue;
 		}
 		result_data[job.row] = StringVector::AddString(result, job.output);
@@ -6831,7 +6986,7 @@ std::string ScopeString(const vector<std::string> &scope) {
 	std::string result;
 	for (idx_t i = 0; i < scope.size(); i++) {
 		if (i > 0) {
-			result += ",";
+			result += ',';
 		}
 		result += scope[i];
 	}
@@ -7249,31 +7404,6 @@ unique_ptr<FunctionData> DeprovisionEndpointBind(ClientContext &context, TableFu
 	return ControlPlaneBind(context, input, return_types, names, ControlPlaneOperation::DEPROVISION);
 }
 
-using SqlYyjsonDoc = std::unique_ptr<duckdb_yyjson::yyjson_doc, decltype(&duckdb_yyjson::yyjson_doc_free)>;
-
-SqlYyjsonDoc ParseSqlJson(const std::string &input) {
-	if (!duckdb_ai::JsonNestingWithinLimit(input)) {
-		return SqlYyjsonDoc(nullptr, duckdb_yyjson::yyjson_doc_free);
-	}
-	duckdb_yyjson::yyjson_read_err error;
-	// NOFLAG copies the buffer; yyjson mutates input only with READ_INSITU.
-	// NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast)
-	auto doc = duckdb_yyjson::yyjson_read_opts(const_cast<char *>(input.data()), input.size(),
-	                                           duckdb_yyjson::YYJSON_READ_NOFLAG, nullptr, &error);
-	return SqlYyjsonDoc(doc, duckdb_yyjson::yyjson_doc_free);
-}
-
-std::string SqlJsonString(duckdb_yyjson::yyjson_val *root, const char *name) {
-	if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
-		return "";
-	}
-	auto value = duckdb_yyjson::yyjson_obj_get(root, name);
-	if (!value || !duckdb_yyjson::yyjson_is_str(value)) {
-		return "";
-	}
-	return std::string(duckdb_yyjson::yyjson_get_str(value), duckdb_yyjson::yyjson_get_len(value));
-}
-
 bool SqlJsonDouble(duckdb_yyjson::yyjson_val *root, const char *name, double &result) {
 	if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
 		return false;
@@ -7291,6 +7421,7 @@ struct DecisionQuestion {
 	std::string criteria;
 	std::string instructions;
 	std::vector<std::string> labels;
+	std::vector<std::string> descriptions;
 };
 
 struct DecisionBindData : public FunctionData {
@@ -7298,6 +7429,7 @@ struct DecisionBindData : public FunctionData {
 	std::string function_name;
 	std::vector<DecisionQuestion> questions;
 	LogicalType result_type;
+	bool include_probabilities = false;
 	idx_t batch_size = 32;
 	idx_t max_request_bytes = 48000;
 
@@ -7307,8 +7439,9 @@ struct DecisionBindData : public FunctionData {
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<DecisionBindData>();
 		if (function_name != other.function_name || result_type != other.result_type ||
-		    batch_size != other.batch_size || max_request_bytes != other.max_request_bytes ||
-		    !CompletionOptionsEqual(options, other.options) || questions.size() != other.questions.size()) {
+		    include_probabilities != other.include_probabilities || batch_size != other.batch_size ||
+		    max_request_bytes != other.max_request_bytes || !CompletionOptionsEqual(options, other.options) ||
+		    questions.size() != other.questions.size()) {
 			return false;
 		}
 		for (idx_t i = 0; i < questions.size(); i++) {
@@ -7354,12 +7487,12 @@ void ParseDecisionCriteria(const std::string &name, const Value &value_p, Decisi
 				throw BinderException("%s criteria descriptions must not be NULL", name);
 			}
 			if (!question.labels.empty()) {
-				question.criteria += ",";
+				question.criteria += ',';
 			}
 			question.labels.push_back(StringValue::Get(level));
 			question.criteria += QuoteJevString(question.labels.back());
 		}
-		question.criteria += "]";
+		question.criteria += ']';
 	} else if (value.type().id() == LogicalTypeId::MAP && MapType::KeyType(value.type()) == LogicalType::VARCHAR &&
 	           MapType::ValueType(value.type()) == LogicalType::VARCHAR) {
 		auto &entries = MapValue::GetChildren(value);
@@ -7378,12 +7511,13 @@ void ParseDecisionCriteria(const std::string &name, const Value &value_p, Decisi
 				throw BinderException("%s choice labels must be unique and nonempty", name);
 			}
 			if (!question.labels.empty()) {
-				question.criteria += ",";
+				question.criteria += ',';
 			}
 			question.labels.push_back(key);
+			question.descriptions.push_back(StringValue::Get(pair[1]));
 			question.criteria += QuoteJevString(key) + ":" + QuoteJevString(StringValue::Get(pair[1]));
 		}
-		question.criteria += "}";
+		question.criteria += '}';
 		question.kind = keys.size() == 2 && keys.count("true") && keys.count("false") ? "noul" : "choice";
 	} else {
 		throw BinderException("%s criteria must be MAP(VARCHAR, VARCHAR) or VARCHAR[]", name);
@@ -7393,6 +7527,16 @@ void ParseDecisionCriteria(const std::string &name, const Value &value_p, Decisi
 void ParseDecisionQuestion(const std::string &name, const Value &value, DecisionQuestion &question) {
 	if (value.IsNull()) {
 		throw BinderException("%s criteria must not be NULL", name);
+	}
+	// A question written as a sentence is the shorthand for a yes/no probability.
+	if (value.type().id() == LogicalTypeId::VARCHAR) {
+		question.instructions = TrimAscii(StringValue::Get(value));
+		if (question.instructions.empty()) {
+			throw BinderException("%s yes/no question must not be blank", name);
+		}
+		question.kind = "noul";
+		question.criteria = R"({"true":"Yes","false":"No"})";
+		return;
 	}
 	if (value.type().id() != LogicalTypeId::STRUCT) {
 		ParseDecisionCriteria(name, value, question);
@@ -7454,6 +7598,41 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 	data->options.response_format.clear();
 	data->options.response_schema.clear();
 	StampProviderFunction(data->options, name);
+	for (idx_t i = 2; i < arguments.size(); i++) {
+		auto option = ArgumentOptionName(function, i);
+		if (option == "include_probabilities" && name != "ai_decision_request_json") {
+			data->include_probabilities =
+			    BooleanValue::Get(EvaluateConstantOption(context, *arguments[i], option, LogicalType::BOOLEAN));
+		} else if (option == "batch_size" || option == "max_request_bytes") {
+			auto value = BigIntValue::Get(EvaluateConstantOption(context, *arguments[i], option, LogicalType::BIGINT));
+			auto min_value = option == "batch_size" ? 1 : 1024;
+			auto max_value = option == "batch_size" ? 32 : 1000000;
+			if (value < min_value || value > max_value) {
+				throw BinderException("%s %s must be between %d and %d", name, option, min_value, max_value);
+			}
+			(option == "batch_size" ? data->batch_size : data->max_request_bytes) = NumericCast<idx_t>(value);
+		} else {
+			static const std::set<std::string> allowed = {"model",
+			                                              "return_result",
+			                                              "use_builtin_model_prices",
+			                                              "secret",
+			                                              "base_url",
+			                                              "on_error",
+			                                              "timeout_seconds",
+			                                              "retry_count",
+			                                              "retry_backoff_ms",
+			                                              "max_concurrent_requests",
+			                                              "min_request_interval_ms",
+			                                              "token_limit_per_minute",
+			                                              "allowed_hosts",
+			                                              "cache"};
+			static const std::set<std::string> decide_only = {"provider", "profile", "secret_name"};
+			if (!allowed.count(option) && (jev || !decide_only.count(option))) {
+				throw BinderException("Unsupported %s option: %s", name, option);
+			}
+			ApplyNamedOption(context, data->options, *arguments[i], option);
+		}
+	}
 	child_list_t<LogicalType> fields;
 	std::set<std::string> field_names;
 	auto add_field = [&](const std::string &field_name, const LogicalType &type) {
@@ -7478,44 +7657,19 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 		          question.kind == "choice" ? LogicalType::VARCHAR : LogicalType::DOUBLE);
 		if (question.kind != "noul") {
 			add_field(names[i].first.GetIdentifierName() + "_confidence", LogicalType::DOUBLE);
+			if (data->include_probabilities) {
+				add_field(names[i].first.GetIdentifierName() + "_probabilities",
+				          LogicalType::MAP(LogicalType::VARCHAR, LogicalType::DOUBLE));
+			}
 		}
 		data->questions.push_back(std::move(question));
 	}
-	for (idx_t i = 2; i < arguments.size(); i++) {
-		auto option = ArgumentOptionName(function, i);
-		if (option == "batch_size" || option == "max_request_bytes") {
-			auto value = BigIntValue::Get(EvaluateConstantOption(context, *arguments[i], option, LogicalType::BIGINT));
-			auto min_value = option == "batch_size" ? 1 : 1024;
-			auto max_value = option == "batch_size" ? 32 : 1000000;
-			if (value < min_value || value > max_value) {
-				throw BinderException("%s %s must be between %d and %d", name, option, min_value, max_value);
-			}
-			(option == "batch_size" ? data->batch_size : data->max_request_bytes) = NumericCast<idx_t>(value);
-		} else {
-			static const std::set<std::string> allowed = {"model",
-			                                              "secret",
-			                                              "base_url",
-			                                              "on_error",
-			                                              "timeout_seconds",
-			                                              "retry_count",
-			                                              "retry_backoff_ms",
-			                                              "max_concurrent_requests",
-			                                              "min_request_interval_ms",
-			                                              "token_limit_per_minute",
-			                                              "allowed_hosts",
-			                                              "cache"};
-			static const std::set<std::string> decide_only = {"provider", "profile", "secret_name"};
-			if (!allowed.count(option) && (jev || !decide_only.count(option))) {
-				throw BinderException("Unsupported %s option: %s", name, option);
-			}
-			ApplyNamedOption(context, data->options, *arguments[i], option);
-		}
-	}
-	if (data->options.on_error == "capture") {
+	if (data->options.on_error == "capture" && !data->options.return_result) {
 		throw BinderException("%s on_error must be fail or null", name);
 	}
 	data->result_type = LogicalType::STRUCT(std::move(fields));
-	function.SetReturnType(data->result_type);
+	function.SetReturnType(name == "ai_decision_request_json" ? LogicalType::VARCHAR
+	                                                          : ModelResultType(data->options, data->result_type));
 	return std::move(data);
 }
 
@@ -7547,7 +7701,7 @@ std::string DecisionRowQuestions(const std::string &input, idx_t row, const std:
 	for (idx_t i = 0; i < questions.size(); i++) {
 		auto &question = questions[i];
 		if (i) {
-			json += ",";
+			json += ',';
 		}
 		std::string instruction = question.instructions.empty()
 		                              ? DecisionDefaultInstruction(question.kind, row_batching)
@@ -7566,18 +7720,121 @@ std::string DecisionRowQuestions(const std::string &input, idx_t row, const std:
 	return json;
 }
 
-void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
+//! OpenAI Decisions uses arrays of named questions and answers. Keep SQL labels as
+//! strings and use the same synthetic keys as the object-based decision protocols.
+std::string OpenAIDecisionQuestions(const std::vector<DecisionQuestion> &questions) {
+	if (questions.size() > 400) {
+		throw InvalidInputException("OpenAI decisions accept at most 400 questions");
+	}
+	std::string json;
+	for (idx_t i = 0; i < questions.size(); i++) {
+		const auto &question = questions[i];
+		const bool predicate = question.kind == "noul";
+		auto instruction = question.instructions;
+		if (instruction.empty()) {
+			instruction = DecisionDefaultInstruction(question.kind, false);
+		}
+		if (i) {
+			json += ',';
+		}
+		json += "{\"name\":" + QuoteJevString(DecisionAnswerKey(false, 0, i)) +
+		        ",\"type\":" + QuoteJevString(predicate ? "predicate" : question.kind);
+		if (predicate) {
+			for (idx_t j = 0; j < question.labels.size(); j++) {
+				instruction += "\n" + question.labels[j] + ": " + question.descriptions[j];
+			}
+		} else {
+			const bool choice = question.kind == "choice";
+			if (question.labels.size() < 2) {
+				throw InvalidInputException("OpenAI decisions require at least two choices");
+			}
+			json += choice ? ",\"choices\":[" : ",\"levels\":[";
+			for (idx_t j = 0; j < question.labels.size(); j++) {
+				if (j) {
+					json += ',';
+				}
+				json += choice ? "{\"value\":" + QuoteJevString(question.labels[j]) +
+				                     ",\"description\":" + QuoteJevString(question.descriptions[j]) + "}"
+				               : "{\"label\":" + QuoteJevString(question.labels[j]) + "}";
+			}
+			json += ']';
+		}
+		json += ",\"instructions\":" + QuoteJevString(instruction) + "}";
+	}
+	return json;
+}
+
+//! An absent distribution is unknown. A supplied distribution must use the declared
+//! choice labels or zero-based score indexes. Preserve fractional scores and probabilities.
+Value DecisionProbabilities(duckdb_yyjson::yyjson_val *answer, const DecisionQuestion &question,
+                            const std::string &key) {
+	auto probabilities = duckdb_yyjson::yyjson_obj_get(answer, "probabilities");
+	if (!probabilities || duckdb_yyjson::yyjson_is_null(probabilities)) {
+		return Value(LogicalType::MAP(LogicalType::VARCHAR, LogicalType::DOUBLE));
+	}
+	std::unordered_map<std::string, duckdb_yyjson::yyjson_val *> entries;
+	auto insert = [&](std::string label, duckdb_yyjson::yyjson_val *item) {
+		if (!entries.emplace(std::move(label), item).second) {
+			throw IOException("Duplicate probability for %s", key);
+		}
+	};
+	size_t index, count;
+	duckdb_yyjson::yyjson_val *entry;
+	if (duckdb_yyjson::yyjson_is_arr(probabilities)) {
+		yyjson_arr_foreach(probabilities, index, count, entry) {
+			auto label = duckdb_yyjson::yyjson_obj_get(entry, "value");
+			std::string name;
+			if (question.kind == "score" && duckdb_yyjson::yyjson_is_uint(label)) {
+				name = std::to_string(duckdb_yyjson::yyjson_get_uint(label));
+			} else if (question.kind == "choice" && duckdb_yyjson::yyjson_is_str(label)) {
+				name = SqlJsonString(entry, "value");
+			} else {
+				throw IOException("Invalid probability key for %s", key);
+			}
+			insert(name, duckdb_yyjson::yyjson_obj_get(entry, "probability"));
+		}
+	} else if (duckdb_yyjson::yyjson_is_obj(probabilities)) {
+		duckdb_yyjson::yyjson_val *label;
+		yyjson_obj_foreach(probabilities, index, count, label, entry) {
+			insert(std::string(duckdb_yyjson::yyjson_get_str(label), duckdb_yyjson::yyjson_get_len(label)), entry);
+		}
+	}
+	if (entries.size() != question.labels.size()) {
+		throw IOException("Invalid probability distribution for %s", key);
+	}
+	vector<Value> keys;
+	vector<Value> values;
+	for (idx_t i = 0; i < question.labels.size(); i++) {
+		auto label = question.kind == "choice" ? question.labels[i] : std::to_string(i);
+		auto found = entries.find(label);
+		auto item = found == entries.end() ? nullptr : found->second;
+		if (!item || !duckdb_yyjson::yyjson_is_num(item)) {
+			throw IOException("Missing or nonnumeric probability for %s", key);
+		}
+		auto probability = duckdb_yyjson::yyjson_get_num(item);
+		if (!std::isfinite(probability) || probability < 0 || probability > 1) {
+			throw IOException("Probability outside [0, 1] for %s", key);
+		}
+		keys.emplace_back(label);
+		values.push_back(Value::DOUBLE(probability));
+	}
+	return Value::MAP(LogicalType::VARCHAR, LogicalType::DOUBLE, std::move(keys), std::move(values));
+}
+
+void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &data = state.expr.Cast<BoundFunctionExpression>().BindInfo()->Cast<DecisionBindData>();
 	auto &name = data.function_name;
-	result.SetVectorType(VectorType::FLAT_VECTOR);
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, data.options.return_result);
+	auto &result = writer.values;
+	const bool preview = name == "ai_decision_request_json";
 	StringVectorReader inputs(args, 0);
 	bool any_input = false;
 	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input;
-		if (!inputs.Read(row, input)) {
-			result.SetValue(row, Value(data.result_type));
-		} else {
+		if (inputs.Get(row)) {
 			any_input = true;
+		} else {
+			writer.Skip(row);
 		}
 	}
 	if (!any_input) {
@@ -7586,24 +7843,34 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 	auto options = data.options;
 	std::string model;
 	bool row_batching = false;
+	bool openai = false;
+	std::string shared_questions;
 	try {
 		duckdb_ai::AttachProviderRuntimeState(options, state.GetContext());
 		ApplyAiProviderSecret(state.GetContext(), options);
-		auto config = duckdb_ai::ResolveProvider(options);
-		model = QuoteJevString(config.model);
-		row_batching = config.protocol == "typesafe_jev";
+		auto identity = duckdb_ai::DescribeModel(options);
+		model = QuoteJevString(identity.model);
+		row_batching = identity.provider == "typesafe";
+		openai = identity.provider == "openai";
+		if (!row_batching) {
+			shared_questions =
+			    openai ? OpenAIDecisionQuestions(data.questions) : DecisionRowQuestions("", 0, data.questions, false);
+		}
 	} catch (InterruptException &) {
 		throw;
-	} catch (std::exception &) {
+	} catch (std::exception &ex) {
 		if (options.fail_on_error) {
 			throw;
 		}
 		for (idx_t row = 0; row < args.size(); row++) {
-			result.SetValue(row, Value(data.result_type));
+			if (inputs.Get(row)) {
+				writer.Fail(row, options, ex);
+			}
 		}
 		return;
 	}
-	const auto prefix = "{\"model\":" + model + ",\"state\":";
+	const auto prefix = "{\"model\":" + model + (openai ? ",\"input\":" : ",\"state\":");
+	const auto suffix = openai ? "]}" : "}}";
 	const auto batch_prefix = prefix + "\"\",\"questions\":{";
 	const auto batch_size = row_batching ? data.batch_size : 1;
 	std::vector<DecisionBatchJob> jobs;
@@ -7612,7 +7879,7 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		if (batch.rows.empty()) {
 			return;
 		}
-		batch.input += "}}";
+		batch.input += suffix;
 		batch.options = options;
 		batch.fail_on_error = options.fail_on_error;
 		jobs.push_back(std::move(batch));
@@ -7623,13 +7890,21 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		if (!inputs.Read(row, input)) {
 			continue;
 		}
-		auto questions = DecisionRowQuestions(input, row, data.questions, row_batching);
-		auto row_prefix = row_batching ? batch_prefix : prefix + QuoteJevString(input) + ",\"questions\":{";
+		auto row_questions =
+		    row_batching ? DecisionRowQuestions(input, preview ? 0 : row, data.questions, true) : std::string();
+		const auto &questions = row_batching ? row_questions : shared_questions;
+		auto row_prefix = row_batching
+		                      ? batch_prefix
+		                      : prefix + QuoteJevString(input) + (openai ? ",\"questions\":[" : ",\"questions\":{");
 		if (row_prefix.size() + questions.size() + 2 > data.max_request_bytes) {
 			if (options.fail_on_error) {
 				throw InvalidInputException("%s row exceeds max_request_bytes; shorten the input or criteria", name);
 			}
-			result.SetValue(row, Value(data.result_type));
+			writer.SetInfo(row, options, "Row exceeds max_request_bytes. Shorten the input or criteria.");
+			continue;
+		}
+		if (preview) {
+			result.SetValue(row, Value(row_prefix + questions + suffix));
 			continue;
 		}
 		if (batch.rows.size() >= batch_size ||
@@ -7639,7 +7914,7 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		if (batch.rows.empty()) {
 			batch.input = row_prefix;
 		} else {
-			batch.input += ",";
+			batch.input += ',';
 		}
 		batch.input += questions;
 		batch.rows.push_back(row);
@@ -7650,17 +7925,28 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 			auto doc = ParseSqlJson(response.text);
 			auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
 			auto answers = root ? duckdb_yyjson::yyjson_obj_get(root, "answers") : nullptr;
-			if (!answers || !duckdb_yyjson::yyjson_is_obj(answers)) {
-				throw IOException("%s response is missing answers", name);
-			}
-			std::set<std::string> answer_keys;
-			duckdb_yyjson::yyjson_val *answer_key;
+			std::unordered_map<std::string, duckdb_yyjson::yyjson_val *> answer_index_by_key;
+			answer_index_by_key.reserve(job.rows.size() * data.questions.size());
+			auto add_answer = [&](std::string key, duckdb_yyjson::yyjson_val *answer) {
+				if (key.empty() || !answer_index_by_key.emplace(std::move(key), answer).second) {
+					throw IOException("%s response contains duplicate answer keys or an empty name", name);
+				}
+			};
 			duckdb_yyjson::yyjson_val *answer_value;
 			size_t answer_index, answer_count;
-			yyjson_obj_foreach(answers, answer_index, answer_count, answer_key, answer_value) {
-				std::string key(duckdb_yyjson::yyjson_get_str(answer_key), duckdb_yyjson::yyjson_get_len(answer_key));
-				if (!answer_keys.insert(key).second) {
-					throw IOException("%s response contains duplicate answer keys", name);
+			if (openai) {
+				if (duckdb_yyjson::yyjson_arr_size(answers) != data.questions.size()) {
+					throw IOException("OpenAI decisions returned an unexpected number of answers");
+				}
+				yyjson_arr_foreach(answers, answer_index, answer_count, answer_value) {
+					add_answer(SqlJsonString(answer_value, "name"), answer_value);
+				}
+			} else {
+				duckdb_yyjson::yyjson_val *answer_key;
+				yyjson_obj_foreach(answers, answer_index, answer_count, answer_key, answer_value) {
+					add_answer(std::string(duckdb_yyjson::yyjson_get_str(answer_key),
+					                       duckdb_yyjson::yyjson_get_len(answer_key)),
+					           answer_value);
 				}
 			}
 			for (auto row : job.rows) {
@@ -7668,11 +7954,16 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 				for (idx_t i = 0; i < data.questions.size(); i++) {
 					auto &question = data.questions[i];
 					auto key = DecisionAnswerKey(row_batching, row, i);
-					auto answer = duckdb_yyjson::yyjson_obj_get(answers, key.c_str());
+					auto found = answer_index_by_key.find(key);
+					auto answer = found == answer_index_by_key.end() ? nullptr : found->second;
 					// TypeSafe always echoes the answer type; other decision APIs may omit it.
 					auto type = SqlJsonString(answer, "type");
+					if (openai && type == "refusal") {
+						throw IOException("OpenAI declined decision question %s", key);
+					}
+					bool predicate = openai && question.kind == "noul";
 					if (!answer || !duckdb_yyjson::yyjson_is_obj(answer) ||
-					    (type.empty() ? row_batching : type != question.kind)) {
+					    (type.empty() ? (row_batching || openai) : type != (predicate ? "predicate" : question.kind))) {
 						throw IOException("%s missing or mismatched answer: %s", name, key);
 					}
 					if (question.kind == "choice") {
@@ -7693,7 +7984,8 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 					} else {
 						double value;
 						double maximum = question.kind == "noul" ? 1 : static_cast<double>(question.labels.size() - 1);
-						if (!SqlJsonDouble(answer, question.kind.c_str(), value) || value < 0 || value > maximum) {
+						if (!SqlJsonDouble(answer, predicate ? "probability" : question.kind.c_str(), value) ||
+						    value < 0 || value > maximum) {
 							throw IOException("%s answer is outside the declared scale: %s", name, key);
 						}
 						fields.push_back(Value::DOUBLE(value));
@@ -7709,6 +8001,9 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 						} else {
 							fields.push_back(Value::DOUBLE(confidence));
 						}
+						if (data.include_probabilities) {
+							fields.push_back(DecisionProbabilities(answer, question, key));
+						}
 					}
 				}
 				job.values.push_back(Value::STRUCT(data.result_type, std::move(fields)));
@@ -7716,14 +8011,10 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &result) {
 		});
 	});
 	for (auto &job : jobs) {
-		if (job.exception && job.fail_on_error) {
-			std::rethrow_exception(job.exception);
-		}
 		for (idx_t i = 0; i < job.rows.size(); i++) {
-			if (!job.completed) {
-				result.SetValue(job.rows[i], Value(data.result_type));
-			} else {
-				result.SetValue(job.rows[i], job.values[i]);
+			job.row = job.rows[i];
+			if (writer.Available(job)) {
+				result.SetValue(job.row, job.values[i]);
 			}
 		}
 	}
@@ -7796,12 +8087,12 @@ std::string Base64Encode(const std::string &input) {
 	for (idx_t i = 0; i < input.size(); i += 3) {
 		auto a = static_cast<unsigned char>(input[i]);
 		auto b = i + 1 < input.size() ? static_cast<unsigned char>(input[i + 1]) : 0;
-		auto c = i + 2 < input.size() ? static_cast<unsigned char>(input[i + 2]) : 0;
-		auto packed = (static_cast<uint32_t>(a) << 16) | (static_cast<uint32_t>(b) << 8) | c;
-		output.push_back(alphabet[(packed >> 18) & 0x3f]);
-		output.push_back(alphabet[(packed >> 12) & 0x3f]);
-		output.push_back(i + 1 < input.size() ? alphabet[(packed >> 6) & 0x3f] : '=');
-		output.push_back(i + 2 < input.size() ? alphabet[packed & 0x3f] : '=');
+		auto c = i + 2 < input.size() ? static_cast<unsigned char>(input[i + 2]) : 0U;
+		auto packed = (static_cast<uint32_t>(a) << 16U) | (static_cast<uint32_t>(b) << 8U) | c;
+		output.push_back(alphabet[(packed >> 18U) & 0x3fU]);
+		output.push_back(alphabet[(packed >> 12U) & 0x3fU]);
+		output.push_back(i + 1 < input.size() ? alphabet[(packed >> 6U) & 0x3fU] : '=');
+		output.push_back(i + 2 < input.size() ? alphabet[packed & 0x3fU] : '=');
 	}
 	return output;
 }
@@ -7991,7 +8282,6 @@ struct OptimizedClassifierRow {
 	std::string input;
 	//! Shared by every row of a chunk that passes the same artifact text.
 	std::shared_ptr<const ParsedClassifierArtifact> artifact;
-	std::vector<double> embedding;
 	std::string local_error;
 	double best_score = 0;
 	double score_margin = 0;
@@ -8176,6 +8466,26 @@ std::string OptimizedClassifierMetadata(const OptimizedClassifierRow &row, const
 	return output.str();
 }
 
+void ScoreClassifierRow(OptimizedClassifierRow &row, const std::vector<double> &embedding) {
+	double best = -std::numeric_limits<double>::infinity();
+	double second = -std::numeric_limits<double>::infinity();
+	for (idx_t label = 0; label < row.artifact->centroids.size(); label++) {
+		auto score = CosineSimilarity(embedding, row.artifact->centroids[label]);
+		if (score > best) {
+			second = best;
+			best = score;
+			row.best_label = label;
+		} else if (score > second) {
+			second = score;
+		}
+	}
+	row.best_score = best;
+	row.score_margin = best - second;
+	if (row.score_margin < row.artifact->confidence_margin) {
+		row.local_error = "centroid margin below confidence threshold";
+	}
+}
+
 //! One parsed artifact, or the reason it could not be used.
 struct CachedClassifierArtifact {
 	std::shared_ptr<const ParsedClassifierArtifact> artifact;
@@ -8191,85 +8501,90 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 	StringVectorReader artifact_reader(args, 1);
 	std::vector<OptimizedClassifierRow> rows;
 	std::vector<SecretResolutionCacheEntry> embedding_secret_cache;
-	std::unordered_map<std::string, CachedClassifierArtifact> artifacts;
+	// The input vector owns these string_t keys through this call. Constant and dictionary
+	// vectors often repeat the same slot, so avoid even hashing a large artifact again.
+	std::unordered_map<string_t, CachedClassifierArtifact> artifacts;
+	const string_t *previous_artifact = nullptr;
+	const CachedClassifierArtifact *cached = nullptr;
 	for (idx_t row_index = 0; row_index < args.size(); row_index++) {
 		std::string input;
-		std::string artifact;
-		if (!input_reader.Read(row_index, input) || !artifact_reader.Read(row_index, artifact)) {
+		auto artifact = artifact_reader.Get(row_index);
+		if (!artifact || !input_reader.Read(row_index, input)) {
 			FlatVector::SetNull(result, row_index, true);
 			continue;
 		}
-		// The artifact is usually one value joined to every row. Parsing it per row re-reads the JSON and copies
-		// every centroid, which dominates both time and memory for large artifacts.
-		auto cached = artifacts.find(artifact);
-		if (cached == artifacts.end()) {
-			CachedClassifierArtifact entry;
-			try {
-				auto parsed =
-				    std::make_shared<ParsedClassifierArtifact>(ParseClassifierArtifact(state.GetContext(), artifact));
-				parsed->embedding_options.query_id = bind_data.fallback_options.query_id + ":embed";
-				if (parsed->usable) {
-					ApplyAiProviderSecretCached(state.GetContext(), parsed->embedding_options, embedding_secret_cache);
+		if (artifact != previous_artifact) {
+			previous_artifact = artifact;
+			auto inserted = artifacts.emplace(*artifact, CachedClassifierArtifact {});
+			auto &entry = inserted.first->second;
+			cached = &entry;
+			if (inserted.second) {
+				try {
+					auto parsed = std::make_shared<ParsedClassifierArtifact>(
+					    ParseClassifierArtifact(state.GetContext(), artifact->GetString()));
+					parsed->embedding_options.query_id = bind_data.fallback_options.query_id + ":embed";
+					if (parsed->usable) {
+						ApplyAiProviderSecretCached(state.GetContext(), parsed->embedding_options,
+						                            embedding_secret_cache);
+					}
+					entry.artifact = std::move(parsed);
+				} catch (InterruptException &) {
+					throw;
+				} catch (std::exception &ex) {
+					entry.error = ex.what();
 				}
-				entry.artifact = std::move(parsed);
-			} catch (InterruptException &) {
-				throw;
-			} catch (std::exception &ex) {
-				entry.error = ex.what();
 			}
-			cached = artifacts.emplace(std::move(artifact), std::move(entry)).first;
 		}
-		if (!cached->second.artifact) {
+		if (!cached->artifact) {
 			auto metadata = "{\"path\":\"error\",\"reason\":\"invalid classifier artifact\"}";
-			result.SetValue(row_index, AiOptimizedClassifierResultValue(result_type, "", false, 0, false,
-			                                                            cached->second.error, metadata));
+			result.SetValue(
+			    row_index, AiOptimizedClassifierResultValue(result_type, "", false, 0, false, cached->error, metadata));
 			continue;
 		}
 		OptimizedClassifierRow row;
 		row.row = row_index;
 		row.input = std::move(input);
-		row.artifact = cached->second.artifact;
+		row.artifact = cached->artifact;
 		if (!row.artifact->usable) {
 			row.local_error = "artifact quality threshold was not met";
 		}
 		rows.push_back(std::move(row));
 	}
 
-	std::vector<bool> grouped(rows.size(), false);
-	for (idx_t group_start = 0; group_start < rows.size(); group_start++) {
-		if (grouped[group_start] || !rows[group_start].local_error.empty()) {
-			continue;
-		}
-		std::vector<idx_t> group_rows;
+	auto groups = GroupEmbeddingRows(rows.size(), [&](idx_t i) {
+		return rows[i].local_error.empty() ? &rows[i].artifact->embedding_options : nullptr;
+	});
+	for (auto &group : groups) {
+		auto &options = rows[group.front()].artifact->embedding_options;
 		std::vector<std::string> unique_inputs;
 		std::unordered_map<std::string, idx_t> input_indexes;
-		for (idx_t row = group_start; row < rows.size(); row++) {
-			if (grouped[row] || !rows[row].local_error.empty() ||
-			    !CompletionOptionsEqual(rows[group_start].artifact->embedding_options,
-			                            rows[row].artifact->embedding_options)) {
-				continue;
-			}
-			grouped[row] = true;
-			group_rows.push_back(row);
-			if (input_indexes.find(rows[row].input) == input_indexes.end()) {
-				input_indexes[rows[row].input] = unique_inputs.size();
-				unique_inputs.push_back(rows[row].input);
+		for (auto i : group) {
+			if (input_indexes.emplace(rows[i].input, unique_inputs.size()).second) {
+				unique_inputs.push_back(rows[i].input);
 			}
 		}
 		try {
-			auto embeddings = duckdb_ai::EmbedMany(unique_inputs, rows[group_start].artifact->embedding_options,
-			                                       ProviderTaskRunner(rows[group_start].artifact->embedding_options));
-			if (embeddings.size() != unique_inputs.size()) {
-				throw InvalidInputException("embedding provider returned the wrong number of classifier embeddings");
-			}
-			for (auto row : group_rows) {
-				rows[row].embedding = embeddings[input_indexes[rows[row].input]].values;
+			auto embeddings = duckdb_ai::EmbedMany(unique_inputs, options, ProviderTaskRunner(options),
+			                                       duckdb_ai::EmbeddingErrorMode::COLLECT);
+			// Score in place. Duplicate inputs share a vector even when their artifacts have different centroids.
+			for (auto i : group) {
+				auto &row = rows[i];
+				auto &embedding = embeddings[input_indexes.at(row.input)];
+				if (!embedding.error.empty()) {
+					row.local_error = "local embedding failed: " + embedding.error;
+					continue;
+				}
+				try {
+					ScoreClassifierRow(row, embedding.values);
+				} catch (InvalidInputException &ex) {
+					row.local_error = std::string("local classification failed: ") + ex.what();
+				}
 			}
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
-			for (auto row : group_rows) {
-				rows[row].local_error = std::string("local embedding failed: ") + ex.what();
+			for (auto i : group) {
+				rows[i].local_error = std::string("local embedding failed: ") + ex.what();
 			}
 		}
 	}
@@ -8280,34 +8595,10 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 	for (idx_t row_index = 0; row_index < rows.size(); row_index++) {
 		auto &row = rows[row_index];
 		if (row.local_error.empty()) {
-			try {
-				double best = -std::numeric_limits<double>::infinity();
-				double second = -std::numeric_limits<double>::infinity();
-				for (idx_t label = 0; label < row.artifact->centroids.size(); label++) {
-					auto score = CosineSimilarity(row.embedding, row.artifact->centroids[label]);
-					if (score > best) {
-						second = best;
-						best = score;
-						row.best_label = label;
-					} else if (score > second) {
-						second = score;
-					}
-				}
-				row.best_score = best;
-				row.score_margin = best - second;
-				if (row.score_margin >= row.artifact->confidence_margin) {
-					auto metadata = OptimizedClassifierMetadata(row, "local", "");
-					result.SetValue(row.row,
-					                AiOptimizedClassifierResultValue(result_type, row.artifact->labels[row.best_label],
-					                                                 false, row.best_score, true, "", metadata));
-					continue;
-				}
-				row.local_error = "centroid margin below confidence threshold";
-			} catch (InterruptException &) {
-				throw;
-			} catch (std::exception &ex) {
-				row.local_error = std::string("local classification failed: ") + ex.what();
-			}
+			auto metadata = OptimizedClassifierMetadata(row, "local", "");
+			result.SetValue(row.row, AiOptimizedClassifierResultValue(result_type, row.artifact->labels[row.best_label],
+			                                                          false, row.best_score, true, "", metadata));
+			continue;
 		}
 		try {
 			auto options = bind_data.fallback_options;
@@ -8361,8 +8652,7 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 	}
 }
 
-uint64_t StableTextHash(const std::string &input) {
-	uint64_t hash = 1469598103934665603ULL;
+uint64_t StableTextHash(const std::string &input, uint64_t hash = 1469598103934665603ULL) {
 	for (auto c : input) {
 		hash ^= static_cast<unsigned char>(c);
 		hash *= 1099511628211ULL;
@@ -8370,35 +8660,16 @@ uint64_t StableTextHash(const std::string &input) {
 	return hash;
 }
 
-vector<idx_t> Utf8ByteOffsets(const std::string &input) {
-	vector<idx_t> offsets;
-	for (idx_t offset = 0; offset < input.size();) {
-		offsets.push_back(offset);
-		auto lead = static_cast<unsigned char>(input[offset]);
-		idx_t width = 1;
-		if ((lead & 0xe0) == 0xc0) {
-			width = 2;
-		} else if ((lead & 0xf0) == 0xe0) {
-			width = 3;
-		} else if ((lead & 0xf8) == 0xf0) {
-			width = 4;
-		}
-		offset = MinValue<idx_t>(input.size(), offset + width);
-	}
-	offsets.push_back(input.size());
-	return offsets;
-}
-
 bool IsChunkWhitespace(char value) {
 	return value == ' ' || value == '\t' || value == '\r' || value == '\n';
 }
 
-idx_t FindRecursiveChunkEnd(const std::string &input, const vector<idx_t> &offsets, idx_t start, idx_t target) {
+idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan, idx_t start, idx_t target) {
 	auto minimum = start + MaxValue<idx_t>(1, (target - start) / 2);
 	auto find_boundary = [&](uint8_t kind) {
 		auto lower_bound = kind == 0 ? start : minimum;
 		for (idx_t candidate = target; candidate > lower_bound; candidate--) {
-			auto byte = offsets[candidate];
+			auto byte = plan.ByteOffset(candidate);
 			if (kind == 0 && byte > 0 && input[byte - 1] == '\f') {
 				return candidate;
 			}
@@ -8444,56 +8715,66 @@ void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &
 	}
 }
 
-vector<AiTextChunk> BuildTextChunks(const std::string &input, std::string source_id, idx_t chunk_size,
-                                    double overlap_percent, const std::string &strategy) {
-	vector<AiTextChunk> chunks;
+TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &settings) {
+	TextChunkPlan plan;
 	if (input.empty()) {
-		return chunks;
+		return plan;
 	}
-	if (source_id.empty()) {
-		source_id = StringUtil::Format("source_%016llx", static_cast<unsigned long long>(StableTextHash(input)));
+	plan.codepoints = NumericCast<idx_t>(duckdb_ai::Utf8CharacterCount(input));
+	auto size = settings.chunk_size;
+	// ASCII offsets are already byte offsets. A single chunk needs no index either.
+	if (plan.codepoints != input.size() && plan.codepoints > size) {
+		plan.byte_offsets.reserve(plan.codepoints + 1);
+		for (idx_t i = 0; i < input.size(); i++) {
+			if ((static_cast<unsigned char>(input[i]) & 0xc0U) != 0x80) {
+				plan.byte_offsets.push_back(NumericCast<uint32_t>(i));
+			}
+		}
+		plan.byte_offsets.push_back(NumericCast<uint32_t>(input.size()));
 	}
-	auto offsets = Utf8ByteOffsets(input);
-	auto codepoints = offsets.size() - 1;
-	auto overlap = static_cast<idx_t>(std::floor(static_cast<double>(chunk_size) * overlap_percent / 100.0));
-	auto settings_hash = StableTextHash(source_id + "|" + input + "|" + strategy + "|" + std::to_string(chunk_size) +
-	                                    "|" + std::to_string(overlap_percent));
-	idx_t heading_line_start = 0;
-	idx_t page_offset = 0;
-	idx_t page = 1;
-	std::string heading;
-	for (idx_t start = 0, chunk_index = 0; start < codepoints; chunk_index++) {
-		auto end = MinValue<idx_t>(codepoints, start + chunk_size);
-		if (strategy == "recursive" && end < codepoints) {
-			end = FindRecursiveChunkEnd(input, offsets, start, end);
+	auto overlap = static_cast<idx_t>(std::floor(static_cast<double>(size) * settings.overlap_percent / 100.0));
+	plan.stride = size - overlap;
+	bool skipped_duplicate = false;
+	if (settings.strategy == "fixed" || plan.codepoints <= size) {
+		plan.count = plan.codepoints <= size ? 1 : 1 + (plan.codepoints - size + plan.stride - 1) / plan.stride;
+	} else {
+		idx_t previous_end = 0;
+		for (idx_t start = 0; start < plan.codepoints;) {
+			auto end = MinValue<idx_t>(plan.codepoints, start + size);
+			if (end < plan.codepoints) {
+				end = FindRecursiveChunkEnd(input, plan, start, end);
+			}
+			// A paragraph or page break can fall entirely inside the overlap.
+			// Resume after it instead of emitting the same suffix a second time.
+			if (end <= previous_end) {
+				skipped_duplicate = true;
+				start = previous_end;
+				continue;
+			}
+			plan.ranges.push_back({NumericCast<uint32_t>(start), NumericCast<uint32_t>(end)});
+			if (end == plan.codepoints) {
+				break;
+			}
+			previous_end = end;
+			start = end - start > overlap ? end - overlap : end;
 		}
-		if (end <= start) {
-			end = MinValue<idx_t>(codepoints, start + chunk_size);
-		}
-		auto byte_start = offsets[start];
-		auto byte_end = offsets[end];
-		AiTextChunk chunk;
-		chunk.source_id = source_id;
-		chunk.chunk_id =
-		    StringUtil::Format("%s:%016llx:%llu", source_id, static_cast<unsigned long long>(settings_hash),
-		                       static_cast<unsigned long long>(chunk_index));
-		chunk.chunk_index = chunk_index;
-		chunk.start_offset = start;
-		chunk.end_offset = end;
-		chunk.text = input.substr(byte_start, byte_end - byte_start);
-		AdvanceMarkdownHeading(input, byte_start, heading_line_start, heading);
-		chunk.heading = heading;
-		page += NumericCast<idx_t>(std::count(input.data() + page_offset, input.data() + byte_start, '\f'));
-		page_offset = byte_start;
-		chunk.page = page;
-		chunks.push_back(std::move(chunk));
-		if (end == codepoints) {
-			break;
-		}
-		auto next_start = end > overlap ? end - overlap : end;
-		start = next_start > start ? next_start : end;
+		plan.count = plan.ranges.size();
 	}
-	return chunks;
+
+	plan.source_id = settings.source_id;
+	if (plan.source_id.empty()) {
+		plan.source_id = StringUtil::Format("source_%016llx", static_cast<unsigned long long>(StableTextHash(input)));
+	}
+	// Hash the same bytes incrementally, avoiding a second document-sized string. A corrected
+	// sequence needs distinct IDs so a stored vector cannot silently refer to different text.
+	auto hash = StableTextHash(input, StableTextHash(plan.source_id + "|"));
+	hash = StableTextHash(
+	    "|" + settings.strategy + "|" + std::to_string(size) + "|" + std::to_string(settings.overlap_percent), hash);
+	if (skipped_duplicate) {
+		hash = StableTextHash("|distinct-ends", hash);
+	}
+	plan.id_prefix = StringUtil::Format("%s:%016llx:", plan.source_id, static_cast<unsigned long long>(hash));
+	return plan;
 }
 
 //! Applies one ai_generate_chunks or ai_prep_search option. Returns an error message, or an empty string.
@@ -8624,11 +8905,6 @@ unique_ptr<LocalTableFunctionState> AiChunkInitLocal(ExecutionContext &, TableFu
 }
 
 void PrepareSearchContext(ClientContext &context, const AiChunkBindData &bind_data, AiChunkScanData &state) {
-	if (!bind_data.enrich) {
-		duckdb_ai::RecordLocalUsageEvent(&context, "ai_prep_search", duckdb_ai::Utf8CharacterCount(state.input),
-		                                 NumericCast<int64_t>(state.chunks.size()));
-		return;
-	}
 	try {
 		auto options = bind_data.options;
 		if (!bind_data.row_options.empty()) {
@@ -8657,7 +8933,7 @@ void PrepareSearchContext(ClientContext &context, const AiChunkBindData &bind_da
 }
 
 std::string ChunkEmbeddingText(const AiChunkBindData &bind_data, const AiChunkScanData &state,
-                               const AiTextChunk &chunk) {
+                               const std::string &text) {
 	std::string output;
 	if (!bind_data.title.empty()) {
 		output += "Document: " + bind_data.title + "\n";
@@ -8665,13 +8941,13 @@ std::string ChunkEmbeddingText(const AiChunkBindData &bind_data, const AiChunkSc
 	if (!state.document_context.empty()) {
 		output += "Document context: " + state.document_context + "\n";
 	}
-	if (!chunk.heading.empty()) {
-		output += "Section: " + chunk.heading + "\n";
+	if (!state.heading.empty()) {
+		output += "Section: " + state.heading + "\n";
 	}
 	if (!output.empty()) {
 		output += "Content:\n";
 	}
-	output += chunk.text;
+	output += text;
 	return output;
 }
 
@@ -8693,7 +8969,11 @@ void LoadChunkInputRow(ClientContext &context, const AiChunkBindData &bind_data_
 	state.row_loaded = true;
 	state.offset = 0;
 	state.input.clear();
-	state.chunks.clear();
+	state.chunks = TextChunkPlan {};
+	state.heading_line_start = 0;
+	state.page_offset = 0;
+	state.page = 1;
+	state.heading.clear();
 	state.document_context.clear();
 	state.enrichment_error.clear();
 	auto value = input.GetValue(0, state.input_row);
@@ -8701,13 +8981,15 @@ void LoadChunkInputRow(ClientContext &context, const AiChunkBindData &bind_data_
 		return;
 	}
 	state.input = StringValue::Get(value.DefaultCastAs(LogicalType::VARCHAR));
-	state.chunks = BuildTextChunks(state.input, bind_data.source_id, bind_data.chunk_size, bind_data.overlap_percent,
-	                               bind_data.strategy);
-	if (bind_data.prep_search) {
-		PrepareSearchContext(context, bind_data, state);
+	state.chunks = PlanTextChunks(state.input, bind_data);
+	if (bind_data.prep_search && bind_data.enrich) {
+		if (!state.input.empty()) {
+			PrepareSearchContext(context, bind_data, state);
+		}
 	} else {
-		duckdb_ai::RecordLocalUsageEvent(&context, "ai_generate_chunks", duckdb_ai::Utf8CharacterCount(state.input),
-		                                 NumericCast<int64_t>(state.chunks.size()));
+		auto function = bind_data.prep_search ? "ai_prep_search" : "ai_generate_chunks";
+		duckdb_ai::RecordLocalUsageEvent(&context, function, NumericCast<int64_t>(state.chunks.codepoints),
+		                                 NumericCast<int64_t>(state.chunks.count));
 	}
 }
 
@@ -8730,12 +9012,19 @@ OperatorResultType AiChunkFunction(ExecutionContext &context, TableFunctionInput
 			LoadChunkInputRow(context.client, data_p.bind_data->Cast<AiChunkBindData>(), input, data);
 		}
 		auto &bind_data = data.row_bind_data ? *data.row_bind_data : data_p.bind_data->Cast<AiChunkBindData>();
-		if (data.offset >= data.chunks.size()) {
+		if (data.offset >= data.chunks.count) {
 			data.row_loaded = false;
 			data.input_row++;
 			continue;
 		}
-		auto &chunk = data.chunks[data.offset++];
+		auto index = data.offset++;
+		auto &plan = data.chunks;
+		auto start = plan.ranges.empty() ? index * plan.stride : plan.ranges[index].start;
+		auto end = plan.ranges.empty() ? MinValue<idx_t>(start + bind_data.chunk_size, plan.codepoints)
+		                               : plan.ranges[index].end;
+		auto byte_start = plan.ByteOffset(start);
+		auto byte_end = end == plan.codepoints ? data.input.size() : plan.ByteOffset(end);
+		auto text = data.input.substr(byte_start, byte_end - byte_start);
 		// Write straight into the flat output vectors; a Value per cell dominates the cost on large documents.
 		idx_t col = 0;
 		auto set_string = [&](const std::string &value) {
@@ -8753,24 +9042,28 @@ OperatorResultType AiChunkFunction(ExecutionContext &context, TableFunctionInput
 		auto set_ubigint = [&](uint64_t value) {
 			FlatVector::GetDataMutable<uint64_t>(output.data[col++])[count] = value;
 		};
-		set_string(chunk.source_id);
-		set_string(chunk.chunk_id);
-		set_ubigint(chunk.chunk_index);
+		set_string(plan.source_id);
+		set_string(plan.id_prefix + std::to_string(index));
+		set_ubigint(index);
 		if (bind_data.prep_search) {
-			set_string(chunk.text);
-			set_string(ChunkEmbeddingText(bind_data, data, chunk));
-			set_optional_string(chunk.heading);
-			set_ubigint(chunk.page);
-			set_ubigint(chunk.start_offset);
-			set_ubigint(chunk.end_offset);
+			AdvanceMarkdownHeading(data.input, byte_start, data.heading_line_start, data.heading);
+			data.page += NumericCast<idx_t>(
+			    std::count(data.input.data() + data.page_offset, data.input.data() + byte_start, '\f'));
+			data.page_offset = byte_start;
+			set_string(text);
+			set_string(ChunkEmbeddingText(bind_data, data, text));
+			set_optional_string(data.heading);
+			set_ubigint(data.page);
+			set_ubigint(start);
+			set_ubigint(end);
 			set_optional_string(bind_data.metadata);
 			set_optional_string(data.enrichment_error);
 		} else {
-			set_ubigint(chunk.start_offset);
-			set_ubigint(chunk.end_offset);
-			set_ubigint(chunk.end_offset - chunk.start_offset);
-			FlatVector::GetDataMutable<int64_t>(output.data[col++])[count] = duckdb_ai::EstimateTokenCount(chunk.text);
-			set_string(chunk.text);
+			set_ubigint(start);
+			set_ubigint(end);
+			set_ubigint(end - start);
+			FlatVector::GetDataMutable<int64_t>(output.data[col++])[count] = duckdb_ai::EstimateTokenCount(text);
+			set_string(text);
 		}
 		count++;
 	}
@@ -9063,6 +9356,55 @@ void AiClearCacheFunction(ClientContext &context, TableFunctionInput &data_p, Da
 	data.emitted = true;
 }
 
+struct ModelCatalogScanData : public GlobalTableFunctionState {
+	idx_t offset = 0;
+	std::vector<duckdb_ai::CatalogModel> models = duckdb_ai::ModelCatalog();
+};
+
+unique_ptr<FunctionData> AiModelCatalogBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+                                            vector<Identifier> &names) {
+	AddTableColumns(types, names,
+	                {{"provider", LogicalType::VARCHAR},
+	                 {"model", LogicalType::VARCHAR},
+	                 {"task", LogicalType::VARCHAR},
+	                 {"is_default", LogicalType::BOOLEAN},
+	                 {"max_batch_rows", LogicalType::UBIGINT},
+	                 {"input_token_price_per_million", LogicalType::DOUBLE},
+	                 {"output_token_price_per_million", LogicalType::DOUBLE},
+	                 {"source_url", LogicalType::VARCHAR},
+	                 {"last_reviewed", LogicalType::VARCHAR}});
+	return nullptr;
+}
+
+unique_ptr<GlobalTableFunctionState> AiModelCatalogInit(ClientContext &, TableFunctionInitInput &) {
+	return make_uniq<ModelCatalogScanData>();
+}
+
+void AiModelCatalogFunction(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &scan = input.global_state->Cast<ModelCatalogScanData>();
+	idx_t count = 0;
+	while (scan.offset < scan.models.size() && count < STANDARD_VECTOR_SIZE) {
+		auto &item = scan.models[scan.offset++];
+		auto &price = item.price;
+		output.data[0].SetValue(count, Value(price.provider));
+		output.data[1].SetValue(count, Value(price.model));
+		output.data[2].SetValue(count, Value(price.operation));
+		output.data[3].SetValue(count, Value::BOOLEAN(item.is_default));
+		output.data[4].SetValue(
+		    count, price.operation == "decision" ? Value::UBIGINT(price.provider == "typesafe" ? 32 : 1) : Value());
+		output.data[5].SetValue(count, price.input_token_price_per_million >= 0
+		                                   ? Value::DOUBLE(price.input_token_price_per_million)
+		                                   : Value());
+		output.data[6].SetValue(count, price.output_token_price_per_million >= 0
+		                                   ? Value::DOUBLE(price.output_token_price_per_million)
+		                                   : Value());
+		output.data[7].SetValue(count, price.source_url.empty() ? Value() : Value(price.source_url));
+		output.data[8].SetValue(count, price.last_reviewed.empty() ? Value() : Value(price.last_reviewed));
+		count++;
+	}
+	output.SetChildCardinality(count);
+}
+
 unique_ptr<FunctionData> AiModelPricesBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &return_types,
                                            vector<Identifier> &names) {
 	AddTableColumns(return_types, names,
@@ -9280,6 +9622,11 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
     {"ai_extract_record", "Extracts typed fields from each row's text and returns a STRUCT shaped by a JSON Schema.",
      "SELECT ai_extract_record(body, '{\"type\": \"object\", \"properties\": {\"product\": {\"type\": \"string\"}, "
      "\"urgency\": {\"type\": \"integer\"}}}') FROM tickets;"},
+    {"ai_decision_request_json", "Previews one decision request as JSON without calling a model.",
+     "SELECT ai_decision_request_json('Please refund me', {refund: 'Does the user request a refund?'}, provider := "
+     "'ollama');"},
+    {"ai_model_catalog", "Lists models, tasks, defaults and published token prices without contacting a provider.",
+     "SELECT provider, model FROM ai_model_catalog() WHERE task = 'decision' AND is_default;"},
     {"ai_decide",
      "Answers typed questions with a decision model and returns a STRUCT of choices, scores and yes/no probabilities.",
      "SELECT ai_decide(body, {team: MAP {'billing': 'Payments', 'technical': 'Errors and outages'}}, provider := "
@@ -9468,7 +9815,19 @@ using ai_aggregate_bind_t = unique_ptr<FunctionData> (*)(ClientContext &, BoundA
 
 template <ai_scalar_bind_t BIND>
 unique_ptr<FunctionData> AiScalarBind(BindScalarFunctionInput &input) {
-	return BIND(input.GetClientContext(), input.GetBoundFunction(), input.GetArguments());
+	auto &function = input.GetBoundFunction();
+	auto data = BIND(input.GetClientContext(), function, input.GetArguments());
+	bool has_result = false;
+	bool has_error_policy = false;
+	for (auto &arg : function.GetNamedArguments()) {
+		auto name = LowerAscii(arg.GetIdentifierName());
+		has_result = has_result || name == "return_result";
+		has_error_policy = has_error_policy || name == "on_error" || name == "fail_on_error";
+	}
+	if (has_result && has_error_policy) {
+		throw BinderException("Choose return_result or on_error/fail_on_error, not both");
+	}
+	return data;
 }
 
 template <ai_aggregate_bind_t BIND>
@@ -9973,7 +10332,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	RegisterCompletionFunction(loader, "ai_complete", AiScalarBind<AiCompleteBind>);
 	RegisterCompletionFunction(loader, "ai_provider_call", AiScalarBind<AiProviderCallBind>);
-	for (auto name : {"ai_decide", "ai_jev"}) {
+	for (auto name : {"ai_decide", "ai_jev", "ai_decision_request_json"}) {
 		RegisterDocumentedFunction(
 		    loader, AiScalarFunction(name, {LogicalType::ANY, LogicalType::ANY}, LogicalType::ANY, DecisionFunction,
 		                             AiScalarBind<DecisionBind>, ResolveAiTextArguments<1>, false));
@@ -10116,6 +10475,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    loader, TableFunction("ai_clear_cache", {}, AiClearCacheFunction, AiClearUsageBind, AiClearUsageInit));
 	RegisterDocumentedFunction(loader,
 	                           TableFunction("ai_secrets", {}, AiSecretsFunction, AiSecretsBind, AiSecretsInit));
+	RegisterDocumentedFunction(
+	    loader, TableFunction("ai_model_catalog", {}, AiModelCatalogFunction, AiModelCatalogBind, AiModelCatalogInit));
 	RegisterDocumentedFunction(loader, TableFunction("ai_models", {}, AiModelsFunction, AiModelsBind, AiModelsInit));
 	auto ai_provision_endpoint = TableFunction("ai_provision_endpoint", {LogicalType::VARCHAR}, ControlPlaneFunction,
 	                                           ProvisionEndpointBind, AiClearUsageInit);

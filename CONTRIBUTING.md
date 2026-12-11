@@ -40,6 +40,23 @@ GEN=ninja make test
 GEN=ninja make smoke
 ```
 
+On an exact DuckDB release tag, the Makefile supplies that version to CMake
+so the CLI can install matching `httpfs` and `quack` binaries. If the Quack
+test reports a missing extension under a commit-specific URL, check
+`git submodule status` and `SELECT version()`. For a tagless checkout of
+the pinned v2.0.0 sources, use `OVERRIDE_GIT_DESCRIBE=v2.0.0 GEN=ninja make release`
+as in CI.
+
+For a before/after comparison of mixed-model embedding requests and chunking,
+save the original release shell before rebuilding. The following benchmark
+alternates the two shells and checks that result hashes agree. It uses a local
+mock with a 2 ms delay per request and excludes process startup.
+
+```sh
+python3 test/benchmarks/embedding_chunk_benchmark.py \
+  --before /path/to/original-duckdb --after build/release/duckdb
+```
+
 Run documentation site checks from `website/`:
 
 ```bash

@@ -15,7 +15,7 @@ for saved successful rows. This is a single-writer example using the existing
 
 ## Prepare the job
 
-Use stable source identifiers and non-null prompts. Keep the checkpoint database
+Use stable, non-blank source identifiers and non-null prompts. Keep the checkpoint database
 on durable local storage. Configure credentials through the provider's environment
 variables before starting the process, following the [provider guide](../provider-guides.md).
 Never put credentials in prompts or configuration versions.
@@ -24,7 +24,11 @@ The checkpoint identity includes the source identifier, prompt hash and explicit
 configuration version. Change the configuration version when changing anything
 that affects results, including provider, model, model revision, endpoint, prompt
 policy or generation settings. A moving model alias cannot automatically invalidate
-stored results. Changing the prompt itself creates a new identity.
+stored results.
+
+Changing a prompt creates a new identity and leaves the previous result in the
+checkpoint as history. Removing a row from the CSV does not delete its saved
+results, and adding it back with the same prompt can reuse that saved identity.
 
 From the repository root, create `input.csv`:
 
@@ -105,11 +109,12 @@ that the first provider call is repeated on restart when its result was not comm
 
 ## Persist batch usage
 
-The example also commits `enrichment_batch_usage` with each batch's results. It
+The example also commits `enrichment_batch_usage` with each non-empty batch's results. It
 records the configuration hash, completion time, provider row events, transport
 attempts (including retries), failures, cache hits, known reported tokens, and
 unknown-token event counts from `ai_usage_totals()`. These snapshots survive
-reopening and roll back with an uncommitted batch. Treat known tokens as partial
+reopening and roll back with an uncommitted batch. A no-op rerun does not add a
+zero-usage snapshot. Treat known tokens as partial
 when unknown events are present; database rollback cannot undo provider charges.
 
 ```sql

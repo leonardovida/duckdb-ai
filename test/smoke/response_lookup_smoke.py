@@ -162,6 +162,25 @@ def run(duckdb):
             ], (body, rows)
             checks += 1
 
+        # Never skip a malformed vector and shift subsequent results into the wrong rows.
+        # A standard scalar response must also have exactly one entry at index zero.
+        for provider, count, body, diagnostic in (
+            ("openai", 2, '{"data":[{"embedding":[1]},{},{"embedding":[2]}]}', "invalid vector at position 1"),
+            ("ollama", 2, '{"embeddings":[[1],["bad"],[2]]}', "invalid vector at position 1"),
+            ("openai", 1, '{"data":[{"embedding":[1],"index":2}]}', "outside the expected range"),
+            ("openai", 1, '{"data":[{"embedding":[1]},{"embedding":[2]}]}', "2 embeddings for 1 input"),
+            ("ollama", 1, '{"embeddings":[[1],[2]]}', "2 embeddings for 1 input"),
+        ):
+            rows = execute(
+                f"""
+                CREATE TEMP TABLE result AS
+                    SELECT ai_embed('row ' || i, provider := '{provider}', {options}) v FROM range({count}) t(i);
+                SELECT (SELECT count(v) FROM result) successes, error FROM ai_usage();
+            """
+            )
+            assert len(rows) == count and all(r["successes"] == 0 and diagnostic in r["error"] for r in rows), rows
+            checks += 1
+
         # A representable integer index gets a range diagnostic. An unsigned
         # overflow or floating-point index gets the earlier type diagnostic.
         for index, message in (

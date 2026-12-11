@@ -33,12 +33,37 @@ ORDER BY event_id DESC
 LIMIT 1;
 ```
 
+## Find a model for your task
+
+Start with `ai_model_catalog()`. It reads the bundled catalog without sending
+data or checking account access. `ai_models()` lists profiles you created.
+Use a provider's exact model ID to pin a pipeline. Compatible models can be
+used before they appear in this list.
+
+```sql
+SELECT task, provider, model, input_token_price_per_million, source_url
+FROM ai_model_catalog()
+WHERE task IN ('decision', 'embedding') OR is_default
+ORDER BY task, provider, model;
+```
+
+The following provider pages document IDs and rates checked on December 12,
+2026. A listed model may require approval, a compatible endpoint or a
+particular region. NULL prices mean the extension has no applicable rate.
+
+| Workload | Examples and provider sources |
+| --- | --- |
+| General text, reasoning and structured output | [GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Terra](https://developers.openai.com/api/docs/models), [Claude Fable 5.2 and limited-access Mythos 5.2](https://platform.claude.com/docs/en/about-claude/models/overview), [Gemini 4 Carbon, Neon and Hydrogen](https://ai.google.dev/gemini-api/docs/pricing) |
+| OpenAI-compatible chat endpoints | [Mistral Large 4](https://docs.mistral.ai/models/mistral-large-4-0), [DeepSeek V4 Pro](https://api-docs.deepseek.com/quick_start/pricing), [MiniMax M4](https://platform.minimax.io/docs/guides/pricing-paygo), [GLM-5.4](https://docs.z.ai/guides/overview/pricing), [Kimi K3.1 Pro](https://platform.kimi.ai/docs/pricing/chat) |
+| Embeddings | [OpenAI text-embedding-3-large](https://developers.openai.com/api/docs/models/text-embedding-3-large), [Cohere Embed v5](https://docs.cohere.com/docs/models), [Workers AI embeddings](https://developers.cloudflare.com/workers-ai/platform/pricing/) |
+| Routing across hosts | [OpenRouter model feed](https://openrouter.ai/api/v1/models). Use the full ID including the organization, for example `qwen/qwen4-35b-a3b`. Feed prices can change with the route. |
+
 ## Provider matrix
 
 | Provider | Protocol | Default model | Credentials | Base URL behavior |
 | --- | --- | --- | --- | --- |
 | `ollama` | Ollama chat and embeddings | `llama3.2`; embeddings use `nomic-embed-text` | Optional `OLLAMA_API_KEY` | Defaults to `http://localhost:11434`; `OLLAMA_HOST` overrides it. |
-| `openai` | OpenAI-compatible chat and embeddings | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `OPENAI_API_KEY` | Defaults to `https://api.openai.com/v1`. |
+| `openai` | Chat, embeddings and Decisions | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `OPENAI_API_KEY` | Defaults to `https://api.openai.com/v1`. |
 | `azure` | OpenAI-compatible chat and embeddings | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `AZURE_OPENAI_API_KEY` | Appends `/openai/v1` to `AZURE_OPENAI_BASE_URL`, `AZURE_OPENAI_ENDPOINT`, or secret `BASE_URL` when needed. |
 | `anthropic` / `claude` | Anthropic Messages | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY` | Defaults to `https://api.anthropic.com/v1`. |
 | `bedrock` | OpenAI-compatible chat | `openai.gpt-oss-120b` | `AWS_BEDROCK_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, or `BEDROCK_API_KEY` | Set `AWS_REGION`, `AWS_BEDROCK_REGION`, `AWS_BEDROCK_BASE_URL`, or secret `BASE_URL`. |
@@ -150,10 +175,11 @@ for question types and result fields.
 
 | Provider | Default model | Setup |
 | --- | --- | --- |
+| [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) | `gpt-6-luna` | `OPENAI_API_KEY` |
 | [TypeSafe Jev](#typesafe-jev) | `jev-latest` | `TYPESAFE_API_KEY` |
-| Cloudflare Clef | `clef` (also `clef-flash`) | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`, as for [Workers AI](#cloudflare-workers-ai) |
-| Perplexity | `pplx-decider-v1.1-27b` (also `pplx-decider-v1-27b`) | `PERPLEXITY_API_KEY` |
-| Ollama | `nimble` (also `tev1`, `tev1:0.8b`) | Ollama 0.35 or later, no key |
+| Cloudflare Clef | `clef` (also `clef-2`, `clef-omni`, `clef-flash`) | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`, as for [Workers AI](#cloudflare-workers-ai) |
+| Perplexity | `pplx-decider-v1.1-27b` (also `pplx-decider-v1.3` and `pplx-decider-flash-v1.3`) | `PERPLEXITY_API_KEY` |
+| Ollama | `nimble` (also `d3`, `nimble-v3`, `tev1` and others) | Ollama 0.35 or later, no key |
 | Any `/v1/systemone` endpoint (`systemone`) | none, `model` is required | `base_url := ...` or `SYSTEMONE_BASE_URL`; `model := ...` or `SYSTEMONE_MODEL`; optional `SYSTEMONE_API_KEY` |
 
 ```sql
@@ -195,13 +221,48 @@ provider's secret, because they name chat models. Set the model with
 Per-question `instructions` (the `{instructions, criteria}` form) work with
 every provider. Only TypeSafe batches up to 32 rows into one request. Other
 providers send one request per row, concurrently up to
-`max_concurrent_requests`. OpenAI announced a Decisions API, but it has no
-public request schema yet, so `ai_decide` does not support it.
+`max_concurrent_requests`. For a single yes/no probability, write a
+question as a string. The preview below does not call the provider.
 
-Sources: [Cloudflare Clef](https://developers.cloudflare.com/workers-ai/models/clef/),
-[Perplexity Decisions API](https://docs.perplexity.ai/docs/decisions/quickstart),
-[Ollama decision models](https://ollama.com/blog/ollama-now-supports-jev-style-decision-models),
-[TypeSafe API reference](https://docs.typesafe.ai/api).
+```sql
+SELECT ai_decision_request_json('My order is damaged.',
+    {damaged: 'Does the customer report damage?'}, provider := 'openai');
+```
+
+[OpenAI Decisions](https://developers.openai.com/api/reference/resources/decisions/methods/create/)
+uses GPT-6 Luna and accepts up to 400 questions. The extension converts its
+named answer array to the same SQL fields as the other providers. A refusal
+fails that row. For partial answers, use the native interface described below.
+
+For [Perplexity](https://docs.perplexity.ai/docs/decisions/decisions), choose a
+versioned model for stable thresholds or use `pplx-decider-latest` and
+`pplx-decider-flash-latest` to follow updates. Recalibrate on a labeled
+sample after changing models. [Cloudflare Clef 2](https://developers.cloudflare.com/workers-ai/models/clef-2/)
+takes the same SQL question types. The [Ollama decision library](https://ollama.com/search?c=decision)
+lists local model tags. Check that the selected tag supports your question
+types and is installed on the server.
+
+For provider-specific features, use `ai_provider_call` with
+`api := 'decisions'` and the complete endpoint. For example,
+[Clairic](https://developers.cloudflare.com/workers-ai/models/clairic/) and
+[Clairic Flash](https://developers.cloudflare.com/workers-ai/models/clairic-flash/)
+use `fields` in place of choice questions. Set the full endpoint in a
+matching secret or use it as the configured provider origin. This example
+requires Cloudflare credentials and sends the invoice text to Workers AI.
+
+```sql
+SELECT ai_provider_call(
+    '{"model":"clairic","state":"Total USD 45","fields":{"amount":{"type":"number"}}}',
+    provider := 'cloudflare', api := 'decisions',
+    base_url := 'https://api.cloudflare.com/client/v4/accounts/ACCOUNT_ID/ai/run/@cf/cloudflare/clairic',
+    return_result := true
+) AS r;
+```
+
+Replace `ACCOUNT_ID` with your account ID. On success,
+`json_extract(r.value, '$.answers.amount.value')` reads the amount. Use
+`r.error` to separate failed calls. For OpenAI and Perplexity the complete
+endpoint ends in `/v1/decisions`.
 
 ## TypeSafe Jev
 
@@ -284,7 +345,7 @@ The result preserves the complete response, including `answers`, per-option
 probabilities, confidence, the resolved model version, and usage. The extension
 appends `/systemone` to the base URL automatically.
 
-As checked on September 18, 2026, TypeSafe lists `jev-1.13.0` with aliases
+As checked on December 12, 2026, TypeSafe lists `jev-1.14.0` with aliases
 `jev-latest` and `jev-preview`, at $0.042 per million input tokens and free output
 tokens. Pin the version when tuning decision thresholds. Choice supports up to
 255 options, and Score accepts 2 to 10 ordered levels. A Score uses the level
@@ -379,16 +440,18 @@ SELECT ai_embed(
 )[1] AS first_embedding_value;
 ```
 
-For text completions, set `model := 'gpt-6-astra'`, `gpt-6.1-sol`,
-`gpt-6-sol`, or `gpt-6-luna` to use the GPT-6 family. The existing default
+For text completions, choose `gpt-6.3-astra`, `gpt-6.2-astra`,
+`gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`
+or `gpt-6-luna`. The existing default
 remains `gpt-5.6-luna`. These models support this extension's Chat Completions
 requests without tools. GPT-6 reasoning requests omit the `temperature` option.
-GPT-6 Sol and Luna preserve it when
+GPT-6 Sol, GPT-6 Luna and GPT-6.1 Terra preserve it when
 `request_options := '{"reasoning_effort":"none"}'` disables reasoning.
 Use `request_options` for provider-native controls such as `reasoning_effort`.
 With `prompt_cache := true` and a stable system prompt, the extension uses an
-explicit cache breakpoint for GPT-6. Built-in cost estimates use standard text
-token rates for requests up to 272K input tokens; long-context, regional,
+explicit cache breakpoint for GPT-6. Built-in estimates apply
+[standard long-context rates](https://developers.openai.com/api/docs/pricing)
+to GPT-6 and GPT-5.6 requests above 272,000 input tokens. Regional,
 Batch/Flex/Fast, and hosted-tool charges require separate accounting. See
 [`ai_model_prices()`](functions.md#ai_model_prices) for the catalog rates.
 
@@ -514,7 +577,7 @@ SELECT ai_embed(
 ```
 
 Provider aliases `gcp`, `google`, and `google_gemini` also resolve to Gemini.
-The default model is `gemini-3.8-flash`. Gemini 3.8, 3.7 and 3.6 Flash and
+The default model is `gemini-3.8-flash`. The extension also omits temperature for Gemini 4. Gemini 3.8, 3.7 and 3.6 Flash and
 3.5 Flash-Lite deprecate sampling parameters, so `duckdb_ai` omits
 `temperature` for these models even when the generic SQL option is provided.
 Built-in cost estimates use Google's introductory 3.8/3.7/3.6 Flash pricing through December 31, 2026 and roll over to the published standard rate

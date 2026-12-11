@@ -103,6 +103,28 @@ characters, and other escaped content are included in the byte limit. A single
 input that exceeds an external model's declared context or byte limit fails
 explicitly.
 
+### What happens when one input fails
+
+By default, an error fails the statement. With `on_error := 'null'` or
+`fail_on_error := false`, `ai_embed` and `ai_similarity` keep successful
+results from other requests in the same DuckDB vector chunk.
+
+| Failure | Effect in NULL mode |
+| --- | --- |
+| Empty or oversized input | The extension skips that input before sending the request. |
+| Provider rejects a request after any size-based splits | Inputs in that failed request return NULL. Successful halves and cache hits survive. |
+| Malformed vector, wrong count or inconsistent indexes | The extension rejects the response as a unit because it cannot safely match vectors to rows. |
+| Cached vector conflicts with the configured dimensions | The extension evicts that entry and records the error. A later call can fetch it again. |
+| Query interrupt or execution deadline | The query stops, including in NULL mode. |
+
+For example, if the model accepts two inputs per request and requests for
+`[a, b]` and `[c, d]` run together, an HTTP 500 for the second leaves
+`a` and `b` usable. A similarity score for `(a, c)` is NULL because it
+needs both vectors. Inspect the failed rows in your results and use
+`SELECT operation_id, model, http_status, error FROM ai_usage() WHERE status = 'error'`
+to diagnose the requests. Keep source IDs in the result table so retries can
+select just the missing vectors.
+
 ## Context-safe aggregate reduction
 
 `ai_agg()` and `ai_summarize_agg()` never truncate grouped input. Groups within

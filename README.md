@@ -86,7 +86,27 @@ model by itself.
 `main` and releases from 0.9.0 target DuckDB 2.0. The 0.8.x releases are the
 DuckDB 1.5.6 line.
 
-### 2. Start Ollama and pull a model
+### 2. Preview a request without a model
+
+After loading `ai`, try this query before setting up a provider. It splits a
+ticket at the sentence boundary and shows the JSON for each individual input.
+It runs locally without an API key or a running model.
+
+```sql
+SELECT chunk_index, chunk,
+       ai_embedding_request_json(chunk, provider := 'ollama',
+                                 model := 'nomic-embed-text') AS request_body
+FROM ai_generate_chunks('My invoice was wrong. Please refund it.',
+                        chunk_size := 24, overlap_percent := 0)
+ORDER BY chunk_index;
+```
+
+You should see two rows. The first request body is
+`{"model":"nomic-embed-text","input":"My invoice was wrong."}`.
+When you switch to `ai_embed`, the extension can send several inputs in one
+request.
+
+### 3. Start Ollama and pull a model
 
 Install [Ollama](https://ollama.com/download), then in a terminal:
 
@@ -96,7 +116,7 @@ ollama pull qwen3.8:27b         # chat model
 ollama pull nomic-embed-text    # embedding model (optional)
 ```
 
-### 3. Call it from SQL
+### 4. Call it from SQL
 
 ```sql
 LOAD ai;
@@ -189,7 +209,7 @@ in [provider settings and secrets](docs/functions.md#provider-settings-and-secre
 | Summarize groups | `ai_agg`, `ai_summarize_agg` (aggregates) | text per group |
 | Prepare documents for RAG | `ai_generate_chunks`, `ai_prep_search`, `ai_parse_document` | chunk tables |
 | Text-to-SQL | `ai_sql`, `ai_query_data`, `ai_explain_sql`, `ai_fix_sql` | SQL text; query results |
-| Typed decisions with confidence | `ai_decide` ([decision models](docs/provider-guides.md#decision-models): Jev, Clef, Perplexity, Ollama) | `STRUCT` of choices, scores and probabilities |
+| Typed decisions with confidence | `ai_decide` ([decision models](docs/provider-guides.md#decision-models): OpenAI, Jev, Clef, Perplexity, Ollama) | `STRUCT` of choices, scores and probabilities |
 | Raw provider APIs | `ai_provider_call` | full provider JSON (tools, reasoning, streaming events) |
 | Preview without calling a model | `ai_completion_request_json`, `ai_embedding_request_json`, `ai_count_tokens` | request JSON; approximate token count |
 | Usage, cost and caches | `ai_usage()`, `ai_usage_summary()`, `ai_usage_totals()`, `ai_query_cache_stats()` | tables |
@@ -226,30 +246,43 @@ FROM support_tickets;
 
 ### Typed decisions
 
-`ai_decide` sends a row to a decision model and asks several fixed-choice
-questions in one request. Each answer comes back as a typed field with a
-confidence, so you choose the threshold:
+Ask several questions about the same row in one request. Start with two
+local checks that work without credentials or a running model.
 
 ```sql
--- Needs a decision model: Ollama 0.35 or later and `ollama pull nimble`,
--- or TypeSafe, Cloudflare, Perplexity or a systemone endpoint.
-SELECT ticket_id, d.team, d.team_confidence, d.urgent
-FROM (
-    SELECT ticket_id,
-           ai_decide(body, {
-               team: MAP {'billing': 'Payments, invoices and refunds',
-                          'performance': 'Slow queries or imports',
-                          'other': 'Anything else'},
-               urgent: MAP {'true': 'Blocks the customer now', 'false': 'Can wait'}
-           }, provider := 'ollama') AS d
-    FROM support_tickets
-);
+SELECT provider, model, max_batch_rows, input_token_price_per_million
+FROM ai_model_catalog() WHERE task = 'decision' AND is_default;
+
+SELECT ai_decision_request_json('Please refund me.',
+    {refund: 'Does the customer want a refund?'}, provider := 'openai');
 ```
 
-`team` is a `VARCHAR` label with `team_confidence`, and `urgent` is the
-probability of `true`. See
-[`ai_decide`](docs/functions.md#ai_decidestate-questions-) and the
-[decision cookbook](docs/cookbooks/jev-decisions.md).
+After `ollama pull nimble`, run this with Ollama 0.35 or later. To use
+OpenAI Decisions instead, set `provider := 'openai'` with `OPENAI_API_KEY`
+configured. The provider receives the input text.
+
+```sql
+CREATE TEMP TABLE decisions AS
+SELECT ticket_id, ai_decide(body, {
+    team: MAP {'billing': 'Payments, invoices and refunds',
+               'performance': 'Slow queries or imports',
+               'other': 'Anything else'},
+    urgent: 'Is the customer unable to work?'
+}, provider := 'ollama', return_result := true, include_probabilities := true) AS r
+FROM support_tickets;
+
+SELECT ticket_id, r.value.team, r.value.team_probabilities['billing'] AS billing_p,
+       r.value.urgent, r.provider, r.model
+FROM decisions WHERE r IS NOT NULL AND r.error IS NULL;
+
+SELECT ticket_id, r.error FROM decisions WHERE r.error IS NOT NULL;
+```
+
+The same [result format](docs/functions.md#pipeline-results) works with text,
+typed extraction, scores and embeddings. `r.value` keeps the original SQL
+type. A NULL input skips the call and returns a NULL struct. Save results
+before splitting them into successes, retries and review queues. See
+[route by confidence](docs/cookbooks/decision-routing.md).
 
 ### Extract typed fields
 
@@ -290,6 +323,10 @@ FROM ticket_vectors
 ORDER BY score DESC
 LIMIT 5;
 ```
+
+For a long import, use `ai_embed(body, on_error := 'null')` and keep the
+source ID with each result. Retry rows with missing vectors after checking
+`ai_usage()` for the cause. See [how batching handles failures](docs/runtime-behavior.md#embedding-request-packing).
 
 For larger corpora, see [Lance-backed semantic search](docs/cookbooks/lance-semantic-search.md)
 and the chunking helpers `ai_generate_chunks` and `ai_prep_search`.
@@ -397,9 +434,10 @@ more detail.
 
 **When writing queries**
 
-- Every model function call is one or more model requests per row. Limit the
-  input in a subquery (`FROM (SELECT ... LIMIT 100)`) before scaling up.
-  An outer `OFFSET` can still evaluate model calls for the skipped rows.
+- Limit the input in a subquery (`FROM (SELECT ... LIMIT 100)`) before
+  scaling up. An outer `OFFSET` can still evaluate model calls for skipped
+  rows. Embeddings can share a request, but the provider can still charge
+  for every input token.
 - Model functions are `VOLATILE`. Running the same query twice calls the model
   twice. Save results with `CREATE TABLE ... AS` before reading several fields
   or splitting successes from failures. `cache := true` enables an opt-in
@@ -432,7 +470,7 @@ names, aliases, credentials, endpoints, default models and embedding support.
 | Hosted models | OpenAI, Anthropic Claude, Google Gemini, Mistral, DeepSeek, xAI, Cohere, Perplexity, Groq, Cerebras, Fireworks AI, Together AI, DeepInfra, Hugging Face, NVIDIA NIM, Nebius, SambaNova, SiliconFlow |
 | Cloud platforms and gateways | Azure OpenAI, Amazon Bedrock, Google Vertex AI, Cloudflare Workers AI, Databricks, Snowflake Cortex, OpenRouter, Vercel AI Gateway, Poe |
 | Additional model platforms | Alibaba DashScope (Qwen), Moonshot (Kimi), MiniMax, Z.ai (GLM), Tencent Hunyuan, Baidu Qianfan (ERNIE), StepFun, Volcengine (Doubao), Xiaomi MiMo |
-| Decision models, through `ai_decide` | TypeSafe Jev, Cloudflare Clef, Perplexity Decider, Ollama (Nimble, Tev1), any `/v1/systemone` endpoint |
+| Decision models, through `ai_decide` | OpenAI GPT-6 Luna, TypeSafe Jev, Cloudflare Clef, Perplexity Decider, Ollama, any `/v1/systemone` endpoint |
 
 Provider capabilities differ: not every provider offers embeddings, JSON
 Schema enforcement, or every native API. Tests use local mocks of each
@@ -484,7 +522,8 @@ GEN=ninja make smoke
 ```
 
 The tests use deterministic fixtures and local HTTP mocks, so they need no API
-keys. Contributors and coding agents working on the source should read
+keys. The Quack test installs DuckDB's `httpfs` and `quack` extensions if they
+are missing. Contributors and coding agents working on the source should read
 [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Documentation

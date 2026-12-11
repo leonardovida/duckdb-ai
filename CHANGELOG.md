@@ -5,6 +5,45 @@ All notable changes to `duckdb_ai` are documented here.
 This project uses semantic versioning. Before `1.0.0`, minor versions may
 include SQL API changes and patch versions should preserve the SQL API.
 
+## 0.10.0 - 2026-12-12
+
+### SQL and models
+
+- Pass `return_result := true` to row functions to get a typed `value`,
+  plain `error`, `provider` and `model`. NULL inputs still skip inference.
+  Existing calls keep their return types.
+- Discover built-in routes and pricing with `ai_model_catalog()`. Preview a
+  decision locally with `ai_decision_request_json()`. Ask a yes/no question
+  as a string in `ai_decide`, or set `include_probabilities := true` for
+  choice and score maps.
+- Use OpenAI Decisions with GPT-6 Luna. New catalog entries include Jev
+  1.14, Clef 2 and Omni, Perplexity Decider and Flash v1.3, and local
+  Ollama decision models. Native decision requests support OpenAI,
+  Perplexity and Cloudflare, including Clairic fields.
+- Updated model coverage includes GPT-6.3 Astra, GPT-6.2 Astra and Sol,
+  GPT-6.1 Terra, Claude Fable 5.2, Gemini 4, Mistral Large 4, DeepSeek V4
+  Pro, MiniMax M4, GLM-5.4 and recent OpenRouter routes. Defaults are
+  unchanged. Check the catalog's source links for pricing and access.
+- Built-in estimates distinguish GPT-6 Luna chat and decision rates,
+  account for long GPT-6 and GPT-5.6 inputs and update Clef Flash pricing.
+
+### Runtime fixes and compatibility
+
+- `ai_embed` batches interleaved model and provider arguments by their full
+  configuration. In NULL mode, successful requests, cache hits and successful
+  halves of a split request survive independent failures. `ai_similarity`
+  and `ai_classify_optimized` isolate the affected pairs and fallbacks.
+- Standard embedding responses now reject invalid vectors, extra results
+  and invalid scalar indexes. When dimensions change, each incompatible
+  cached entry produces a diagnostic and is evicted.
+- Chunking materializes text as DuckDB consumes it. Recursive chunking skips
+  chunks that repeat only the previous overlap. Documents affected by that
+  correction receive new chunk IDs. Rebuild their stored chunks and vectors
+  together. Other IDs stay unchanged. Empty documents skip enrichment.
+- The resumable enrichment example skips usage snapshots on no-op reruns.
+- Local builds on a DuckDB release tag now use its version for extension
+  downloads, so the Quack smoke test can find matching binaries.
+
 ## 0.9.3 - 2026-11-17
 
 This release preserves the 0.9.2 SQL API. It fixes two process crashes, a case

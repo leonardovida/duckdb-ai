@@ -30,6 +30,10 @@ def answer_for(question, marker, include_type):
             "legend": {str(i): level for i, level in enumerate(question["criteria"])},
             "probabilities": {"0": 0.1, "1": 0.55, "2": 0.35},
         }
+    if marker == "bad-map" and kind == "choice":
+        answer["probabilities"][labels[0]] = 1.1
+    if marker == "no-map":
+        answer.pop("probabilities", None)
     if include_type:
         answer["type"] = kind
     return answer
@@ -46,15 +50,64 @@ def run(duckdb_path):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             requests.append((self.path, self.headers.get("Authorization"), body))
             marker = body.get("state")
-            perplexity = self.path.endswith("/decisions")
             cloudflare = "/ai/run/" in self.path
-            answers = {
-                name: answer_for(question, marker, include_type=not perplexity)
-                for name, question in body["questions"].items()
-            }
-            if marker == "missing-answer":
-                answers = {}
-            result = {"model": body["model"], "answers": answers, "usage": {"input_tokens": 40, "output_tokens": 0}}
+            if "input" in body:
+                # The OpenAI wire format uses arrays and echoes names. Reverse order to check lookup by name.
+                answers = []
+                for question in body["questions"]:
+                    kind = question["type"]
+                    answer = {"name": question["name"], "type": kind}
+                    if body["input"] == "refusal":
+                        answer["type"] = "refusal"
+                    elif kind == "predicate":
+                        answer["probability"] = 0.8
+                    elif kind == "score":
+                        answer.update(
+                            score=1.25,
+                            confidence=0.6,
+                            probabilities=[
+                                {"value": i, "label": level["label"], "probability": [0.1, 0.55, 0.35][i]}
+                                for i, level in enumerate(question["levels"])
+                            ],
+                        )
+                    else:
+                        answer.update(
+                            choice="technical",
+                            confidence=0.9,
+                            probabilities=[
+                                {"value": c["value"], "probability": float(c["value"] == "technical")}
+                                for c in question["choices"]
+                            ],
+                        )
+                    answers.append(answer)
+                if body["input"] == "partial":
+                    answers.pop()
+                if body["input"] == "duplicate":
+                    answers[-1]["name"] = answers[0]["name"]
+                result = {
+                    "model": body["model"],
+                    "answers": answers[::-1],
+                    "usage": {
+                        "input_tokens": 100,
+                        "output_tokens": 0,
+                        "total_tokens": 100,
+                        "input_tokens_details": {"cached_tokens": 20, "cache_write_tokens": 10},
+                    },
+                }
+            elif "fields" in body:
+                result = {
+                    "model": body["model"],
+                    "answers": {"amount": {"type": "number", "value": 45}},
+                    "usage": {"input_tokens": 60, "output_tokens": 0},
+                }
+            else:
+                answers = {
+                    name: answer_for(question, marker, include_type=not self.path.endswith("/decisions"))
+                    for name, question in body["questions"].items()
+                }
+                if marker == "missing-answer":
+                    answers = {}
+                result = {"model": body["model"], "answers": answers, "usage": {"input_tokens": 40, "output_tokens": 0}}
             if cloudflare:
                 result = {"result": result, "success": marker != "cf-failure", "errors": [], "messages": []}
             data = json.dumps(result).encode()
@@ -68,9 +121,11 @@ def run(duckdb_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
-    prefixes = ("DUCKDB_AI_", "TYPESAFE_", "CLOUDFLARE_", "CF_", "PERPLEXITY_", "OLLAMA_", "SYSTEMONE_")
+    prefixes = ("OPENAI_", "DUCKDB_AI_", "TYPESAFE_", "CLOUDFLARE_", "CF_", "PERPLEXITY_", "OLLAMA_", "SYSTEMONE_")
     env = {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
     env.update(
+        OPENAI_API_KEY="openai-mock-key",
+        OPENAI_BASE_URL=base + "/v1",
         TYPESAFE_API_KEY="jev-mock-key",
         TYPESAFE_BASE_URL=base + "/v1",
         CLOUDFLARE_API_KEY="cf-mock-key",
@@ -170,6 +225,124 @@ def run(duckdb_path):
         assert requests[0][2]["state"] == "" and len(requests[0][2]["questions"]) == 9, requests
         assert requests[0][2]["model"] == "jev-latest", requests
 
+        # Preview is one row, never calls a model, and represents exactly the body of a one-row call.
+        for provider, model in (
+            ("cloudflare", "clef-2"),
+            ("cloudflare", "clef-omni"),
+            ("perplexity", "pplx-decider-v1.3"),
+            ("perplexity", "pplx-decider-flash-latest"),
+            ("typesafe", "jev-1.14.0"),
+            ("ollama", "d3"),
+        ):
+            requests.clear()
+            options = f"provider := '{provider}', model := '{model}'"
+            spec = "{urgent: 'Does this need a reply today?', team: MAP {'sales': 'Sales', 'support': 'Support'}}"
+            preview = query(f"SELECT ai_decision_request_json('é', {spec}, {options}) AS body;")
+            assert not requests
+            rows = query(f"SELECT ai_decide('é', {spec}, {options}, return_result := true) AS r;")
+            assert len(requests) == 1 and requests[0][2] == json.loads(preview[0]["body"]), requests
+            assert rows == [
+                {
+                    "r": {
+                        "value": {"urgent": 0.8, "team": "support", "team_confidence": 0.9},
+                        "error": None,
+                        "provider": provider,
+                        "model": model,
+                    }
+                }
+            ], rows
+
+        requests.clear()
+        rows = query(
+            f"""
+            CREATE TEMP TABLE results AS
+            SELECT i, ai_decide(t, {questions}, provider := 'perplexity', model := 'pplx-decider-v1.3',
+                                return_result := true, include_probabilities := true, max_request_bytes := 1024) AS r
+            FROM (VALUES (1,'ok'),(2,'bad-map'),(3,NULL),(4,'no-map'),(5,repeat('x', 1024)),
+                        (6,'missing-answer'),(7,'bad-label')) v(i,t);
+            SELECT r IS NULL AS skipped, r.value.team AS team, r.value.urgent AS urgent,
+                   r.value.team_probabilities['technical'] AS p, r.value.severity_probabilities['1'] AS medium,
+                   r.error AS error, r.provider AS provider, r.model AS model FROM results ORDER BY i;
+            """
+        )
+        assert len(requests) == 5, requests
+        assert rows[0]["team"] == "technical" and rows[0]["p"] == 1 and rows[0]["medium"] == 0.55, rows
+        assert rows[2]["skipped"] and rows[2]["provider"] is None and rows[2]["error"] is None, rows
+        assert rows[3]["team"] == "technical" and rows[3]["p"] is None and rows[3]["medium"] is None, rows
+        for i, error in (
+            (1, "Probability outside"),
+            (4, "max_request_bytes"),
+            (5, "missing or mismatched"),
+            (6, "outside the declared"),
+        ):
+            assert error in rows[i]["error"] and not rows[i]["skipped"], rows[i]
+            assert rows[i]["team"] is None and rows[i]["urgent"] is None and rows[i]["p"] is None, rows[i]
+            assert rows[i]["model"] == "pplx-decider-v1.3" and rows[i]["provider"] == "perplexity", rows[i]
+
+        requests.clear()
+        rows = query(
+            f"""CREATE TEMP TABLE saved AS
+            SELECT ai_jev(i, {questions}, return_result := true, include_probabilities := true) AS r FROM range(65) t(i);
+            SELECT count(*) AS n FROM saved
+            WHERE r.value.team_probabilities['technical'] = 1 AND r.value.severity = 1.25 AND r.error IS NULL;"""
+        )
+        assert rows == [{"n": 65}] and len(requests) == 3, (rows, len(requests))
+
+        # OpenAI has a separate decisions endpoint and price from chat using the same model.
+        requests.clear()
+        preview = query(f"SELECT ai_decision_request_json('ok', {questions}, provider := 'openai') AS body;")
+        assert requests == []
+        rows = query(
+            f"""SET duckdb_ai_model = 'gpt-6.3-astra';
+            CREATE TEMP TABLE saved AS
+            SELECT ai_decide('ok', {questions}, provider := 'openai', return_result := true,
+                             include_probabilities := true, use_builtin_model_prices := true) AS r;
+            SELECT r.value.team AS team, r.value.team_probabilities['technical'] AS p,
+                   r.value.severity_probabilities['1'] AS medium, r.value.urgent AS urgent,
+                   r.model AS model, r.provider AS provider, r.error AS error,
+                   estimated_cost_usd AS cost FROM saved CROSS JOIN ai_usage();"""
+        )
+        assert len(requests) == 1 and requests[0][:2] == ("/v1/decisions", "Bearer openai-mock-key"), requests
+        body = requests[0][2]
+        assert body == json.loads(preview[0]["body"]) and body["input"] == "ok" and "state" not in body, body
+        assert body["questions"][0]["choices"][1] == {"value": "technical", "description": "Errors and outages"}
+        assert body["questions"][1]["levels"][1] == {"label": "Degraded"}
+        assert (
+            body["questions"][2]["type"] == "predicate" and "Needs action now" in body["questions"][2]["instructions"]
+        )
+        assert len(rows) == 1 and abs(rows[0].pop("cost") - 0.00000845) < 1e-12, rows
+        assert rows == [
+            {
+                "team": "technical",
+                "p": 1,
+                "medium": 0.55,
+                "urgent": 0.8,
+                "model": "gpt-6-luna",
+                "provider": "openai",
+                "error": None,
+            }
+        ], rows
+        rows = query(
+            f"""
+            CREATE TEMP TABLE saved AS SELECT i, ai_decide(t, {questions}, provider := 'openai', return_result := true) r
+            FROM (VALUES (1,'ok'),(2,'refusal'),(3,'partial'),(4,'duplicate'),(5,NULL)) x(i,t);
+            SELECT r.value AS v, r.error AS e FROM saved ORDER BY i;
+        """
+        )
+        assert rows[0] == {"v": expected, "e": None} and rows[4] == {"v": None, "e": None}, rows
+        for row, message in zip(rows[1:4], ("declined", "number of answers", "duplicate answer")):
+            assert row["v"] is None and message in row["e"], rows
+
+        for model in ("clairic", "clairic-flash"):
+            endpoint = base + "/ai/run/@cf/cloudflare/" + model
+            body = json.dumps({"model": model, "state": "USD 45", "fields": {"amount": {"type": "number"}}})
+            rows = query(
+                f"""SELECT ai_provider_call('{body}', provider := 'cloudflare',
+                api := 'decisions', base_url := '{endpoint}') AS r;"""
+            )
+            assert json.loads(rows[0]["r"])["answers"]["amount"]["value"] == 45, rows
+            assert requests[-1][0] == "/ai/run/@cf/cloudflare/" + model
+
         # Session provider setting applies; chat model settings do not leak into decision requests.
         requests.clear()
         query(
@@ -229,7 +402,10 @@ def run(duckdb_path):
 
         # Bind and configuration errors happen before any request.
         requests.clear()
-        query("SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'openai');", error="OpenAI has not published")
+        query(
+            "SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'openai', model := 'other');",
+            error="require model gpt-6-luna",
+        )
         query("SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'anthropic');", error="no supported decision")
         query("SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'systemone');", error="requires a model")
         query("SELECT ai_decide('x', {u: {criteria: ['a', 'b'], hint: 'x'}});", error="accepts only instructions")

@@ -1439,7 +1439,7 @@ def run_duckdb_openai_pricing(duckdb_path: Path, base_url: str) -> str:
         SELECT count(*) = 2
                AND bool_and(prompt_tokens = 7)
                AND bool_and(completion_tokens = 3)
-               AND bool_and(abs(estimated_cost_usd - 0.000088) < 0.000000001) AS pricing_matches
+               AND bool_and(abs(estimated_cost_usd - 0.000125) < 0.000000001) AS pricing_matches
         FROM ai_usage();
     """
     env = os.environ.copy()
@@ -2373,7 +2373,7 @@ def run_duckdb_adaptive_batches(duckdb_path: Path, base_url: str) -> str:
             ('same left', 'other right'),
             ('same left', 'other right')
         ) input(left_text, right_text);
-        SELECT sum(batch_count) AS request_batches, sum(failures) = 4 AS only_terminal_failures
+        SELECT sum(batch_count) AS request_batches, sum(failures) = 5 AS only_terminal_failures
         FROM ai_usage_summary();
     """
     env = os.environ.copy()
@@ -2499,9 +2499,9 @@ def run_duckdb_embedding_validation(duckdb_path: Path):
                     count(ai_embed('batch validation ' || i::VARCHAR,
                                    profile := 'validation_embedding', cache := true,
                                    fail_on_error := false)) = 0 FROM range(2) t(i);
-                INSERT INTO checks SELECT 'one cached batch failure event',
-                    count(*) = 4 AND count(*) FILTER (WHERE error =
-                        'AI embedding provider returned 3 dimensions; external model expects 4') = 2
+                INSERT INTO checks SELECT 'one failure event per invalid cached row',
+                    count(*) = 5 AND count(*) FILTER (WHERE error =
+                        'AI embedding provider returned 3 dimensions; external model expects 4') = 3
                     FROM ai_usage() WHERE status = 'error';
                 {profile.replace('DIMENSIONS', '3')}
                 INSERT INTO checks SELECT 'evicted batch row refetch',
@@ -2533,7 +2533,7 @@ def run_duckdb_embedding_validation(duckdb_path: Path):
                 ["empty validation"],
                 ["scalar validation"],
                 ["batch validation 0", "batch validation 1"],
-                ["batch validation 0"],
+                ["batch validation 0", "batch validation 1"],
             ]:
                 raise AssertionError(f"{provider} embedding cache eviction/refetch changed: {requests}")
     finally:

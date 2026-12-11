@@ -64,7 +64,7 @@ before combining them, and `RESET` settings you no longer need.
 For `ai_decide`, the session settings `duckdb_ai_model` and
 `duckdb_ai_base_url` are ignored, and so is the `MODEL` of a chat provider's
 secret. Pass `model := ...` or set `<PROVIDER>_DECISION_MODEL` (for example
-`OLLAMA_DECISION_MODEL`). Only `typesafe`, `cloudflare`, `perplexity`,
+`OLLAMA_DECISION_MODEL`). Only `openai`, `typesafe`, `cloudflare`, `perplexity`,
 `ollama` (0.35 or later) and `systemone` support it.
 
 ## Preview before making a model call
@@ -92,6 +92,10 @@ credit response does not verify a successful completion.
 
 ## Handle results and data access deliberately
 
+- Use `ai_model_catalog()` to find model IDs by task and `ai_decision_request_json`
+  to check decision questions offline. With `return_result := true`, keep
+  `r.value` typed and filter `r.error IS NOT NULL` for retries. See
+  [pipeline results](functions.md#pipeline-results).
 - Use `ai_try_complete` for `STRUCT(response, error)` results when individual
   failures should not abort a batch. Materialize results before separating
   successful and failed rows to avoid repeating model calls.

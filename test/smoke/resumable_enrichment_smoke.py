@@ -115,6 +115,11 @@ def main():
                 result = subprocess.run(command, capture_output=True, text=True, timeout=60)
                 assert (result.returncode == 0) == valid, result.stdout + result.stderr
 
+            def scalar(query):
+                return subprocess.check_output(
+                    [str(args.duckdb.resolve()), "-csv", "-noheader", str(database), query], text=True
+                ).strip()
+
             run()
             assert sorted(calls) == ["success'quote", "transient"], calls
             run(batch_size=1)  # Untouched work must precede a lower-ID failed row.
@@ -133,13 +138,19 @@ def main():
             assert len(calls) == 8, calls
             run("v2")
             assert len(calls) == 8, calls
+            assert scalar("SELECT count(*) FROM enrichment_batch_usage;") == "6", "usage snapshot count"
             rows[0]["prompt"] = "success'quote"
             run(reverse_columns=True)  # Header order and old successful identities must not trigger new calls.
             assert len(calls) == 8, calls
+            assert scalar("SELECT count(*) FROM enrichment_batch_usage;") == "6", "no-op wrote usage snapshot"
             rows.append(rows[0])
             run(valid=False)
             assert len(calls) == 8, calls
             rows.pop()
+            rows[0]["source_id"] = "  "
+            run(valid=False)
+            assert len(calls) == 8, calls
+            rows[0]["source_id"] = "1"
             rows[0]["prompt"] = None
             run(valid=False)
             assert len(calls) == 8, calls
@@ -154,32 +165,16 @@ def main():
             )
             run(interrupt=True)
             assert sorted(calls[-2:]) == ["interrupt first", "interrupt second"], calls
-            count = subprocess.check_output(
-                [
-                    str(args.duckdb.resolve()),
-                    "-csv",
-                    "-noheader",
-                    str(database),
-                    "SELECT count(*) FROM enrichment_results;",
-                ],
-                text=True,
-            )
-            assert count.strip() == "7", count  # Prior commits survive, partial batch does not.
+            count = scalar("SELECT count(*) FROM enrichment_results;")
+            assert count == "7", count  # Prior commits survive, partial batch does not.
             run()
             assert calls.count("interrupt first") == 2 and calls.count("interrupt second") == 2, calls
             run()
             assert len(calls) == 12, calls
-            output = subprocess.check_output(
-                [
-                    str(args.duckdb.resolve()),
-                    "-csv",
-                    "-noheader",
-                    str(database),
-                    "SELECT count(*), sum(attempts), count(*) FILTER (WHERE error IS NOT NULL) FROM enrichment_results;",
-                ],
-                text=True,
+            output = scalar(
+                "SELECT count(*), sum(attempts), count(*) FILTER (WHERE error IS NOT NULL) FROM enrichment_results;"
             )
-            assert output.strip() == "9,10,0", output
+            assert output == "9,10,0", output
         print(
             "resumable enrichment smoke passed: 12 calls, reopen/retry/invalidation/bounds/input validation/crash rollback"
         )

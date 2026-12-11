@@ -296,8 +296,8 @@ gate arithmetic and failure handling; it does not certify production model quali
   shorthand.
 - Keep `ai_classify` or `ai_filter` when you only have a chat provider, or for
   existing single-decision queries.
-- Use `ai_provider_call` when you need full probability distributions, the
-  resolved model version or shared state. It returns raw JSON and does not
+- Use `include_probabilities := true` to read distributions as SQL maps.
+  Use `ai_provider_call` for the resolved model version or shared state. It returns raw JSON and does not
   automatically combine separate SQL rows.
 - Use a generative provider for summaries, free-text extraction and SQL
   generation. Keep arithmetic, date comparisons and counting in DuckDB.
