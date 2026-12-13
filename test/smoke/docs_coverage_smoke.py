@@ -38,7 +38,9 @@ def run(duckdb):
         "SELECT name FROM duckdb_settings() WHERE starts_with(name, 'duckdb_ai') ORDER BY 1;",
     )
     assert functions and settings, (functions, settings)
-    missing = [f"function {name}" for name in functions if f"`{name}(" not in reference]
+    missing = [
+        f"function {name}" for name in functions if f"`{name}(" not in reference and f"`PRAGMA {name}`" not in reference
+    ]
     missing += [f"setting {name}" for name in settings if f"`{name}`" not in reference]
     assert not missing, f"Not documented in {REFERENCE.relative_to(ROOT)}: " + ", ".join(missing)
     print(f"Docs coverage smoke passed ({len(functions)} functions, {len(settings)} settings)")

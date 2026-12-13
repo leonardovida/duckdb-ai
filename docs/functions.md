@@ -99,6 +99,10 @@ FROM ai_usage();
 | `ai_query_cache_stats()` | Table | Returns generated SQL cache size, bounds, hits, misses, and evictions. |
 | `ai_clear_usage()` | Table | Clears the per-database usage event buffer and lifetime counters. |
 | `ai_clear_cache()` | Table | Clears per-database in-memory response and generated-SQL caches. |
+| `PRAGMA ai_init_registry` | Pragma | Create prompt and evaluation tables in the current database. |
+| `ai_prompts()` | Table macro | List saved prompt versions and their cache namespaces. |
+| `ai_prompt(name, revision, input)` | Macro | Render a pinned prompt with literal input text. |
+| `ai_prompt_eval(name, revision)` | Table macro | Prepare an evaluation dataset without inference. |
 | `ai_secrets()` | Table | Lists configured `duckdb_ai` secrets with credentials redacted. |
 | `ai_models()` | Table | Lists safe external-model metadata and validation status. |
 | `ai_provision_endpoint(profile[, ...])` | Table | Dry-runs or explicitly submits guarded asynchronous endpoint provisioning. |
@@ -1533,6 +1537,73 @@ FROM ai_clear_cache();
 ```
 
 Result: one `cleared BOOLEAN` column
+
+#### `PRAGMA ai_init_registry`
+
+Create two ordinary tables in the current database's `main` schema. Loading
+the extension alone makes no tables. Run this once per database, or again
+to ensure both tables exist. The pragma returns no rows.
+
+```sql
+PRAGMA ai_init_registry;
+
+INSERT INTO main.ai_evaluation_samples
+VALUES ('support', '2026-01', 'ticket-1', 'I was billed twice', 'billing');
+
+INSERT INTO main.ai_prompt_versions
+    (prompt_name, revision, template, provider, model, model_revision,
+     dataset, dataset_revision)
+VALUES ('triage', 'v1', 'Classify as billing or other. Text: {{input}}',
+        'openai', 'gpt-6-luna', 'baseline', 'support', '2026-01');
+```
+
+The version key is `(prompt_name, revision)`. A dataset uses
+`(dataset, dataset_revision, sample_id)`. Use new keys for changes. Primary
+keys reject duplicate inserts. Normal SQL updates and deletes remain
+possible, so grant write access only to trusted maintainers. Tables store
+plaintext, including samples. Keep credentials in provider secrets.
+A revision labels your chosen model configuration. Pin a provider model ID
+to prevent changes behind an alias.
+
+#### `ai_prompts()`
+
+List saved revisions and their content-based cache keys.
+
+```sql
+SELECT prompt_name, revision, provider, model, cache_namespace FROM ai_prompts();
+```
+
+Returns the eight prompt columns above, `created_at TIMESTAMPTZ` and
+`cache_namespace VARCHAR`. The namespace changes with any prompt column,
+including model and dataset revisions. Supply it explicitly when reusing
+results. Sample content changes require a new dataset revision.
+
+#### `ai_prompt(name, revision, input)`
+
+Render the pinned template as VARCHAR. Each literal `{{input}}` is replaced
+once. The replacement text is never interpreted as SQL or another template.
+NULL input returns NULL. An unknown revision raises an error.
+
+```sql
+SELECT ai_prompt('triage', 'v1', 'Please explain my invoice');
+```
+
+#### `ai_prompt_eval(name, revision)`
+
+Join a prompt revision to the matching labeled dataset and render one
+prompt per sample. This makes no model calls. For large evaluations, save
+these rows once and pass the rendered prompt, model and provider to
+`ai_complete` in a second statement.
+
+```sql
+CREATE TEMP TABLE candidates AS FROM ai_prompt_eval('triage', 'v1');
+SELECT sample_id, expected, prompt FROM candidates;
+```
+
+Returns `sample_id`, `input_text`, `expected`, `provider`, `model`,
+`model_revision`, `prompt_name`, `revision`, `dataset`, `dataset_revision`,
+`cache_namespace` and `prompt` as VARCHAR. Missing revisions or empty
+datasets return no rows. Keep revision columns with the predictions.
 
 #### `ai_secrets()`
 

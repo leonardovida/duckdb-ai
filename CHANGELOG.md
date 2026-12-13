@@ -19,6 +19,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - With caching enabled, repeated decision and embedding inputs share work.
   Concurrent embedding requests also share individual cache misses. Clearing
   the cache prevents older in-flight responses from repopulating it.
+- Keep versioned templates, model revisions and evaluation datasets in
+  DuckDB with `PRAGMA ai_init_registry` and render pinned prompts locally.
 - Inspect `ai_cache_stats()` and partition reusable responses with
   `cache_namespace`. The resumable example now supports dry runs and opt-in
   transactional reuse of exact prompts across source IDs and restarts.
