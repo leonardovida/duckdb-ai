@@ -6,6 +6,9 @@ description: "Compare decision batch sizes in DuckDB, estimate spend offline, me
 
 # Plan, run and evaluate decision batches
 
+**Requires `ai` 0.11.0 or later.** [Check your installed version](../installation.md#check-the-installed-api)
+before running these examples.
+
 Start with the **offline** section. It requires the `ai` extension but no
 credentials or running model. The second section sends the sample to
 OpenAI Decisions and requires `OPENAI_API_KEY` in the DuckDB process.

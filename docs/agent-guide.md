@@ -42,6 +42,16 @@ overloads. Table functions such as `ai_usage()` and `ai_complete_record()` belon
 in `FROM`. `ai_extract_record()` and `ai_decide()` are scalars that return one
 `STRUCT` per input row.
 
+### Check version-sensitive workflows
+
+Use [the installation guide](installation.md#check-the-installed-api) when the
+function is missing. For 0.11.0 and newer, start model selection with
+`ai_eval(..., dry_run := true)`. Running the comparison or using an unpinned
+`ai_auto` on changed cases can make provider calls. Use
+[`ai_eval_report`](choose-a-function.md#compare-saved-outcomes-locally) to
+grade stored outcomes offline. Treat [trace drafting](cookbooks/trace-evaluations.md)
+as a separate transfer of sampled text to a model.
+
 ## Configure the intended provider
 
 Read [the provider matrix](provider-guides.md#provider-matrix), then choose the

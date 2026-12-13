@@ -6,6 +6,9 @@ description: "Build a labeled evaluation table, compare models on cost and relia
 
 # Choose a model with your own evals
 
+**Requires `ai` 0.11.0 or later.** [Check your installed version](../installation.md#check-the-installed-api)
+before running these examples.
+
 Start with two columns, **input** and **expected**. Keep the table in a
 file-backed DuckDB database to reuse answers after restarting. One call to
 `ai_eval` compares the models and saves a decision. Use `ai_auto` on new

@@ -6,6 +6,9 @@ description: "Import OpenTelemetry exports, sample frequent questions and failur
 
 # Turn production traces into reviewed evals
 
+**Requires `ai` 0.11.0 or later.** [Check your installed version](../installation.md#check-the-installed-api)
+before running these examples.
+
 A support team wants to compare models for routing requests. Its agent
 already emits OpenTelemetry spans. Start with **one tenant, one workflow,
 and one closed export file**. A local DuckDB file is enough. Teams can

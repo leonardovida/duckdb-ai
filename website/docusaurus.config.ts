@@ -1,53 +1,36 @@
+import {readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
 import {themes as prismThemes} from 'prism-react-renderer';
 import type {Config} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 
-import llmsTxtPlugin from './plugins/llms-txt';
+import docsIndex from './plugins/docs-index';
 import sidebars from './sidebars';
+import referenceTables from './plugins/reference-tables';
 
+const repository = 'https://github.com/leonardovida/duckdb-ai';
 const siteDescription =
-  'duckdb-ai is a DuckDB extension that calls LLMs from SQL: classify, summarize ' +
-  'and extract typed data, generate embeddings for semantic search, and turn ' +
-  'questions into read-only SQL, with Ollama, OpenAI, Claude, Gemini and 30+ providers.';
-
-// This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
+  'Run AI models in DuckDB SQL. Classify rows, extract typed fields, search with embeddings and choose a model with your own evals. Use local models or hosted APIs.';
+const extensionVersion = readFileSync(resolve(__dirname, '../extension_config.cmake'), 'utf8').match(
+  /^\s*EXTENSION_VERSION\s+([\w.-]+)/m,
+)?.[1];
+if (!extensionVersion) throw new Error('Missing EXTENSION_VERSION in extension_config.cmake');
 
 const config: Config = {
-  title: 'DuckDB AI extension',
-  tagline: 'Call LLMs and embedding models from DuckDB SQL',
-
-  // Future flags, see https://docusaurus.io/docs/api/docusaurus-config#future
-  future: {
-    v4: true, // Improve compatibility with the upcoming Docusaurus v4
-  },
-
-  // Set the production url of your site here
+  title: 'DuckDB AI',
+  tagline: siteDescription,
+  favicon: 'img/duck.svg',
+  customFields: {extensionVersion},
+  future: {v4: true},
   url: 'https://leonardovida.github.io',
-  // Set the /<baseUrl>/ pathname under which your site is served
-  // For GitHub pages deployment, it is often '/<projectName>/'
   baseUrl: '/duckdb-ai/',
-
-  // GitHub pages deployment config.
-  // If you aren't using GitHub pages, you don't need these.
-  organizationName: 'leonardovida', // Usually your GitHub org/user name.
-  projectName: 'duckdb-ai', // Usually your repo name.
+  organizationName: 'leonardovida',
+  projectName: 'duckdb-ai',
   trailingSlash: false,
-
   onBrokenLinks: 'throw',
-  markdown: {
-    hooks: {
-      onBrokenMarkdownLinks: 'warn',
-    },
-  },
-
-  // Even if you don't use internationalization, you can use this field to set
-  // useful metadata like html lang. For example, if your site is Chinese, you
-  // may want to replace "en" with "zh-Hans".
-  i18n: {
-    defaultLocale: 'en',
-    locales: ['en'],
-  },
-
+  onBrokenAnchors: 'throw',
+  markdown: {hooks: {onBrokenMarkdownLinks: 'throw', onBrokenMarkdownImages: 'throw'}},
+  i18n: {defaultLocale: 'en', locales: ['en']},
   headTags: [
     {
       tagName: 'script',
@@ -59,27 +42,14 @@ const config: Config = {
         alternateName: 'DuckDB AI extension',
         description: siteDescription,
         url: 'https://leonardovida.github.io/duckdb-ai/',
-        codeRepository: 'https://github.com/leonardovida/duckdb-ai',
+        codeRepository: repository,
         programmingLanguage: ['SQL', 'C++'],
         runtimePlatform: 'DuckDB',
         license: 'https://opensource.org/licenses/MIT',
-        keywords:
-          'DuckDB, LLM, AI SQL functions, embeddings, semantic search, text-to-SQL, Ollama, OpenAI, Claude, Gemini',
       }),
     },
   ],
-
-  plugins: [
-    [
-      llmsTxtPlugin,
-      {
-        docsDir: '../docs',
-        sidebar: sidebars.docsSidebar,
-        summary: siteDescription,
-      },
-    ],
-  ],
-
+  plugins: [[docsIndex, {docsDir: '../docs', sidebar: sidebars.docsSidebar, summary: siteDescription}]],
   presets: [
     [
       'classic',
@@ -88,96 +58,94 @@ const config: Config = {
           path: '../docs',
           routeBasePath: 'docs',
           sidebarPath: './sidebars.ts',
-          editUrl:
-            'https://github.com/leonardovida/duckdb-ai/tree/main/',
+          remarkPlugins: [referenceTables],
+          editUrl: ({docPath}) => `${repository}/edit/main/docs/${docPath}`,
         },
         blog: false,
-        theme: {
-          customCss: './src/css/custom.css',
-        },
+        theme: {customCss: './src/css/custom.css'},
       } satisfies Preset.Options,
     ],
   ],
-
   themeConfig: {
+    image: 'img/preview.png',
     metadata: [
-      {name: 'description', content: siteDescription},
-      {
-        name: 'keywords',
-        content:
-          'DuckDB AI, DuckDB LLM, DuckDB extension, LLM in SQL, AI SQL functions, DuckDB embeddings, semantic search, text-to-SQL, Ollama, OpenAI, Claude, Gemini',
-      },
-      {property: 'og:type', content: 'website'},
-      {property: 'og:site_name', content: 'duckdb-ai'},
-      {name: 'twitter:card', content: 'summary'},
+      {property: 'og:site_name', content: 'DuckDB AI'},
+      {name: 'twitter:card', content: 'summary_large_image'},
     ],
-    colorMode: {
-      respectPrefersColorScheme: true,
-    },
+    colorMode: {respectPrefersColorScheme: true},
     navbar: {
-      title: 'duckdb-ai',
+      title: 'DuckDB AI',
+      logo: {src: 'img/duck.svg', width: 38, height: 32, alt: ''},
       items: [
-        {
-          type: 'docSidebar',
-          sidebarId: 'docsSidebar',
-          position: 'left',
-          label: 'Docs',
-        },
-        {
-          href: 'https://github.com/leonardovida/duckdb-ai',
-          label: 'GitHub',
-          position: 'right',
-        },
+        {to: '/docs', label: 'Get started', activeBaseRegex: '/docs/?$'},
+        {to: '/docs/functions', label: 'SQL reference'},
+        {to: '/docs/provider-guides', label: 'Providers'},
+        {to: '/docs/cookbooks', label: 'Cookbooks'},
+        {type: 'search', position: 'right'},
+        {href: repository, label: 'GitHub', position: 'right'},
       ],
     },
     footer: {
       style: 'dark',
       links: [
         {
-          title: 'Docs',
+          title: 'DuckDB AI',
           items: [
-            {
-              label: 'Overview',
-              to: '/docs',
-            },
-            {
-              label: 'SQL reference',
-              to: '/docs/functions',
-            },
-            {
-              label: 'Provider guides',
-              to: '/docs/provider-guides',
-            },
+            {label: 'Get started', to: '/docs'},
+            {label: 'Install and upgrade', to: '/docs/installation'},
+            {label: 'Provider setup', to: '/docs/provider-guides'},
+            {label: 'SQL reference', to: '/docs/functions'},
+          ],
+        },
+        {
+          title: 'Workflows',
+          items: [
+            {label: 'Cookbooks', to: '/docs/cookbooks'},
+            {label: 'Automatic evals', to: '/docs/cookbooks/automatic-evals'},
+            {label: 'Trace review', to: '/docs/cookbooks/trace-evaluations'},
+            {label: 'Security and data flow', to: '/docs/security-data-flow'},
           ],
         },
         {
           title: 'Project',
           items: [
-            {
-              label: 'GitHub',
-              href: 'https://github.com/leonardovida/duckdb-ai',
-            },
-          ],
-        },
-        {
-          title: 'More',
-          items: [
-            {
-              label: 'Cookbooks',
-              to: '/docs/cookbooks',
-            },
-            {
-              label: 'Security and data flow',
-              to: '/docs/security-data-flow',
-            },
+            {label: 'GitHub', href: repository},
+            {label: 'Releases', href: `${repository}/releases`},
+            {label: 'Coding agents', to: '/docs/agent-guide'},
+            {label: 'Plain-text docs', href: 'https://leonardovida.github.io/duckdb-ai/llms.txt'},
+            {label: 'Font licenses', href: 'https://leonardovida.github.io/duckdb-ai/font-licenses.txt'},
           ],
         },
       ],
-      copyright: `Copyright © ${new Date().getFullYear()} duckdb-ai contributors. Built with Docusaurus.`,
+      copyright: `© ${new Date().getFullYear()} DuckDB AI contributors. MIT license.`,
     },
     prism: {
-      theme: prismThemes.github,
-      darkTheme: prismThemes.dracula,
+      theme: {
+        ...prismThemes.github,
+        styles: [
+          ...prismThemes.github.styles,
+          {
+            types: [
+              'number',
+              'boolean',
+              'variable',
+              'constant',
+              'property',
+              'regex',
+              'url',
+              'symbol',
+              'entity',
+              'inserted',
+            ],
+            style: {color: '#006764'},
+          },
+          {types: ['function', 'deleted', 'tag', 'string', 'attr-value'], style: {color: '#a71a47'}},
+          {types: ['comment', 'prolog', 'doctype', 'cdata'], style: {color: '#536477'}},
+          {types: ['atrule', 'attr-name'], style: {color: '#105499'}},
+        ],
+      },
+      darkTheme: prismThemes.nightOwl,
+      additionalLanguages: ['sql'],
     },
   } satisfies Preset.ThemeConfig,
 };

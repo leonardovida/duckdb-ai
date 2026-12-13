@@ -8,21 +8,18 @@ keywords: ["DuckDB Ollama", "DuckDB OpenAI", "DuckDB Claude", "DuckDB Gemini", "
 
 # Provider guides
 
-This page shows how to configure each supported provider, with one simple
-end-to-end example each. Examples assume the extension is installed and loaded:
+Find your provider in the [matrix](#provider-matrix) for the name,
+environment variable, endpoint and supported tasks. For a first connection,
+jump to [Ollama](#ollama), [OpenAI](#openai), [Claude](#claude--anthropic),
+[Gemini](#gemini) or an [OpenAI-compatible gateway](#openai-compatible--local-gateway).
+For probabilities and typed choices, check [decision models](#decision-models).
 
-```sql
-INSTALL ai FROM community;
-LOAD ai;
-```
-
-(Or build from source with `GEN=ninja make release` and run
-`./build/release/duckdb`.)
-
-Each guide uses a DuckDB secret for provider, model, and base URL settings. The
-API key is read from the matching environment variable when the provider call
-runs. If you prefer a fully DuckDB-managed secret, add `API_KEY '...'` to the
-`CREATE SECRET` statement.
+[Install and load `ai`](installation.md) in the client you'll use. Run the
+examples in a fresh session so earlier model settings don't override a
+secret. Use `duckdb` in place of `./build/release/duckdb` if you installed
+the standard CLI. Keep keys in your process environment or a managed
+secret. The shell examples use placeholders. Avoid entering a real key
+in shell history, SQL or a notebook.
 
 After any provider call, inspect the local usage buffer:
 
@@ -35,8 +32,8 @@ LIMIT 1;
 
 ## Find a model for your task
 
-Start with `ai_model_catalog()`. It reads the bundled catalog without sending
-data or checking account access. `ai_models()` lists profiles you created.
+On 0.10.0 or later, start with `ai_model_catalog()`. It reads the bundled
+catalog without sending data or checking account access. `ai_models()` lists profiles you created.
 Use a provider's exact model ID to pin a pipeline. Compatible models can be
 used before they appear in this list.
 
@@ -62,48 +59,48 @@ particular region. NULL prices mean the extension has no applicable rate.
 
 | Provider | Protocol | Default model | Credentials | Base URL behavior |
 | --- | --- | --- | --- | --- |
-| `ollama` | Ollama chat and embeddings | `llama3.2`; embeddings use `nomic-embed-text` | Optional `OLLAMA_API_KEY` | Defaults to `http://localhost:11434`; `OLLAMA_HOST` overrides it. |
-| `openai` | Chat, embeddings and Decisions | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `OPENAI_API_KEY` | Defaults to `https://api.openai.com/v1`. |
-| `azure` | OpenAI-compatible chat and embeddings | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `AZURE_OPENAI_API_KEY` | Appends `/openai/v1` to `AZURE_OPENAI_BASE_URL`, `AZURE_OPENAI_ENDPOINT`, or secret `BASE_URL` when needed. |
-| `anthropic` / `claude` | Anthropic Messages | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY` | Defaults to `https://api.anthropic.com/v1`. |
-| `bedrock` | OpenAI-compatible chat | `openai.gpt-oss-120b` | `AWS_BEDROCK_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, or `BEDROCK_API_KEY` | Set `AWS_REGION`, `AWS_BEDROCK_REGION`, `AWS_BEDROCK_BASE_URL`, or secret `BASE_URL`. |
-| `cerebras` | OpenAI-compatible chat | `gpt-oss-120b` | `CEREBRAS_API_KEY` | Defaults to `https://api.cerebras.ai/v1`. |
-| `cloudflare` / `workers_ai` | OpenAI-compatible chat and embeddings | `@cf/zai-org/glm-4.7-flash`; embeddings use `@cf/baai/bge-base-en-v1.5` | `CLOUDFLARE_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_AUTH_TOKEN` | Derives the endpoint from `CLOUDFLARE_ACCOUNT_ID`, or accepts `CLOUDFLARE_WORKERS_AI_BASE_URL`, `CLOUDFLARE_AI_BASE_URL`, or secret `BASE_URL`. |
-| `cohere` | OpenAI-compatible chat and embeddings | `command-a-plus-05-2026`; embeddings use `embed-v4.0` | `COHERE_API_KEY` | Defaults to `https://api.cohere.ai/compatibility/v1`. |
-| `dashscope` / `qwen` | OpenAI-compatible chat and embeddings | `qwen-plus`; embeddings use `text-embedding-v4` | `DASHSCOPE_API_KEY`, `ALIBABA_API_KEY`, or `QWEN_API_KEY` | Defaults to `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`; override with a workspace-specific base URL when needed. |
-| `deepinfra` | OpenAI-compatible chat and embeddings | `meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo`; embeddings use `BAAI/bge-large-en-v1.5` | `DEEPINFRA_API_KEY` | Defaults to `https://api.deepinfra.com/v1/openai`. |
-| `fireworks` | OpenAI-compatible chat and embeddings | `accounts/fireworks/models/gpt-oss-120b`; embeddings use `nomic-ai/nomic-embed-text-v1.5` | `FIREWORKS_API_KEY` | Defaults to `https://api.fireworks.ai/inference/v1`. |
-| `gemini` / `gcp` / `google` | Chat, embeddings and Google Decisions | `gemini-3.8-flash`, `gemini-embedding-2`, `gemini-decision-1` | `GEMINI_API_KEY` | Defaults to Google's OpenAI-compatible endpoint. |
-| `groq` | OpenAI-compatible chat | `openai/gpt-oss-20b` | `GROQ_API_KEY` | Defaults to `https://api.groq.com/openai/v1`. |
-| `huggingface` / `hf` | OpenAI-compatible chat | `openai/gpt-oss-120b` | `HF_TOKEN`, `HUGGINGFACE_API_KEY`, or `HUGGING_FACE_HUB_TOKEN` | Defaults to `https://router.huggingface.co/v1`. |
-| `hunyuan` / `tencent_hunyuan` | OpenAI-compatible chat through Tencent TokenHub | `hy3` | `HUNYUAN_API_KEY`, `TOKENHUB_API_KEY`, or `TENCENT_TOKENHUB_API_KEY` | Defaults to `https://tokenhub.tencentmaas.com/v1`; `TOKENHUB_BASE_URL` selects another TokenHub region. |
-| `minimax` | OpenAI-compatible chat | `MiniMax-M2.7` | `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` | Defaults to `https://api.minimax.io/v1`. |
-| `mimo` / `xiaomi` | OpenAI-compatible chat | `mimo-v2.6-flash` | `MIMO_API_KEY` (sent in the `api-key` header) | Defaults to `https://api.xiaomimimo.com/v1`. |
-| `mistral` | OpenAI-compatible chat and embeddings | `mistral-small-latest`; embeddings use `mistral-embed` | `MISTRAL_API_KEY` | Defaults to `https://api.mistral.ai/v1`. |
-| `moonshot` / `kimi` | OpenAI-compatible chat | `kimi-k3` | `MOONSHOT_API_KEY` or `KIMI_API_KEY` | Defaults to `https://api.moonshot.ai/v1`. |
-| `nebius` / `nebius_token_factory` | OpenAI-compatible chat | `Qwen/Qwen3-30B-A3B-Instruct-2507` | `NEBIUS_API_KEY` or `TOKEN_FACTORY_API_KEY` | Defaults to `https://api.tokenfactory.nebius.com/v1`. |
-| `nvidia` / `nvidia_nim` | OpenAI-compatible chat | `nvidia/nemotron-3-super-120b-a12b` | `NVIDIA_API_KEY` | Defaults to `https://integrate.api.nvidia.com/v1`. |
-| `zai` / `zhipu` | OpenAI-compatible chat and embeddings | `glm-4.7-flash`; embeddings use `embedding-3` | `ZAI_API_KEY` | Defaults to `https://api.z.ai/api/paas/v4`. |
-| `deepseek` | OpenAI-compatible chat | `deepseek-flash` | `DEEPSEEK_API_KEY` | Defaults to `https://api.deepseek.com`. |
-| `openrouter` | OpenAI-compatible chat and embeddings | `openai/gpt-4o-mini`; embeddings use `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` | Defaults to `https://openrouter.ai/api/v1`. |
-| `databricks` | OpenAI-compatible chat | `databricks-gpt-oss-120b` | `DATABRICKS_TOKEN` | Derives `/serving-endpoints` from `DATABRICKS_HOST`, or accepts full Model Serving, AI Gateway, or chat-completions URLs. |
-| `snowflake` | OpenAI-compatible chat | `claude-sonnet-4-5` | `SNOWFLAKE_PAT` or `SNOWFLAKE_TOKEN` | Derives `/api/v2/cortex/v1` from Snowflake account URL, host, or account id. |
-| `perplexity` / `pplx` | OpenAI-compatible chat; Decisions API for `ai_decide` | `sonar`; decisions use `pplx-decider-v1.1-27b` | `PERPLEXITY_API_KEY` | Defaults to `https://api.perplexity.ai`. |
-| `poe` | OpenAI-compatible chat | `GPT-5.4` | `POE_API_KEY` | Defaults to `https://api.poe.com/v1`. |
-| `qianfan` / `ernie` | OpenAI-compatible chat | `ernie-5.1` | `QIANFAN_API_KEY`, `BAIDU_QIANFAN_API_KEY`, or `BAIDU_API_KEY` | Defaults to `https://qianfan.baidubce.com/v2`. |
-| `sambanova` | OpenAI-compatible chat | `Meta-Llama-3.3-70B-Instruct` | `SAMBANOVA_API_KEY` | Defaults to `https://api.sambanova.ai/v1`. |
-| `siliconflow` | OpenAI-compatible chat | `Qwen/Qwen2.5-72B-Instruct` | `SILICONFLOW_API_KEY` | Defaults to `https://api.siliconflow.com/v1`. |
-| `together` | OpenAI-compatible chat and embeddings | `meta-llama/Llama-3.3-70B-Instruct-Turbo`; embeddings use `intfloat/multilingual-e5-large-instruct` | `TOGETHER_API_KEY` | Defaults to `https://api.together.xyz/v1`. |
-| `stepfun` / `step` | OpenAI-compatible chat | `step-3.5-flash` | `STEPFUN_API_KEY` or `STEP_API_KEY` | Defaults to `https://api.stepfun.com/v1`. |
-| `vercel` / `vercel_ai_gateway` | OpenAI-compatible chat and embeddings | `openai/gpt-4o-mini`; embeddings use `openai/text-embedding-3-small` | `AI_GATEWAY_API_KEY`, `VERCEL_AI_GATEWAY_API_KEY`, or `VERCEL_OIDC_TOKEN` | Defaults to `https://ai-gateway.vercel.sh/v1`. |
-| `vertex` / `google_vertex` | OpenAI-compatible chat | `google/gemini-3.8-flash` | `VERTEX_AI_ACCESS_TOKEN`, `GOOGLE_CLOUD_ACCESS_TOKEN`, or `VERTEX_API_KEY` | Derives the endpoint from `GOOGLE_CLOUD_PROJECT`, or accepts `VERTEX_AI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, or secret `BASE_URL`. |
-| `volcengine` / `doubao` | OpenAI-compatible chat | `doubao-seed-2-1-pro-260628` | `VOLCENGINE_API_KEY`, `ARK_API_KEY`, or `DOUBAO_API_KEY` | Defaults to `https://ark.cn-beijing.volces.com/api/v3`. |
-| `xai` / `grok` | OpenAI-compatible chat | `grok-4.6` | `XAI_API_KEY` | Defaults to `https://api.x.ai/v1`. |
-| `typesafe` / `jev` | TypeSafe System One decisions | `jev-latest` | `TYPESAFE_API_KEY` | Defaults to `https://api.typesafe.ai/v1` and calls `/systemone`. |
-| `systemone` / `decision` | Any System One decision endpoint | none; pass `model :=` or set `SYSTEMONE_MODEL` | Optional `SYSTEMONE_API_KEY` | Requires `base_url`, `SYSTEMONE_BASE_URL` or secret `BASE_URL`; calls `/v1/systemone`. |
-| `openai_privacy_filter` | Dedicated redaction endpoint | `openai/privacy-filter` | Optional `OPENAI_PRIVACY_FILTER_API_KEY` | Defaults to `http://localhost:8080` and calls `POST /redact`. |
-| `openai_compatible` / `local` | OpenAI-compatible chat and embeddings | `gpt-4o-mini`; embeddings use `text-embedding-3-small` | Optional `OPENAI_COMPATIBLE_API_KEY` | Requires `BASE_URL` or `OPENAI_COMPATIBLE_BASE_URL`. |
-| `llamacpp` / `llama.cpp` | OpenAI-compatible chat and embeddings | `default` (llama-server answers with its loaded model) | Optional `LLAMACPP_API_KEY` (`llama-server --api-key`) | Defaults to `http://localhost:8080/v1`. Embeddings need `llama-server --embeddings`. |
+| [`ollama`](#ollama) | Ollama chat and embeddings | `llama3.2`; embeddings use `nomic-embed-text` | Optional `OLLAMA_API_KEY` | Defaults to `http://localhost:11434`; `OLLAMA_HOST` overrides it. |
+| [`openai`](#openai) | Chat, embeddings and Decisions | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `OPENAI_API_KEY` | Defaults to `https://api.openai.com/v1`. |
+| [`azure`](#azure-openai) | OpenAI-compatible chat and embeddings | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `AZURE_OPENAI_API_KEY` | Appends `/openai/v1` to `AZURE_OPENAI_BASE_URL`, `AZURE_OPENAI_ENDPOINT`, or secret `BASE_URL` when needed. |
+| [`anthropic`](#claude--anthropic) / `claude` | Anthropic Messages | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY` | Defaults to `https://api.anthropic.com/v1`. |
+| [`bedrock`](#amazon-bedrock) | OpenAI-compatible chat | `openai.gpt-oss-120b` | `AWS_BEDROCK_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, or `BEDROCK_API_KEY` | Set `AWS_REGION`, `AWS_BEDROCK_REGION`, `AWS_BEDROCK_BASE_URL`, or secret `BASE_URL`. |
+| [`cerebras`](#cerebras) | OpenAI-compatible chat | `gpt-oss-120b` | `CEREBRAS_API_KEY` | Defaults to `https://api.cerebras.ai/v1`. |
+| [`cloudflare`](#cloudflare-workers-ai) / `workers_ai` | OpenAI-compatible chat and embeddings | `@cf/zai-org/glm-4.7-flash`; embeddings use `@cf/baai/bge-base-en-v1.5` | `CLOUDFLARE_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_AUTH_TOKEN` | Derives the endpoint from `CLOUDFLARE_ACCOUNT_ID`, or accepts `CLOUDFLARE_WORKERS_AI_BASE_URL`, `CLOUDFLARE_AI_BASE_URL`, or secret `BASE_URL`. |
+| [`cohere`](#cohere) | OpenAI-compatible chat and embeddings | `command-a-plus-05-2026`; embeddings use `embed-v4.0` | `COHERE_API_KEY` | Defaults to `https://api.cohere.ai/compatibility/v1`. |
+| [`dashscope`](#alibaba-cloud-model-studio--dashscope) / `qwen` | OpenAI-compatible chat and embeddings | `qwen-plus`; embeddings use `text-embedding-v4` | `DASHSCOPE_API_KEY`, `ALIBABA_API_KEY`, or `QWEN_API_KEY` | Defaults to `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`; override with a workspace-specific base URL when needed. |
+| [`deepinfra`](#deepinfra) | OpenAI-compatible chat and embeddings | `meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo`; embeddings use `BAAI/bge-large-en-v1.5` | `DEEPINFRA_API_KEY` | Defaults to `https://api.deepinfra.com/v1/openai`. |
+| [`fireworks`](#fireworks-ai) | OpenAI-compatible chat and embeddings | `accounts/fireworks/models/gpt-oss-120b`; embeddings use `nomic-ai/nomic-embed-text-v1.5` | `FIREWORKS_API_KEY` | Defaults to `https://api.fireworks.ai/inference/v1`. |
+| [`gemini`](#gemini) / `gcp` / `google` | Chat, embeddings and Google Decisions | `gemini-3.8-flash`, `gemini-embedding-2`, `gemini-decision-1` | `GEMINI_API_KEY` | Defaults to Google's OpenAI-compatible endpoint. |
+| [`groq`](#groq) | OpenAI-compatible chat | `openai/gpt-oss-20b` | `GROQ_API_KEY` | Defaults to `https://api.groq.com/openai/v1`. |
+| [`huggingface`](#hugging-face) / `hf` | OpenAI-compatible chat | `openai/gpt-oss-120b` | `HF_TOKEN`, `HUGGINGFACE_API_KEY`, or `HUGGING_FACE_HUB_TOKEN` | Defaults to `https://router.huggingface.co/v1`. |
+| [`hunyuan`](#tencent-tokenhub--hunyuan) / `tencent_hunyuan` | OpenAI-compatible chat through Tencent TokenHub | `hy3` | `HUNYUAN_API_KEY`, `TOKENHUB_API_KEY`, or `TENCENT_TOKENHUB_API_KEY` | Defaults to `https://tokenhub.tencentmaas.com/v1`; `TOKENHUB_BASE_URL` selects another TokenHub region. |
+| [`minimax`](#minimax) | OpenAI-compatible chat | `MiniMax-M2.7` | `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` | Defaults to `https://api.minimax.io/v1`. |
+| [`mimo`](#xiaomi-mimo) / `xiaomi` | OpenAI-compatible chat | `mimo-v2.6-flash` | `MIMO_API_KEY` (sent in the `api-key` header) | Defaults to `https://api.xiaomimimo.com/v1`. |
+| [`mistral`](#mistral) | OpenAI-compatible chat and embeddings | `mistral-small-latest`; embeddings use `mistral-embed` | `MISTRAL_API_KEY` | Defaults to `https://api.mistral.ai/v1`. |
+| [`moonshot`](#moonshot-ai--kimi) / `kimi` | OpenAI-compatible chat | `kimi-k3` | `MOONSHOT_API_KEY` or `KIMI_API_KEY` | Defaults to `https://api.moonshot.ai/v1`. |
+| [`nebius`](#nebius-token-factory) / `nebius_token_factory` | OpenAI-compatible chat | `Qwen/Qwen3-30B-A3B-Instruct-2507` | `NEBIUS_API_KEY` or `TOKEN_FACTORY_API_KEY` | Defaults to `https://api.tokenfactory.nebius.com/v1`. |
+| [`nvidia`](#nvidia-nim) / `nvidia_nim` | OpenAI-compatible chat | `nvidia/nemotron-3-super-120b-a12b` | `NVIDIA_API_KEY` | Defaults to `https://integrate.api.nvidia.com/v1`. |
+| [`zai`](#zai) / `zhipu` | OpenAI-compatible chat and embeddings | `glm-4.7-flash`; embeddings use `embedding-3` | `ZAI_API_KEY` | Defaults to `https://api.z.ai/api/paas/v4`. |
+| [`deepseek`](#deepseek) | OpenAI-compatible chat | `deepseek-flash` | `DEEPSEEK_API_KEY` | Defaults to `https://api.deepseek.com`. |
+| [`openrouter`](#openrouter) | OpenAI-compatible chat and embeddings | `openai/gpt-4o-mini`; embeddings use `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` | Defaults to `https://openrouter.ai/api/v1`. |
+| [`databricks`](#databricks) | OpenAI-compatible chat | `databricks-gpt-oss-120b` | `DATABRICKS_TOKEN` | Derives `/serving-endpoints` from `DATABRICKS_HOST`, or accepts full Model Serving, AI Gateway, or chat-completions URLs. |
+| [`snowflake`](#snowflake-cortex-rest) | OpenAI-compatible chat | `claude-sonnet-4-5` | `SNOWFLAKE_PAT` or `SNOWFLAKE_TOKEN` | Derives `/api/v2/cortex/v1` from Snowflake account URL, host, or account id. |
+| [`perplexity`](#perplexity) / `pplx` | OpenAI-compatible chat; Decisions API for `ai_decide` | `sonar`; decisions use `pplx-decider-v1.1-27b` | `PERPLEXITY_API_KEY` | Defaults to `https://api.perplexity.ai`. |
+| [`poe`](#poe) | OpenAI-compatible chat | `GPT-5.4` | `POE_API_KEY` | Defaults to `https://api.poe.com/v1`. |
+| [`qianfan`](#baidu-qianfan--ernie) / `ernie` | OpenAI-compatible chat | `ernie-5.1` | `QIANFAN_API_KEY`, `BAIDU_QIANFAN_API_KEY`, or `BAIDU_API_KEY` | Defaults to `https://qianfan.baidubce.com/v2`. |
+| [`sambanova`](#sambanova-cloud) | OpenAI-compatible chat | `Meta-Llama-3.3-70B-Instruct` | `SAMBANOVA_API_KEY` | Defaults to `https://api.sambanova.ai/v1`. |
+| [`siliconflow`](#siliconflow) | OpenAI-compatible chat | `Qwen/Qwen2.5-72B-Instruct` | `SILICONFLOW_API_KEY` | Defaults to `https://api.siliconflow.com/v1`. |
+| [`together`](#together-ai) | OpenAI-compatible chat and embeddings | `meta-llama/Llama-3.3-70B-Instruct-Turbo`; embeddings use `intfloat/multilingual-e5-large-instruct` | `TOGETHER_API_KEY` | Defaults to `https://api.together.xyz/v1`. |
+| [`stepfun`](#stepfun) / `step` | OpenAI-compatible chat | `step-3.5-flash` | `STEPFUN_API_KEY` or `STEP_API_KEY` | Defaults to `https://api.stepfun.com/v1`. |
+| [`vercel`](#vercel-ai-gateway) / `vercel_ai_gateway` | OpenAI-compatible chat and embeddings | `openai/gpt-4o-mini`; embeddings use `openai/text-embedding-3-small` | `AI_GATEWAY_API_KEY`, `VERCEL_AI_GATEWAY_API_KEY`, or `VERCEL_OIDC_TOKEN` | Defaults to `https://ai-gateway.vercel.sh/v1`. |
+| [`vertex`](#google-vertex-ai) / `google_vertex` | OpenAI-compatible chat | `google/gemini-3.8-flash` | `VERTEX_AI_ACCESS_TOKEN`, `GOOGLE_CLOUD_ACCESS_TOKEN`, or `VERTEX_API_KEY` | Derives the endpoint from `GOOGLE_CLOUD_PROJECT`, or accepts `VERTEX_AI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, or secret `BASE_URL`. |
+| [`volcengine`](#volcengine-ark--doubao) / `doubao` | OpenAI-compatible chat | `doubao-seed-2-1-pro-260628` | `VOLCENGINE_API_KEY`, `ARK_API_KEY`, or `DOUBAO_API_KEY` | Defaults to `https://ark.cn-beijing.volces.com/api/v3`. |
+| [`xai`](#xai--spacexai) / `grok` | OpenAI-compatible chat | `grok-4.6` | `XAI_API_KEY` | Defaults to `https://api.x.ai/v1`. |
+| [`typesafe`](#typesafe-jev) / `jev` | TypeSafe System One decisions | `jev-latest` | `TYPESAFE_API_KEY` | Defaults to `https://api.typesafe.ai/v1` and calls `/systemone`. |
+| [`systemone`](#decision-models) / `decision` | Any System One decision endpoint | none; pass `model :=` or set `SYSTEMONE_MODEL` | Optional `SYSTEMONE_API_KEY` | Requires `base_url`, `SYSTEMONE_BASE_URL` or secret `BASE_URL`; calls `/v1/systemone`. |
+| [`openai_privacy_filter`](#openai-privacy-filter) | Dedicated redaction endpoint | `openai/privacy-filter` | Optional `OPENAI_PRIVACY_FILTER_API_KEY` | Defaults to `http://localhost:8080` and calls `POST /redact`. |
+| [`openai_compatible`](#openai-compatible--local-gateway) / `local` | OpenAI-compatible chat and embeddings | `gpt-4o-mini`; embeddings use `text-embedding-3-small` | Optional `OPENAI_COMPATIBLE_API_KEY` | Requires `BASE_URL` or `OPENAI_COMPATIBLE_BASE_URL`. |
+| [`llamacpp`](#llamacpp) / `llama.cpp` | OpenAI-compatible chat and embeddings | `default` (llama-server answers with its loaded model) | Optional `LLAMACPP_API_KEY` (`llama-server --api-key`) | Defaults to `http://localhost:8080/v1`. Embeddings need `llama-server --embeddings`. |
 
 For guidance on choosing providers, credentials, logging, cost, throughput, and
 PII workflows, see [Best practices](best-practices.md).
@@ -360,13 +357,14 @@ to reduce repeated state and calls. See TypeSafe's
 
 ## Ollama
 
-Use Ollama for local models without a hosted API key.
+Start [Ollama](https://ollama.com/download) locally. If you run
+`ollama serve` in a terminal, keep it open and run these commands
+in a second terminal. The embedding model is only needed for `ai_embed`.
 
 ```sh
-ollama serve
-ollama pull qwen3.8:27b
+ollama pull llama3.2
 ollama pull nomic-embed-text
-./build/release/duckdb
+duckdb
 ```
 
 ```sql
@@ -375,7 +373,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET ollama_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'ollama',
-    MODEL 'qwen3.8:27b'
+    MODEL 'llama3.2'
 );
 
 SELECT ai_complete(
@@ -1181,6 +1179,26 @@ SELECT ai_complete(
 
 Aliases `stepfun`, `step`, and `step_fun` resolve to the same provider.
 Embeddings are not configured for this provider.
+
+## Xiaomi MiMo
+
+Provide `MIMO_API_KEY` to the DuckDB process. The extension sends this
+credential in the `api-key` header. Preview a request locally first.
+
+```sql
+SELECT ai_completion_request_json('Reply OK', provider := 'mimo',
+                                  model := 'mimo-v2.6-flash');
+```
+
+This next query sends a prompt to the [MiMo chat endpoint](https://mimo.mi.com/docs/en-US/api/chat/openai-api)
+and may incur charges.
+
+```sql
+SELECT ai_complete('Explain a columnar database in one sentence.',
+                   provider := 'mimo', model := 'mimo-v2.6-flash');
+```
+
+See [native APIs](#native-apis-for-reasoning-providers) for Messages and reasoning options.
 
 ## MiniMax
 

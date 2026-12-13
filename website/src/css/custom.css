@@ -1,29 +1,268 @@
-/**
- * Any CSS included here will be global. The classic template
- * bundles Infima by default. Infima is a CSS framework designed to
- * work well for content-centric websites.
- */
+@import '@fontsource-variable/dm-sans';
+@import '@fontsource-variable/space-grotesk';
+@import '@fontsource-variable/jetbrains-mono';
 
 :root {
-  --ifm-color-primary: #2563eb;
-  --ifm-color-primary-dark: #1d4ed8;
-  --ifm-color-primary-darker: #1e40af;
-  --ifm-color-primary-darkest: #1e3a8a;
-  --ifm-color-primary-light: #3b82f6;
-  --ifm-color-primary-lighter: #60a5fa;
-  --ifm-color-primary-lightest: #93c5fd;
-  --ifm-code-font-size: 95%;
-  --ifm-heading-font-weight: 700;
-  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
+  --ink: #12263e;
+  --secondary: #42566c;
+  --surface: #fff;
+  --surface-subtle: #f3f7fb;
+  --active: #e0efff;
+  --line: #d3e0eb;
+  --duck-yellow: #ffda38;
+  --ifm-color-primary: #125da5;
+  --ifm-color-primary-dark: #0e528f;
+  --ifm-color-primary-darker: #0a497e;
+  --ifm-color-primary-darkest: #0a3b65;
+  --ifm-color-primary-light: #186cbe;
+  --ifm-color-primary-lighter: #247bcf;
+  --ifm-color-primary-lightest: #4a93dc;
+  --ifm-font-family-base: 'DM Sans Variable', system-ui, sans-serif;
+  --ifm-heading-font-family: 'Space Grotesk Variable', var(--ifm-font-family-base);
+  --ifm-font-family-monospace: 'JetBrains Mono Variable', monospace;
+  --ifm-font-color-base: var(--ink);
+  --ifm-heading-color: var(--ink);
+  --ifm-line-height-base: 1.65;
+  --ifm-code-font-size: 87%;
+  --ifm-code-background: var(--surface-subtle);
+  --ifm-background-color: var(--surface);
+  --ifm-navbar-height: 68px;
+  --ifm-navbar-background-color: var(--surface);
+  --ifm-navbar-padding-horizontal: max(4%, calc((100% - 1220px) / 2));
+  --ifm-navbar-shadow: 0 1px 0 var(--line);
+  --ifm-navbar-link-color: var(--ink);
+  --ifm-navbar-link-hover-color: var(--ifm-color-primary);
+  --ifm-menu-color: var(--secondary);
+  --ifm-menu-color-background-active: var(--active);
+  --ifm-menu-color-background-hover: var(--surface-subtle);
+  --ifm-toc-border-color: var(--line);
+  --ifm-table-border-color: var(--line);
+  --ifm-table-head-background: var(--surface-subtle);
+  --ifm-table-stripe-background: transparent;
+  --ifm-table-cell-padding: 0.68rem 0.85rem;
+  --ifm-breadcrumb-item-background-active: var(--surface-subtle);
+  --docusaurus-highlighted-code-line-bg: rgb(37 93 149 / 12%);
+}
+[data-theme='dark'] {
+  --ink: #eaf3ff;
+  --secondary: #b7c8dc;
+  --surface: #0f1d2c;
+  --surface-subtle: #172a3e;
+  --line: #30455d;
+  --active: #213e59;
+  --ifm-color-primary: #8bc9ff;
+  --ifm-color-primary-dark: #70baff;
+  --ifm-color-primary-darker: #61b1ff;
+  --ifm-color-primary-darkest: #4b9de9;
+  --ifm-color-primary-light: #a4d3ff;
+  --ifm-color-primary-lighter: #bddfff;
+  --ifm-color-primary-lightest: #e4f2ff;
+  --ifm-background-surface-color: var(--surface-subtle);
+  --docusaurus-highlighted-code-line-bg: rgb(147 199 255 / 14%);
+}
+:focus-visible {
+  outline: 3px solid #2283dd;
+  outline-offset: 3px;
+}
+.navbar__brand {
+  gap: 8px;
+  margin-right: 1.7rem;
+}
+.navbar__logo {
+  margin: 0;
+}
+.navbar__title {
+  font: 700 1.34rem var(--ifm-heading-font-family);
+  letter-spacing: -0.055em;
+}
+.navbar__link {
+  font-size: 0.95rem;
+  font-weight: 580;
+  letter-spacing: -0.01em;
+}
+h1,
+h2,
+h3 {
+  letter-spacing: -0.042em;
+}
+.theme-doc-markdown {
+  --ifm-h1-font-size: clamp(2.1rem, 3.2vw, 2.85rem);
+  --ifm-h2-font-size: clamp(1.65rem, 2.25vw, 2.05rem);
+  --ifm-h3-font-size: 1.38rem;
+}
+.theme-doc-markdown h1 {
+  font-size: var(--ifm-h1-font-size);
+  line-height: 1.1;
+}
+.theme-doc-markdown h2 {
+  font-size: var(--ifm-h2-font-size);
+  margin-top: 2.7rem;
+}
+.theme-doc-markdown h3 {
+  font-size: var(--ifm-h3-font-size);
+}
+.theme-doc-markdown h4 {
+  font-size: 1.15rem;
+  margin-top: 2.5rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.6rem;
+}
+.theme-doc-markdown :where(p, li) {
+  max-width: 77ch;
+}
+.theme-doc-markdown :where(p, li, td) a {
+  text-decoration: underline;
+  text-underline-offset: 0.17em;
+}
+.theme-doc-markdown code {
+  border: none;
+}
+.theme-doc-markdown table {
+  font-size: 0.94rem;
+}
+.theme-doc-markdown table :is(td, th) {
+  text-align: left;
+  vertical-align: top;
+}
+.theme-doc-markdown table code,
+.theme-doc-markdown h4 code {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.theme-doc-markdown table a code {
+  color: var(--ifm-color-primary);
+  background: transparent;
+  padding: 0;
+}
+.theme-doc-markdown table tr:hover td {
+  background-color: var(--surface-subtle);
+}
+.theme-doc-markdown pre {
+  font-variant-ligatures: none;
+}
+.theme-doc-markdown [class*='codeBlockContainer'] {
+  box-shadow: none;
+  border: 1px solid var(--line);
+}
+.theme-doc-sidebar-menu {
+  font-size: 0.94rem;
+}
+.theme-doc-sidebar-menu .menu__link {
+  font-weight: 520;
+  padding-block: 0.52rem;
+}
+.theme-doc-sidebar-menu .menu__link--active {
+  font-weight: 680;
+}
+.table-of-contents {
+  font-size: 0.85rem;
+}
+.footer--dark {
+  --ifm-footer-background-color: #102238;
+  --ifm-footer-title-color: #fff;
+  --ifm-footer-link-color: #c3d6e8;
+}
+.footer {
+  font-size: 0.95rem;
+  padding: 46px 0 28px;
+}
+.footer__copyright {
+  color: #afc1d6;
+  font-size: 0.85rem;
+}
+@media (max-width: 1150px) {
+  .navbar__brand {
+    margin-right: 0.55rem;
+  }
+  .navbar__link {
+    padding-inline: 9px;
+  }
+}
+@media (max-width: 996px) {
+  .theme-doc-markdown table {
+    font-size: 0.9rem;
+  }
+  .theme-doc-markdown h4 {
+    font-size: 1rem;
+  }
+  .navbar__brand {
+    gap: 6px;
+  }
+  .navbar__toggle {
+    margin-right: 10px;
+  }
+  .footer .footer__col {
+    margin-bottom: 20px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+  }
 }
 
-[data-theme='dark'] {
-  --ifm-color-primary: #facc15;
-  --ifm-color-primary-dark: #eab308;
-  --ifm-color-primary-darker: #ca8a04;
-  --ifm-color-primary-darkest: #a16207;
-  --ifm-color-primary-light: #fde047;
-  --ifm-color-primary-lighter: #fef08a;
-  --ifm-color-primary-lightest: #fef9c3;
-  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
+/* SQL option and provider names should remain readable even inside a narrow
+   article flanked by the sidebar and the table of contents. */
+.theme-doc-markdown tr[id] {
+  scroll-margin-top: calc(var(--ifm-navbar-height) + 1rem);
+}
+.theme-doc-markdown tr:target td {
+  background: var(--active);
+}
+.theme-doc-markdown {
+  container-type: inline-size;
+}
+@container (max-width: 720px) {
+  .theme-doc-markdown table[data-reference] {
+    display: block;
+    width: 100%;
+  }
+  .theme-doc-markdown table[data-reference] thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .theme-doc-markdown table[data-reference] tbody,
+  .theme-doc-markdown table[data-reference] tr {
+    display: block;
+    border: 0;
+  }
+  .theme-doc-markdown table[data-reference] tr {
+    border-bottom: 1px solid var(--line);
+    padding-block: 9px;
+  }
+  .theme-doc-markdown table[data-reference] td {
+    display: block;
+    border: 0;
+    padding: 3px 8px;
+    overflow-wrap: anywhere;
+  }
+  .theme-doc-markdown table[data-reference] td:first-child {
+    font-weight: 650;
+    font-size: 1rem;
+  }
+  .theme-doc-markdown table[data-reference] td:not(:first-child, [data-column='Description'])::before {
+    content: attr(data-column) ' ';
+    margin-right: 4px;
+    font-weight: 600;
+    color: var(--secondary);
+    font-size: 0.87rem;
+  }
+}
+@media (max-width: 640px) {
+  .theme-doc-markdown pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.8rem;
+  }
+  .theme-doc-markdown :where(td, th) {
+    padding: 0.5rem;
+  }
 }

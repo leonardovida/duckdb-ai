@@ -7,7 +7,8 @@
 # because docs_coverage_smoke.py checks it against the registered functions.
 # The chaining cookbook is included because chaining_smoke.py runs its SQL.
 # macOS/Windows and owned-code sanitizers run on every change; the full
-# distribution matrix remains manual.
+# distribution matrix remains manual. The quickstart smoke runs the README,
+# introductory guides and the homepage SQL against a local provider.
 #
 name: CI
 
@@ -29,6 +30,10 @@ on:
       - 'examples/**'
       - 'scripts/**'
       - 'docs/cookbooks/jev-decisions.md'
+      - 'README.md'
+      - 'docs/index.md'
+      - 'docs/choose-a-function.md'
+      - 'website/src/components/*.sql'
       - 'docs/functions.md'
       - 'docs/cookbooks/chain-ai-steps.md'
       - 'docs/cookbooks/batch-planning.md'
@@ -53,6 +58,10 @@ on:
       - 'examples/**'
       - 'scripts/**'
       - 'docs/cookbooks/jev-decisions.md'
+      - 'README.md'
+      - 'docs/index.md'
+      - 'docs/choose-a-function.md'
+      - 'website/src/components/*.sql'
       - 'docs/functions.md'
       - 'docs/cookbooks/chain-ai-steps.md'
       - 'docs/cookbooks/batch-planning.md'

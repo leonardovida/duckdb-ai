@@ -1,76 +1,56 @@
 ---
-sidebar_position: 1
-title: "Cookbooks"
+title: "DuckDB AI cookbooks"
 sidebar_label: "Cookbooks"
-description: "Practical DuckDB AI recipes: enrich tables with LLMs, extract typed records, route rows by decision confidence, evaluate prompts on labeled samples, build semantic search with embeddings, run resumable batch jobs and generate SQL from questions."
-keywords: ["DuckDB LLM examples", "AI SQL recipes", "semantic search DuckDB", "text-to-SQL DuckDB", "ai_decide"]
+description: "Find a SQL recipe for labeling, evaluation, trace review, retrieval or a production batch. See which steps call a model."
 ---
 
 # Cookbooks
 
-These cookbooks show practical duckdb-ai workflows. Most of them use the same
-`support_tickets` sample table, so you can move from one example to the next
-without changing context. A few create their own small tables, so that their
-tests have fixed inputs. The production workflows show how
-to combine duckdb-ai with DuckDB storage, file, and database extensions.
+Choose a task below. Many examples share the [sample support tickets](support-ticket-data.md).
+For a first query without a model, start with the [quickstart](../index.md).
+Check [your installed version](../installation.md#check-the-installed-api)
+and [provider setup](../provider-guides.md) before running inference.
 
-Each page lists its provider, model and credential prerequisites at the top.
+## Work with text and decisions
 
-## Start with sample data
+| Recipe | What you'll learn |
+| --- | --- |
+| [Label and summarize tickets](support-ticket-enrichment.md) | Use classification, filters, translation and redaction on actual columns. |
+| [Extract a typed record](structured-triage-records.md) | Turn a JSON Schema into fields you can join and filter. |
+| [Ask several questions per row](jev-decisions.md) | Get labels, scores and probabilities from a decision model. |
+| [Route uncertain decisions](decision-routing.md) | Set a threshold and keep ambiguous rows for fallback or review. |
+| [Chain AI steps](chain-ai-steps.md) | Branch with SQL and skip rows that failed an earlier step. |
+| [Normalize messy documents](messy-document-intake.md) | Read JSON, Avro and Excel before extracting fields. |
 
-- [Create the sample support tickets table](support-ticket-data.md): pasteable
-  setup data with text, metadata, numeric, and timestamp columns.
+## Compare models and evaluate agents
 
-## Production workflows
+| Recipe | What you'll learn |
+| --- | --- |
+| [Evaluate a prompt manually](evaluate-before-batch.md) | Compare errors and cost per correct answer on a labeled sample. |
+| [Choose a model automatically](automatic-evals.md) | Preview calls, test a finalist on a holdout and serve the winner with `ai_auto`. |
+| [Build evals from traces](trace-evaluations.md) | Import OpenTelemetry exports, sample failures and review draft answers. |
+| [Plan decision batches](batch-planning.md) | Estimate requests locally and compare quality before packing rows together. |
 
-- [Turn production traces into reviewed evals](trace-evaluations.md) to
-  import OpenTelemetry data, sample questions and review model drafts.
+The last three workflows require 0.11.0 or later. To compare agent outcomes
+you've already recorded, [run a report without inference](../choose-a-function.md#compare-saved-outcomes-locally).
 
-- [Choose a model with your own evals](automatic-evals.md) to compare
-  candidates, qualify a route and run only changed cases.
+## Search and query your data
 
-- [Plan, run and evaluate decision batches](batch-planning.md) to compare
-  request counts, cost estimates and quality before scaling up.
+| Recipe | What you'll learn |
+| --- | --- |
+| [Find similar tickets](support-ticket-similarity.md) | Embed once, save vectors and rank with cosine similarity. |
+| [Search a Lance index](lance-semantic-search.md) | Persist, index and rerank a larger embedding collection. |
+| [Generate read-only SQL](sql-assistant.md) | Limit schema context and review generated SQL before execution. |
 
-- [Chain several AI steps in SQL](chain-ai-steps.md): translate, triage and
-  summarize in separate saved steps, skip failed rows downstream, and rerun
-  without paying twice.
-- [Evaluate a prompt or model before a batch run](evaluate-before-batch.md):
-  compare candidates on a labeled sample for accuracy, per-label errors,
-  confidence thresholds and cost per correct answer.
-- [Run production batch enrichment from S3 or Parquet](production-batch-enrichment.md):
-  read bounded object-storage inputs, capture row-level failures, and persist
-  outputs.
-- [Resume a local enrichment job](resumable-enrichment.md): checkpoint bounded
-  batches in DuckDB and retry failed rows without repeating saved successes.
-- [Enrich rows from Postgres or MySQL safely](source-database-enrichment.md):
-  attach source databases read-only, materialize local batches, and write only
-  to reviewed staging targets.
-- [Write audited AI outputs to lakehouse tables](audited-lakehouse-output.md):
-  keep run metadata, successful rows, rejected rows, and usage events together.
-- [Monitor AI usage, failures, and cost](usage-cost-observability.md): snapshot
-  `ai_usage()` for latency, retry, failure, token, and cost reporting.
-- [Normalize messy documents into structured records](messy-document-intake.md):
-  read JSON, Avro, and Excel inputs before extracting typed records.
+## Run a production pipeline
 
-## Try common workflows
+| Recipe | What you'll learn |
+| --- | --- |
+| [Enrich Parquet or S3 data](production-batch-enrichment.md) | Bound the input and persist both successful and failed rows. |
+| [Resume a local job](resumable-enrichment.md) | Checkpoint work across restarts and retry failures. |
+| [Read from Postgres or MySQL](source-database-enrichment.md) | Attach a read-only source and write to a staging table. |
+| [Write audited lakehouse output](audited-lakehouse-output.md) | Keep run metadata, outputs, rejects and usage together. |
+| [Monitor cost and failures](usage-cost-observability.md) | Save usage events for latency, retries and spending reports. |
 
-- [Enrich support tickets with AI text functions](support-ticket-enrichment.md):
-  summarize, classify, filter, extract, redact, and translate table columns.
-- [Compare support tickets with embeddings](support-ticket-similarity.md): rank
-  tickets by semantic similarity, and store embeddings once for repeated
-  searches.
-- [Store embeddings in Lance for semantic search](lance-semantic-search.md):
-  persist, index, search, and rerank reusable embeddings.
-- [Extract typed records from model output](structured-triage-records.md): get
-  one typed `STRUCT` per row with `ai_extract_record`.
-- [Turn rows into typed decisions (ai_decide)](jev-decisions.md): save choices,
-  scores and probabilities as SQL fields, batch rows with TypeSafe, then filter
-  or export them.
-- [Route rows by decision confidence](decision-routing.md): accept confident
-  `ai_decide` answers and send the rest to a chat-model fallback or a review
-  table.
-- [Generate read-only SQL over local tables](sql-assistant.md): use local schema
-  context with `ai_schema_prompt`, `ai_sql`, and `ai_query_data`.
-
-Provider setup is covered separately in the [provider guides](../provider-guides.md).
+For an asynchronous provider job, see [OpenAI Batch](../functions.md#asynchronous-openai-batches).
+Read [security and data flow](../security-data-flow.md) before sending sensitive data.

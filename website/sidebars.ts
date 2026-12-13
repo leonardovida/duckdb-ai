@@ -1,52 +1,63 @@
 import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 
-// This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
-
-/**
- * Creating a sidebar enables you to:
- - create an ordered group of docs
- - render a sidebar for each doc of that group
- - provide next/previous navigation
-
- The sidebars can be generated from the filesystem, or explicitly defined here.
-
- Create as many sidebars as you want.
- */
 const sidebars: SidebarsConfig = {
   docsSidebar: [
     'index',
-    'agent-guide',
+    'installation',
+    'choose-a-function',
+    'provider-guides',
+    'functions',
     {
       type: 'category',
       label: 'Cookbooks',
-      link: {
-        type: 'doc',
-        id: 'cookbooks/index',
-      },
+      link: {type: 'doc', id: 'cookbooks/index'},
       items: [
         'cookbooks/support-ticket-data',
-        'cookbooks/chain-ai-steps',
-        'cookbooks/trace-evaluations',
-        'cookbooks/automatic-evals',
-        'cookbooks/evaluate-before-batch',
-        'cookbooks/batch-planning',
-        'cookbooks/production-batch-enrichment',
-        'cookbooks/resumable-enrichment',
-        'cookbooks/source-database-enrichment',
-        'cookbooks/audited-lakehouse-output',
-        'cookbooks/usage-cost-observability',
-        'cookbooks/messy-document-intake',
-        'cookbooks/support-ticket-enrichment',
-        'cookbooks/support-ticket-similarity',
-        'cookbooks/lance-semantic-search',
-        'cookbooks/structured-triage-records',
-        'cookbooks/jev-decisions',
-        'cookbooks/decision-routing',
-        'cookbooks/sql-assistant',
+        {
+          type: 'category',
+          label: 'Text and decisions',
+          items: [
+            'cookbooks/support-ticket-enrichment',
+            'cookbooks/structured-triage-records',
+            'cookbooks/jev-decisions',
+            'cookbooks/decision-routing',
+            'cookbooks/chain-ai-steps',
+            'cookbooks/messy-document-intake',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Models and evals',
+          items: [
+            'cookbooks/evaluate-before-batch',
+            'cookbooks/automatic-evals',
+            'cookbooks/trace-evaluations',
+            'cookbooks/batch-planning',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Search and SQL',
+          items: [
+            'cookbooks/support-ticket-similarity',
+            'cookbooks/lance-semantic-search',
+            'cookbooks/sql-assistant',
+          ],
+        },
+        {
+          type: 'category',
+          label: 'Production pipelines',
+          items: [
+            'cookbooks/production-batch-enrichment',
+            'cookbooks/resumable-enrichment',
+            'cookbooks/source-database-enrichment',
+            'cookbooks/audited-lakehouse-output',
+            'cookbooks/usage-cost-observability',
+          ],
+        },
       ],
     },
-    'functions',
-    'provider-guides',
+    'agent-guide',
     'best-practices',
     'runtime-behavior',
     'evaluation-architecture',
