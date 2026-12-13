@@ -387,6 +387,10 @@ GROUP BY ALL;
 
 ### Ask questions about your tables
 
+For dbt projects, pass a [semantic manifest](docs/functions.md)
+and `include_tables` to preview scoped metrics, dimensions and join keys
+with `ai_schema_prompt`. The same options work in `ai_sql` and `ai_query_data`.
+
 `ai_sql` returns the generated SQL for review. `ai_query_data` generates it and
 runs it. Both reject anything other than a single read-only `SELECT`:
 

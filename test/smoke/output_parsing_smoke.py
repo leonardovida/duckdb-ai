@@ -29,6 +29,8 @@ def find_marker(value):
 
 def run(duckdb_path):
     class Handler(BaseHTTPRequestHandler):
+        requests = []
+
         def log_message(self, *_):
             pass
 
@@ -42,6 +44,7 @@ def run(duckdb_path):
 
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            self.requests.append(body)
             marker = find_marker(body)
             if marker and marker.startswith("RAW:"):
                 self.reply(marker[4:])
@@ -228,6 +231,35 @@ def run(duckdb_path):
             ("SELECT 'a;b' AS s; and then some words", "SELECT 'a;b' AS s"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
+
+        # dbt semantic context is rendered from the explicitly allowed model only.
+        # The provider sees selected names and join metadata, never the raw manifest or another model.
+        manifest = (
+            '{"semantic_models":[{"name":"orders","node_relation":{"database":"memory",'
+            '"schema_name":"main","alias":"ai_schema_prompt_orders"},"entities":[{"name":"order_id",'
+            '"type":"primary","expr":"id"}],"dimensions":[{"name":"order_date","type":"time",'
+            '"expr":"order_date"}],"measures":[{"name":"revenue","agg":"sum","expr":"amount"}]},'
+            '{"name":"hidden","node_relation":{"database":"memory","schema_name":"main",'
+            '"alias":"ai_schema_prompt_hidden"},"entities":[{"name":"secret_id","type":"primary"}]}],'
+            '"metrics":[{"name":"order_revenue","type":"simple","type_params":{"measure":{"name":"revenue"}}}]}'
+        )
+        before_requests = len(Handler.requests)
+        setup = "CREATE TABLE ai_schema_prompt_orders(id INT, amount INT, order_date DATE);"
+        extra = ", include_tables := ['ai_schema_prompt_orders'], dbt_manifest := '" + manifest + "'"
+        scoped = query(setup + "SELECT ai_sql(" + reply("SELECT 42") + extra + ") AS v;")
+        assert scoped == [{"v": "SELECT 42"}], scoped
+        request_text = json.dumps(Handler.requests[before_requests:])
+        assert "order_revenue" in request_text and "join_keys" in request_text, request_text
+        assert "CREATE TABLE" not in request_text and "sample_query" not in request_text
+        assert "ai_schema_prompt_hidden" not in request_text and "semantic_models" not in request_text
+        before_requests = len(Handler.requests)
+        statement = "SELECT * FROM ai_query_data(" + reply("SELECT 42 AS v") + extra + ");"
+        query(setup + statement * 2 + statement.replace("order_revenue", "new_revenue"))
+        assert len(Handler.requests) == before_requests + 2
+        assert "new_revenue" in json.dumps(Handler.requests[-1])
+        query(setup + statement.replace("include_tables", "exclude_tables"), error="requires explicit include_tables")
+        assert len(Handler.requests) == before_requests + 2
+
         rows = query(
             f"SELECT count(*) AS n FROM ai_query_data({reply('FRM nowhere')}, on_error := 'null'); "
             "SELECT status, error FROM ai_usage();"
