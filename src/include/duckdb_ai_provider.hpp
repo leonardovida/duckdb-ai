@@ -143,6 +143,19 @@ struct EmbeddingResult {
 	bool cache_hit;
 };
 
+//! Database-wide spend ledger for attempts made while a USD budget is enabled.
+struct SpendStats {
+	double limit_usd = -1;
+	double reserved_usd = 0;
+	double reported_usd = 0;
+	double estimated_usd = 0;
+	uint64_t in_flight = 0;
+	uint64_t unconfirmed = 0;
+	uint64_t rejected = 0;
+};
+
+SpendStats GetSpendStats(ClientContext &context);
+
 //! In-process usage record exposed through ai_usage().
 struct UsageEvent {
 	uint64_t event_id;

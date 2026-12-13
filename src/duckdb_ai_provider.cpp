@@ -145,6 +145,9 @@ struct ProviderRuntimeState : public ObjectCacheEntry {
 	uint64_t dropped_usage_events = 0;
 	UsageTotals usage_totals;
 
+	std::mutex spend_mutex;
+	SpendStats spend;
+
 	std::mutex provider_control_mutex;
 	std::condition_variable provider_control_cv;
 	int64_t active_provider_requests = 0;
@@ -3660,9 +3663,89 @@ ProviderRuntimeState::~ProviderRuntimeState() {
 	StopUsageLogWorker(*this);
 }
 
-HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload,
-                              const std::vector<std::string> &headers, const CompletionOptions &options,
-                              int64_t estimated_tokens, int64_t &retries_out) {
+double BudgetLimit(ClientContext *context) {
+	Value value;
+	if (!context || !context->TryGetCurrentSetting("duckdb_ai_budget_usd", value) || value.IsNull()) {
+		return -1;
+	}
+	return DoubleValue::Get(value);
+}
+
+//! A fresh reservation for each HTTP attempt. Cache readers never enter this path.
+//! If transport or parsing fails, retain the estimate since billing is unknown.
+class SpendReservation {
+public:
+	SpendReservation(const ProviderConfig &config, const CompletionOptions &options, int64_t estimated_tokens,
+	                 bool embedding_p)
+	    : runtime(RuntimeState(options)), embedding(embedding_p) {
+		auto limit = BudgetLimit(options.client_context);
+		if (limit < 0) {
+			return;
+		}
+		auto decision = IsDecisionProtocol(config.protocol);
+		auto output = embedding || decision ? 0 : EstimatedOutputTokens(options);
+		auto task = embedding ? "embedding" : decision ? "decision" : "completion";
+		// Catalog-only pricing prevents a per-row price override from bypassing the budget.
+		// Arbitrary native bodies may use different services or tools we cannot price.
+		auto amount = options.function_name == "ai_provider_call"
+		                  ? -1
+		                  : EstimateCatalogCost(config.provider, config.model, task,
+		                                        MaxValue<int64_t>(1, estimated_tokens - output), output, 0, 0);
+		std::lock_guard<std::mutex> lock(runtime.spend_mutex);
+		auto &ledger = runtime.spend;
+		if (!std::isfinite(amount) || amount < 0) {
+			ledger.rejected++;
+			throw InvalidInputException("duckdb_ai_budget_usd requires a priced model and a typed or standard request");
+		}
+		if (limit == 0 || ledger.reported_usd + ledger.estimated_usd + ledger.reserved_usd + amount > limit) {
+			ledger.rejected++;
+			throw InvalidInputException("Request exceeds the remaining duckdb_ai_budget_usd");
+		}
+		reserved = amount;
+		ledger.reserved_usd += reserved;
+		ledger.in_flight++;
+	}
+
+	SpendReservation(const SpendReservation &) = delete;
+	SpendReservation &operator=(const SpendReservation &) = delete;
+	~SpendReservation() {
+		// A query limit or cancellation before dispatch cannot incur a charge.
+		Settle(sent ? -1 : 0);
+	}
+
+	void MarkSent() {
+		sent = true;
+	}
+
+	void Complete(const ProviderConfig &config, const HttpResponse &response);
+
+private:
+	void Settle(double amount) {
+		if (reserved < 0) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock(runtime.spend_mutex);
+		auto &ledger = runtime.spend;
+		ledger.in_flight--;
+		ledger.reserved_usd = ledger.in_flight ? MaxValue<double>(0, ledger.reserved_usd - reserved) : 0;
+		if (amount >= 0 && std::isfinite(amount)) {
+			ledger.reported_usd += amount;
+		} else {
+			ledger.estimated_usd += reserved;
+			ledger.unconfirmed++;
+		}
+		reserved = -1;
+	}
+
+	ProviderRuntimeState &runtime;
+	bool embedding;
+	bool sent = false;
+	double reserved = -1;
+};
+
+HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, const std::string &url,
+                              const std::string &payload, const std::vector<std::string> &headers,
+                              const CompletionOptions &options, int64_t estimated_tokens, int64_t &retries_out) {
 	auto limits = QueryRequestLimits::Get(options.client_context);
 	auto retry_count = RetryCount(options);
 	auto retry_backoff_ms = RetryBackoffMs(options);
@@ -3673,7 +3756,9 @@ HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload
 		try {
 			HttpResponse response;
 			{
+				SpendReservation spend(config, options, estimated_tokens, embedding);
 				ProviderRequestGuard request_guard(options, estimated_tokens, limits.get());
+				spend.MarkSent();
 				{
 					auto &runtime = RuntimeState(options);
 					std::lock_guard<std::mutex> lock(runtime.usage_mutex);
@@ -3684,6 +3769,7 @@ HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload
 				retries_out = attempt;
 				response = HttpPost(url, payload, headers, timeout_seconds, false, 0, retry_backoff_ms,
 				                    options.client_context, connect_timeout_seconds);
+				spend.Complete(config, response);
 				if (limits) {
 					if (attempt < retry_count && IsRetryableHttpStatus(response.status)) {
 						limits->Check();
@@ -5908,6 +5994,35 @@ double EstimateEmbeddingCostUsd(const ProviderConfig &config, const CompletionOp
 	return HasEstimatedCost(cost) ? cost : -1;
 }
 
+void SpendReservation::Complete(const ProviderConfig &config, const HttpResponse &response) {
+	if (reserved < 0 || response.status < 200 || response.status >= 300) {
+		return;
+	}
+	CompletionOptions pricing;
+	pricing.has_use_builtin_model_prices = true;
+	pricing.use_builtin_model_prices = true;
+	try {
+		if (embedding) {
+			std::string error;
+			auto doc = ReadYyjsonDocument(response.body, error);
+			auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+			auto usage = YyjsonObjectGet(root, "usage");
+			EmbeddingResult result {};
+			result.prompt_tokens = YyjsonIntegerOrMissing(usage, "prompt_tokens");
+			if (result.prompt_tokens < 0) {
+				result.prompt_tokens = YyjsonIntegerOrMissing(usage, "total_tokens");
+			}
+			Settle(EstimateEmbeddingCostUsd(config, pricing, result));
+		} else {
+			auto result = ParseCompletionResult(config, response, IsDecisionProtocol(config.protocol));
+			Settle(EstimateCompletionCostUsd(config, pricing, result));
+		}
+	} catch (std::exception &) {
+		// Preserve the usual parser error and never retry a successful HTTP request for accounting.
+		Settle(-1);
+	}
+}
+
 void PushUsageEvent(ProviderRuntimeState &state, UsageEvent event) {
 	std::lock_guard<std::mutex> lock(state.usage_mutex);
 	if (event.provider != "local") {
@@ -6425,8 +6540,8 @@ HttpResponse FetchProviderResponse(const std::string &operation, const ProviderC
                                    const CompletionOptions &options, int64_t estimated_tokens,
                                    std::string &cache_key_out, int64_t &retries_out, int64_t dimensions = -1) {
 	if (!ResponseCacheEnabled(options)) {
-		return ProviderHttpPost(endpoint, payload, RequestHeaders(config, endpoint, options), options, estimated_tokens,
-		                        retries_out);
+		return ProviderHttpPost(config, operation == "embedding", endpoint, payload,
+		                        RequestHeaders(config, endpoint, options), options, estimated_tokens, retries_out);
 	}
 	ResponseLookup lookup(RuntimeState(options));
 	HttpResponse response;
@@ -6434,8 +6549,9 @@ HttpResponse FetchProviderResponse(const std::string &operation, const ProviderC
 	                  dimensions)) {
 		if (lookup.owner) {
 			try {
-				response = ProviderHttpPost(endpoint, payload, RequestHeaders(config, endpoint, options), options,
-				                            estimated_tokens, retries_out);
+				response =
+				    ProviderHttpPost(config, operation == "embedding", endpoint, payload,
+				                     RequestHeaders(config, endpoint, options), options, estimated_tokens, retries_out);
 				lookup.Publish(response, options);
 			} catch (std::exception &ex) {
 				lookup.Fail(UsageErrorMessage(ex));
@@ -6478,8 +6594,8 @@ std::vector<EmbeddingResult> EmbedBatchRequest(const ProviderConfig &config, con
 	HttpResponse response;
 	int64_t retries = 0;
 	try {
-		response = ProviderHttpPost(endpoint, payload, RequestHeaders(config, endpoint, options), options, total_tokens,
-		                            retries);
+		response = ProviderHttpPost(config, true, endpoint, payload, RequestHeaders(config, endpoint, options), options,
+		                            total_tokens, retries);
 	} catch (InterruptException &) {
 		throw;
 	} catch (std::exception &ex) {
@@ -7334,6 +7450,15 @@ UsageBufferStats UsageStats() {
 
 UsageBufferStats UsageStats(ClientContext &context) {
 	return SnapshotUsageStats(RuntimeState(context));
+}
+
+SpendStats GetSpendStats(ClientContext &context) {
+	auto limit = BudgetLimit(&context);
+	auto &runtime = RuntimeState(context);
+	std::lock_guard<std::mutex> lock(runtime.spend_mutex);
+	auto result = runtime.spend;
+	result.limit_usd = limit;
+	return result;
 }
 
 UsageTotals GetUsageTotals(ClientContext &context) {

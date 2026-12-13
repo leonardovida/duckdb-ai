@@ -9538,6 +9538,44 @@ void AiClearUsageFunction(ClientContext &context, TableFunctionInput &data_p, Da
 	data.emitted = true;
 }
 
+unique_ptr<FunctionData> SpendBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+                                   vector<Identifier> &names) {
+	AddTableColumns(types, names,
+	                {{"limit_usd", LogicalType::DOUBLE},
+	                 {"reserved_usd", LogicalType::DOUBLE},
+	                 {"reported_usd", LogicalType::DOUBLE},
+	                 {"estimated_usd", LogicalType::DOUBLE},
+	                 {"remaining_usd", LogicalType::DOUBLE},
+	                 {"overrun_usd", LogicalType::DOUBLE},
+	                 {"in_flight", LogicalType::UBIGINT},
+	                 {"unconfirmed", LogicalType::UBIGINT},
+	                 {"rejected", LogicalType::UBIGINT}});
+	return nullptr;
+}
+
+void SpendFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &scan = input.global_state->Cast<AiClearUsageScanData>();
+	if (scan.emitted) {
+		return;
+	}
+	auto stats = duckdb_ai::GetSpendStats(context);
+	auto balance = stats.limit_usd - (stats.reserved_usd + stats.reported_usd + stats.estimated_usd);
+	auto amount = [&](double value) {
+		return stats.limit_usd < 0 ? Value(LogicalType::DOUBLE) : Value::DOUBLE(value);
+	};
+	output.data[0].SetValue(0, amount(stats.limit_usd));
+	output.data[1].SetValue(0, Value::DOUBLE(stats.reserved_usd));
+	output.data[2].SetValue(0, Value::DOUBLE(stats.reported_usd));
+	output.data[3].SetValue(0, Value::DOUBLE(stats.estimated_usd));
+	output.data[4].SetValue(0, amount(MaxValue<double>(0, balance)));
+	output.data[5].SetValue(0, amount(MaxValue<double>(0, -balance)));
+	output.data[6].SetValue(0, Value::UBIGINT(stats.in_flight));
+	output.data[7].SetValue(0, Value::UBIGINT(stats.unconfirmed));
+	output.data[8].SetValue(0, Value::UBIGINT(stats.rejected));
+	output.SetChildCardinality(1);
+	scan.emitted = true;
+}
+
 unique_ptr<FunctionData> AiCacheStatsBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
                                           vector<Identifier> &names) {
 	for (auto name : {"entries", "bytes", "max_bytes", "in_flight", "hits", "misses", "coalesced",
@@ -9820,6 +9858,18 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 void RegisterSettings(ExtensionLoader &loader) {
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	RegisterSettingsForPrefix(config, "duckdb_ai");
+	if (!config.HasExtensionOption("duckdb_ai_budget_usd")) {
+		auto validate = [](ClientContext &, SetScope, Value &value) {
+			auto limit = value.IsNull() ? -2 : DoubleValue::Get(value);
+			if (!std::isfinite(limit) || (limit < 0 && limit != -1)) {
+				throw InvalidInputException("duckdb_ai_budget_usd must be nonnegative or -1 to disable");
+			}
+		};
+		ExtensionOption budget("Shared USD budget for priced model requests in this database instance (-1 disables)",
+		                       LogicalType::DOUBLE, validate, Value::DOUBLE(-1), SetScope::GLOBAL, false, false);
+		budget.supports_session = false;
+		config.AddExtensionOption("duckdb_ai_budget_usd", std::move(budget));
+	}
 	AddSetting(config, "duckdb_ai_max_requests_per_query",
 	           "Maximum model HTTP attempts per SQL query, including retries and splits (0 allows only reuse, -1 is "
 	           "unlimited)",
@@ -10025,6 +10075,8 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
     {"ai_usage_totals", "Table function: lifetime provider counters that are kept even after old events are dropped.",
      "SELECT * FROM ai_usage_totals();"},
     {"ai_clear_usage", "Table function: clears recorded usage events and counters.", "SELECT * FROM ai_clear_usage();"},
+    {"ai_budget", "Shows the shared model spending limit, reservations and reconciled usage in USD.",
+     "SELECT * FROM ai_budget();"},
     {"ai_cache_stats", "Shows response cache size, hits, misses, shared requests and duplicate inputs.",
      "SELECT * FROM ai_cache_stats();"},
     {"ai_query_cache_stats", "Table function: shows size, hits, misses and evictions of the generated SQL cache.",
@@ -10773,6 +10825,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	}
 	RegisterDocumentedFunction(loader, std::move(ai_recommended_batch_size));
 
+	RegisterDocumentedFunction(loader, TableFunction("ai_budget", {}, SpendFunction, SpendBind, AiClearUsageInit));
 	RegisterDocumentedFunction(loader, TableFunction("ai_usage", {}, AiUsageFunction, AiUsageBind, AiUsageInit));
 	RegisterDocumentedFunction(
 	    loader, TableFunction("ai_usage_summary", {}, AiUsageSummaryFunction, AiUsageSummaryBind, AiUsageSummaryInit));
