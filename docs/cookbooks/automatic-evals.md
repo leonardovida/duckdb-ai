@@ -124,6 +124,12 @@ stops serving before any new production input is sent. The evaluation
 itself can make calls to refresh changed cases. Set `auto_refresh := false`
 on the evaluation for deployments where refreshes must run separately.
 
+For production rollouts, keep a selected run ID in deployment configuration
+and call `ai_auto('rsvp', body, run_id := getvariable('approved_run'))`.
+A pin skips refresh and keeps serving that run if a later evaluation
+fails. Set a different approved ID to promote or roll back. See
+[controlled deployments](../evaluation-architecture.md#controlled-deployments).
+
 ## 4. Update incrementally
 
 Use normal SQL to edit the source. Preview the changes first.

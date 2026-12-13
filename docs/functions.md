@@ -104,7 +104,7 @@ FROM ai_usage();
 | `ai_trace_drafts(table_name, tenant, workflow, provider, model, instructions, revision[, ...])` | Table macro | Generate missing reference answers for review. |
 | `ai_trace_cases(tenant, workflow, revision)` | Table macro | Materialize approved examples. |
 | `ai_eval(table_name[, ...])` | Table | Compare models, qualify a winner and reuse saved trials. |
-| `ai_auto(eval_name, input)` | Macro | Apply the qualified prompt and model to new rows. |
+| `ai_auto(eval_name, input[, run_id])` | Macro | Apply the latest qualified route or pin a specific run. |
 | `ai_eval_score(actual, expected[, ...])` | Scalar | Run one local deterministic check. |
 | `ai_eval_judge(input, actual, expected, rubric, provider, model)` | Macro | Ask an explicit judge for a verdict and reason. |
 | `ai_eval_history(eval_name)` | Table macro | Read past leaderboards and policies. |
@@ -1699,9 +1699,9 @@ It never substitutes a runner-up after a failed holdout.
 | `new_calls`, `reused` | New prediction attempts and reused answers. New attempts can be blocked locally. See `ai_usage_totals()` for actual HTTP attempts. |
 | `dev_pending`, `holdout_pending`, `max_new_calls` | Missing predictions before this run. The maximum is a single upper bound repeated on every row. |
 
-#### `ai_auto(eval_name, input)`
+#### `ai_auto(eval_name, input[, run_id])`
 
-Apply the selected prompt and model to new input. The first non-NULL input
+Apply the selected prompt and model to new input. By default the first non-NULL input
 per statement checks for dataset changes. Use materialized results when
 referencing multiple fields.
 
@@ -1730,6 +1730,29 @@ usual named probability. Auto mode accepts result, error and local cache
 controls. Provider, prompt, packing and generation overrides are rejected.
 A provider's own model called `auto` keeps its existing behavior when
 `eval` is absent.
+
+For a controlled rollout, pass a constant `run_id` from a selected row in
+`ai_eval_history`. This reads the saved route without scanning the source
+table or running new evaluations. The same setting is named `eval_run`
+on `ai_complete` and `ai_decide` when `model := 'auto'` and `eval` are set.
+Unknown, unqualified and cross-suite runs fail before sending user input.
+A later evaluation or a correction to a label **does not revoke a pin**.
+Choose another run explicitly for rollback or promotion.
+
+```sql
+SELECT run_id, completed_at, model, holdout_accuracy, cost_per_1000
+FROM ai_eval_history('triage') WHERE selected ORDER BY completed_at DESC;
+
+-- Set this to a reviewed run ID in deployment configuration.
+SET VARIABLE approved_run = 'replace-with-reviewed-run-id';
+SELECT ai_auto('triage', body, run_id := getvariable('approved_run'))
+FROM new_tickets;
+```
+
+A pin preserves the saved prompt, model ID, threshold and provider checks.
+Use a provider snapshot for immutable weights. Aliases may change behind
+a fixed name. Keep the saved policy and required provider credentials
+available. Choose a new approved ID after credential or endpoint changes.
 
 #### `ai_eval_score(actual, expected[, grader[, tolerance]])`
 

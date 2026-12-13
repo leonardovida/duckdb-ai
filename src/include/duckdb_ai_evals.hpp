@@ -29,7 +29,8 @@ double EvalCost(const ProviderConfig &config, const CompletionOptions &options, 
 ProviderConfig DescribeEvalProvider(const CompletionOptions &options);
 
 //! Resolves at execution time, once per statement, even for prepared statements.
-EvalRoute ResolveAutoRoute(ClientContext &context, const string &name, const string &decision_question = "");
+EvalRoute ResolveAutoRoute(ClientContext &context, const string &name, const string &decision_question = "",
+                           const string &run_id = "");
 void RegisterEvals(ExtensionLoader &loader);
 
 } // namespace duckdb_ai
