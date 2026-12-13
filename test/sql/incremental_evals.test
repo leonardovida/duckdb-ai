@@ -157,3 +157,28 @@ query I
 SELECT count(*) FROM ai_eval('expected_json',provider:='openai',grader:='json',dry_run:=true);
 ----
 2
+
+statement error
+SELECT ai_auto('examples','hidden',run_id:='unknown');
+----
+No qualified model
+
+statement error
+SELECT ai_auto('examples','hidden',run_id:=NULL);
+----
+must not be NULL
+
+statement error
+SELECT ai_complete('hidden',model:='auto',eval_run:='unknown');
+----
+eval_run requires eval
+
+statement error
+SELECT ai_decide('hidden',{urgent:'Urgent?'},model:='auto',eval_run:='unknown');
+----
+eval_run requires eval
+
+query III
+SELECT request_attempts, provider_events, (SELECT count(*) FROM ai_usage()) FROM ai_usage_totals();
+----
+0	0	0

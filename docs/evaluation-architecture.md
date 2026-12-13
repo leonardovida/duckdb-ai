@@ -50,7 +50,7 @@ commit. External charges cannot be rolled back.
 | Change credential or endpoint | Automatic serving stops until an explicit evaluation checks the new configuration. |
 | A model call fails | The failed trial remains inspectable. A later explicit run retries missing predictions. |
 
-An auto statement checks the current input and policy once per use case.
+An unpinned auto statement checks the current input and policy once per use case.
 Unchanged cases avoid model calls for evaluation, but the runner still
 reads and fingerprints the labeled sample. Keep the sample small. The
 runner serializes refreshes of the same suite within a database instance.
@@ -64,6 +64,23 @@ bypass the response cache. Price estimates use the original token reports,
 so a reused answer does not make an expensive model look free.
 The ranking is a comparison on the chosen examples, not a quotation for
 a different production traffic mix.
+
+### Controlled deployments
+
+Pass the approved `run_id` to [`ai_auto`](functions.md#evaluations-and-auto-routing)
+to separate qualification from deployment. Pinned requests use committed
+run history and skip both the suite refresh lock and the source scan.
+A failed experiment on the same suite leaves a pinned deployment unchanged.
+Keep a record of the approved ID per environment, reviewer, effective time
+and reason. Explicitly withdraw a pin if a correction invalidates the
+decision. Protect the run history as deployment configuration.
+
+Dry runs count matching request keys without reading prediction bodies.
+A refresh streams stored predictions for one candidate and split at a
+time from a dedicated reader. The writer checkpoints successful calls
+between blocks. DuckDB can spill the ordered read to disk. Keep space
+for temporary files, protect their contents and schedule history cleanup
+outside active evaluations.
 
 ## What stays in DuckDB
 

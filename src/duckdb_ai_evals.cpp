@@ -3,6 +3,7 @@
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/query_result_stream.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
@@ -17,7 +18,6 @@
 #include <map>
 #include <mutex>
 #include <set>
-#include <unordered_map>
 
 namespace duckdb {
 namespace duckdb_ai {
@@ -438,8 +438,9 @@ struct EvalLock : public ObjectCacheEntry {
 //! tables. Each successful inference chunk is durable before leaderboard publication.
 class Evaluation {
 public:
-	Evaluation(ClientContext &context_p, const string &name_p)
-	    : context(context_p), db(DatabaseInstance::GetDatabase(context)), name(name_p), digest(context) {
+	Evaluation(ClientContext &context_p, const string &name_p, const string &pinned_run = "")
+	    : context(context_p), db(DatabaseInstance::GetDatabase(context)), name(name_p), digest(context),
+	      pinned(!pinned_run.empty()) {
 		if (!context.transaction.IsAutoCommit()) {
 			throw InvalidInputException("Run evaluations in autocommit mode after committing the labeled table");
 		}
@@ -448,17 +449,28 @@ public:
 		}
 		auto catalog = DatabaseManager::GetDefaultDatabase(context);
 		prefix = Quoted(catalog.GetIdentifierName()) + ".main.";
-		locks = ObjectCache::GetObjectCache(context).GetOrCreate<EvalLock>(EvalLock::ObjectType());
-		auto &stripe = locks->stripes[std::hash<string> {}(prefix + name) % locks->stripes.size()];
-		lock = std::unique_lock<std::timed_mutex>(stripe, std::defer_lock);
-		while (!lock.try_lock_for(std::chrono::milliseconds(100))) {
-			context.BlockingInterruptCheck();
+		// A pinned run reads only already committed history and never refreshes.
+		// Serving it should not wait behind provider calls for a new evaluation.
+		if (!pinned) {
+			locks = ObjectCache::GetObjectCache(context).GetOrCreate<EvalLock>(EvalLock::ObjectType());
+			auto &stripe = locks->stripes[std::hash<string> {}(prefix + name) % locks->stripes.size()];
+			lock = std::unique_lock<std::timed_mutex>(stripe, std::defer_lock);
+			while (!lock.try_lock_for(std::chrono::milliseconds(100))) {
+				context.BlockingInterruptCheck();
+			}
 		}
 		initialized = bool(db.TableInfo(catalog, Identifier::DefaultSchema(), "ai_eval_runs"));
 		if (initialized) {
-			auto history = Query("SELECT policy, dataset_hash, config_hash, winner FROM " + prefix +
-			                         "ai_eval_runs WHERE eval_name=? ORDER BY completed_at DESC, run_id DESC LIMIT 1",
-			                     {Value(name)});
+			string sql =
+			    "SELECT policy, dataset_hash, config_hash, winner FROM " + prefix + "ai_eval_runs WHERE eval_name=?";
+			vector<Value> params {Value(name)};
+			if (pinned) {
+				sql += " AND run_id=?";
+				params.emplace_back(pinned_run);
+			} else {
+				sql += " ORDER BY completed_at DESC, run_id DESC LIMIT 1";
+			}
+			auto history = Query(sql, std::move(params));
 			auto last = history->Fetch();
 			if (last && last->size()) {
 				auto saved = last->GetValue(0, 0);
@@ -480,6 +492,9 @@ public:
 				auto winner = last->GetValue(3, 0);
 				prior_winner = winner.IsNull() ? "" : winner.ToString();
 			}
+		}
+		if (pinned && prior_winner.empty()) {
+			throw InvalidInputException("No qualified model for the requested evaluation and run ID");
 		}
 	}
 
@@ -509,7 +524,7 @@ private:
 	void Init();
 	void ReadExamples();
 	void PrepareCandidates();
-	void LoadOutputs();
+	void PlanOutputs();
 	void RunSplit(Candidate &candidate, bool holdout);
 	void Publish();
 	void Summarize(bool dry_run);
@@ -525,6 +540,7 @@ private:
 	string prefix;
 	shared_ptr<EvalLock> locks;
 	std::unique_lock<std::timed_mutex> lock;
+	const bool pinned;
 	bool initialized = false;
 	bool read_only = false;
 	string prior_data, prior_config, prior_winner;
@@ -535,7 +551,6 @@ private:
 	idx_t excluded = 0;
 	idx_t max_new_calls = 0;
 	vector<Candidate> candidates;
-	std::unordered_map<string, EvalPrediction> cached;
 };
 
 void Evaluation::Init() {
@@ -676,43 +691,125 @@ void Evaluation::PrepareCandidates() {
 	config_hash = digest({keys, policy.Pack().ToString()});
 }
 
-void Evaluation::LoadOutputs() {
-	if (!initialized) {
-		return;
-	}
+//! Count only keys. A dry run and a blocked refresh must not copy response
+//! bodies, nor expand the cartesian product of cases, trials and candidates.
+void Evaluation::PlanOutputs() {
+	auto trials = NumericCast<idx_t>(policy.trials);
 	vector<Value> fingerprints;
 	for (auto &candidate : candidates) {
+		candidate.needed_dev = dev_count * trials;
+		candidate.needed_test = (examples.size() - dev_count) * trials;
 		fingerprints.emplace_back(candidate.fingerprint);
 	}
-	vector<Value> inputs;
+	if (!initialized || examples.empty()) {
+		return;
+	}
+	vector<Value> inputs, splits;
 	for (auto &item : examples) {
 		inputs.emplace_back(item.input_hash);
+		splits.emplace_back(Value::BOOLEAN(item.holdout));
 	}
-	auto outputs =
-	    Query("SELECT request_key,prediction,probability,prompt_tokens,completion_tokens,cached_tokens,"
-	          "write_tokens,elapsed_ms FROM " +
-	              prefix +
-	              "ai_eval_outputs WHERE eval_name=? AND left(request_key,64) IN (SELECT unnest(?)) "
-	              "AND substr(request_key,65,64) IN (SELECT unnest(?)) AND substr(request_key,129)::BIGINT<=?",
-	          {Value(name), Value::LIST(LogicalType::VARCHAR, std::move(fingerprints)),
-	           Value::LIST(LogicalType::VARCHAR, std::move(inputs)), Value::BIGINT(policy.trials)});
-	for (auto &row : *outputs) {
-		EvalPrediction pred;
-		pred.result.text = row.GetValue<string>(1);
-		pred.probability = row.IsNull(2) ? -1 : row.GetValue<double>(2);
-		pred.result.prompt_tokens = row.GetValue<int64_t>(3);
-		pred.result.completion_tokens = row.GetValue<int64_t>(4);
-		pred.result.cached_prompt_tokens = row.GetValue<int64_t>(5);
-		pred.result.cache_creation_prompt_tokens = row.GetValue<int64_t>(6);
-		pred.result.elapsed_ms = row.GetValue<int64_t>(7);
-		cached.emplace(row.GetValue<string>(0), std::move(pred));
+	auto counts = Query(
+	    "WITH cases AS (SELECT unnest(?) AS input_hash, unnest(?) AS holdout) "
+	    "SELECT left(request_key,64), count(*) FILTER (WHERE NOT holdout), count(*) FILTER (WHERE holdout) FROM " +
+	        prefix +
+	        "ai_eval_outputs JOIN cases ON substr(request_key,65,64)=input_hash WHERE eval_name=? "
+	        "AND left(request_key,64) IN (SELECT unnest(?)) AND substr(request_key,129)::BIGINT BETWEEN 1 AND ? GROUP "
+	        "BY 1",
+	    {Value::LIST(LogicalType::VARCHAR, std::move(inputs)), Value::LIST(LogicalType::BOOLEAN, std::move(splits)),
+	     Value(name), Value::LIST(LogicalType::VARCHAR, std::move(fingerprints)), Value::BIGINT(policy.trials)});
+	for (auto &row : *counts) {
+		auto fingerprint = row.GetValue<string>(0);
+		for (auto &candidate : candidates) {
+			if (candidate.fingerprint != fingerprint) {
+				continue;
+			}
+			auto dev = NumericCast<idx_t>(row.GetValue<int64_t>(1));
+			auto test = NumericCast<idx_t>(row.GetValue<int64_t>(2));
+			if (dev > candidate.needed_dev || test > candidate.needed_test) {
+				throw InvalidInputException("Unexpected duplicate ai_eval predictions");
+			}
+			candidate.needed_dev -= dev;
+			candidate.needed_test -= test;
+		}
 	}
 }
+
+//! A separate reader leaves the writer free to checkpoint each block. DuckDB
+//! orders cached answers in case and trial order and can spill the sort. Keep
+//! only the next chunk in the extension and never read a losing holdout.
+class SavedPredictions {
+public:
+	void Open(ClientContext &context, const string &prefix, const string &suite, const Candidate &candidate,
+	          const vector<Example> &examples, bool holdout, int64_t trials) {
+		vector<Value> inputs;
+		for (auto &item : examples) {
+			if (item.holdout == holdout) {
+				inputs.emplace_back(item.input_hash);
+			}
+		}
+		reader = make_uniq<Connection>(DatabaseInstance::GetDatabase(context));
+		statement = reader->Prepare(
+		    "SELECT request_key,prediction,probability,prompt_tokens,completion_tokens,cached_tokens,write_tokens,"
+		    "elapsed_ms FROM " +
+		    prefix +
+		    "ai_eval_outputs JOIN unnest(?) WITH ORDINALITY AS cases(input_hash,seq) "
+		    "ON substr(request_key,65,64)=input_hash WHERE eval_name=? AND starts_with(request_key,?) "
+		    "AND substr(request_key,129)::BIGINT BETWEEN 1 AND ? ORDER BY seq, substr(request_key,129)::BIGINT");
+		if (statement->HasError()) {
+			throw InvalidInputException("ai_eval: %s", statement->GetError());
+		}
+		vector<Value> args {Value::LIST(LogicalType::VARCHAR, std::move(inputs)), Value(suite),
+		                    Value(candidate.fingerprint), Value::BIGINT(trials)};
+		stream = make_uniq<QueryResultStream<>>(statement->Submit(args));
+		Advance();
+	}
+
+	bool Read(Trial &trial) {
+		if (!chunk || chunk->GetValue(0, row).GetValue<string>() != trial.key) {
+			return false;
+		}
+		auto &pred = trial.prediction;
+		pred.result.text = chunk->GetValue(1, row).GetValue<string>();
+		auto probability = chunk->GetValue(2, row);
+		pred.probability = probability.IsNull() ? -1 : probability.GetValue<double>();
+		pred.result.prompt_tokens = chunk->GetValue(3, row).GetValue<int64_t>();
+		pred.result.completion_tokens = chunk->GetValue(4, row).GetValue<int64_t>();
+		pred.result.cached_prompt_tokens = chunk->GetValue(5, row).GetValue<int64_t>();
+		pred.result.cache_creation_prompt_tokens = chunk->GetValue(6, row).GetValue<int64_t>();
+		pred.result.elapsed_ms = chunk->GetValue(7, row).GetValue<int64_t>();
+		if (++row == chunk->size()) {
+			Advance();
+		}
+		return true;
+	}
+
+private:
+	void Advance() {
+		chunk = stream->Fetch();
+		if (stream->HasError()) {
+			throw InvalidInputException("ai_eval: %s", stream->GetError());
+		}
+		row = 0;
+	}
+
+	unique_ptr<Connection> reader;
+	unique_ptr<PreparedStatement> statement;
+	unique_ptr<QueryResultStream<>> stream;
+	unique_ptr<DataChunk> chunk;
+	idx_t row = 0;
+};
 
 void Evaluation::RunSplit(Candidate &candidate, bool holdout) {
 	auto &score = holdout ? candidate.test : candidate.dev;
 	auto &route = candidate.route;
 	auto &options = route.options;
+	SavedPredictions saved;
+	auto remaining = holdout ? candidate.needed_test : candidate.needed_dev;
+	auto cases = holdout ? examples.size() - dev_count : dev_count;
+	if (remaining < cases * NumericCast<idx_t>(policy.trials)) {
+		saved.Open(context, prefix, name, candidate, examples, holdout, policy.trials);
+	}
 	// Keep at most one bounded block of model work in memory. Persist it before
 	// starting the next block so a stopped evaluation can resume mid-candidate.
 	vector<const Example *> rows;
@@ -724,16 +821,20 @@ void Evaluation::RunSplit(Candidate &candidate, bool holdout) {
 			for (idx_t j = 0; j < count; j++) {
 				auto &trial = block[i][j];
 				trial.key = TrialKey(candidate, *rows[i], NumericCast<int64_t>(j + 1));
-				auto hit = cached.find(trial.key);
-				if (hit == cached.end()) {
+				if (!saved.Read(trial)) {
 					pending.emplace_back(i, j);
 				} else {
-					trial.prediction = std::move(hit->second);
 					trial.reused = true;
 					candidate.reused++;
 				}
 			}
 		}
+		// If another writer retired cached rows after preflight, never buy
+		// replacements beyond the original request limit.
+		if (pending.size() > remaining) {
+			throw InvalidInputException("Saved evaluation outputs changed during the run. Retry ai_eval");
+		}
+		remaining -= pending.size();
 		candidate.calls += pending.size();
 		if (!pending.empty()) {
 			RunTrialTasks(options, pending.size(), [&](idx_t index) {
@@ -895,16 +996,18 @@ void Evaluation::Run(const Options &changes, bool dry_run, bool automatic) {
 	if (changes.count("tolerance") && policy.grader != "numeric") {
 		throw InvalidInputException("tolerance only applies to the numeric grader");
 	}
-	ReadExamples();
+	if (!pinned) {
+		ReadExamples();
+	}
 	PrepareCandidates();
 	if (automatic && prior_config != config_hash) {
 		throw InvalidInputException("Evaluation endpoint or credentials changed. Run ai_eval('%s') before routing",
 		                            name);
 	}
-	if (automatic && prior_data != dataset_hash && !policy.auto_refresh) {
+	if (automatic && !pinned && prior_data != dataset_hash && !policy.auto_refresh) {
 		throw InvalidInputException("Evaluation data changed. Run ai_eval('%s') before routing", name);
 	}
-	if (automatic && prior_data == dataset_hash) {
+	if (automatic && (pinned || prior_data == dataset_hash)) {
 		for (auto &candidate : candidates) {
 			candidate.selected = candidate.id == prior_winner;
 		}
@@ -913,17 +1016,10 @@ void Evaluation::Run(const Options &changes, bool dry_run, bool automatic) {
 	if (read_only && !dry_run) {
 		throw InvalidInputException("Refresh evaluations in a writable database");
 	}
-	LoadOutputs();
+	PlanOutputs();
 	idx_t planned = 0;
 	idx_t largest_holdout = 0;
 	for (auto &candidate : candidates) {
-		for (auto &item : examples) {
-			for (int64_t trial = 1; trial <= policy.trials; trial++) {
-				if (!cached.count(TrialKey(candidate, item, trial))) {
-					(item.holdout ? candidate.needed_test : candidate.needed_dev)++;
-				}
-			}
-		}
 		planned += candidate.needed_dev;
 		largest_holdout = std::max(largest_holdout, candidate.needed_test);
 	}
@@ -1010,7 +1106,7 @@ EvalRoute Evaluation::Winner() const {
 class EvalQueryState : public ClientContextState {
 public:
 	std::mutex mutex;
-	std::map<string, EvalRoute> routes;
+	std::map<std::pair<string, string>, EvalRoute> routes;
 
 	void QueryEnd(ClientContext &context) override {
 		context.registered_state->Remove("duckdb_ai_eval_routes");
@@ -1069,7 +1165,9 @@ void RegisterEvalMacros(ExtensionLoader &loader) {
 	auto parser = Parser::GetBuiltinParser();
 	parser.ParseQuery(R"SQL(
 CREATE MACRO ai_auto(p_eval, p_input) AS
-    ai_complete(p_input, model := 'auto', eval := p_eval, return_result := true);
+    ai_complete(p_input, model := 'auto', eval := p_eval, return_result := true),
+    (p_eval, p_input, run_id) AS
+    ai_complete(p_input, model := 'auto', eval := p_eval, eval_run := run_id, return_result := true);
 
 CREATE MACRO ai_eval_judge(p_input, p_actual, p_expected, p_rubric, p_provider, p_model) AS
     ai_extract_record(
@@ -1140,7 +1238,7 @@ ORDER BY candidate;
 		info.temporary = true;
 		auto name = info.GetFunctionName().GetIdentifierName();
 		if (name == "ai_auto") {
-			Describe(info, "Runs the qualified model and prompt for an evaluation, refreshing changed cases first.",
+			Describe(info, "Runs a qualified model. Pin a run ID or refresh changed cases before serving.",
 			         "SELECT ai_auto('triage', body) FROM tickets;");
 		} else if (name == "ai_eval_judge") {
 			Describe(info, "Asks an explicit judge to return pass, fail or abstain and a reason for review.",
@@ -1165,10 +1263,12 @@ ORDER BY candidate;
 
 } // namespace
 
-EvalRoute ResolveAutoRoute(ClientContext &context, const string &name, const string &decision_question) {
+EvalRoute ResolveAutoRoute(ClientContext &context, const string &name, const string &decision_question,
+                           const string &run_id) {
 	auto state = context.registered_state->GetOrCreate<EvalQueryState>("duckdb_ai_eval_routes");
 	std::lock_guard<std::mutex> guard(state->mutex);
-	auto found = state->routes.find(name);
+	auto key = std::make_pair(name, run_id);
+	auto found = state->routes.find(key);
 	if (found != state->routes.end()) {
 		if (!decision_question.empty() &&
 		    (!found->second.decision || eval_detail::TrimAscii(found->second.prompt) != decision_question)) {
@@ -1176,11 +1276,11 @@ EvalRoute ResolveAutoRoute(ClientContext &context, const string &name, const str
 		}
 		return found->second;
 	}
-	Evaluation eval(context, name);
+	Evaluation eval(context, name, run_id);
 	eval.CheckQuestion(decision_question);
 	eval.Run({}, false, true);
 	auto winner = eval.Winner();
-	state->routes.emplace(name, winner);
+	state->routes.emplace(std::move(key), winner);
 	return winner;
 }
 

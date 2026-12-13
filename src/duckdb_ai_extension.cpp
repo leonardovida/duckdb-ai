@@ -584,6 +584,7 @@ struct AiCompletionBindData : public FunctionData {
 	bool request_json;
 	bool validate_json_output;
 	string eval_name;
+	string eval_run;
 	duckdb_ai::CompletionOptions options;
 	idx_t prompt_index = 0;
 	bool has_model_arg = false;
@@ -595,6 +596,7 @@ struct AiCompletionBindData : public FunctionData {
 		auto result = make_uniq<AiCompletionBindData>(request_json, validate_json_output);
 		result->options = options;
 		result->eval_name = eval_name;
+		result->eval_run = eval_run;
 		result->prompt_index = prompt_index;
 		result->has_model_arg = has_model_arg;
 		result->model_index = model_index;
@@ -605,7 +607,7 @@ struct AiCompletionBindData : public FunctionData {
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<AiCompletionBindData>();
-		return eval_name == other.eval_name && request_json == other.request_json &&
+		return eval_name == other.eval_name && eval_run == other.eval_run && request_json == other.request_json &&
 		       validate_json_output == other.validate_json_output && CompletionOptionsEqual(options, other.options) &&
 		       prompt_index == other.prompt_index && has_model_arg == other.has_model_arg &&
 		       model_index == other.model_index && has_provider_arg == other.has_provider_arg &&
@@ -1789,7 +1791,7 @@ void BindModelProviderPositionalOption(BIND_DATA &bind_data, BoundScalarFunction
 void ValidateAutoOptions(const BoundScalarFunction &function) {
 	for (auto &arg : function.GetNamedArguments()) {
 		auto name = LowerAscii(arg);
-		if (name != "eval" && name != "model" && name != "return_result" && name != "on_error" &&
+		if (name != "eval" && name != "eval_run" && name != "model" && name != "return_result" && name != "on_error" &&
 		    name != "fail_on_error" && name != "cache" && name != "cache_namespace" && name != "cache_ttl_seconds" &&
 		    name != "cache_max_entries") {
 			throw BinderException("Auto routing uses the evaluated configuration. Remove option %s", name);
@@ -1822,11 +1824,11 @@ unique_ptr<FunctionData> AiCompletionBindInternal(ClientContext &context, BoundS
 	idx_t positional_option_count = 0;
 	for (idx_t i = 1; i < arguments.size(); i++) {
 		auto alias = ArgumentOptionName(bound_function, i);
-		if (alias == "eval" && bind_data->options.function_name == "ai_complete") {
-			bind_data->eval_name =
-			    StringValue::Get(EvaluateConstantOption(context, *arguments[i], alias, LogicalType::VARCHAR));
-			if (bind_data->eval_name.empty()) {
-				throw BinderException("eval must name a configured evaluation");
+		if ((alias == "eval" || alias == "eval_run") && bind_data->options.function_name == "ai_complete") {
+			auto &target = alias == "eval" ? bind_data->eval_name : bind_data->eval_run;
+			target = StringValue::Get(EvaluateConstantOption(context, *arguments[i], alias, LogicalType::VARCHAR));
+			if (target.empty()) {
+				throw BinderException("%s must not be empty", alias);
 			}
 			continue;
 		}
@@ -1835,6 +1837,9 @@ unique_ptr<FunctionData> AiCompletionBindInternal(ClientContext &context, BoundS
 			continue;
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
+	}
+	if (!bind_data->eval_run.empty() && bind_data->eval_name.empty()) {
+		throw BinderException("eval_run requires eval and model := 'auto'");
 	}
 	if (!bind_data->eval_name.empty()) {
 		if (bind_data->has_provider_arg || bind_data->has_model_arg || !bind_data->options.explicit_model ||
@@ -2549,7 +2554,7 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 		}
 		// A missing or unqualified route is a configuration error. Never send
 		// production input to an arbitrary fallback model.
-		route = duckdb_ai::ResolveAutoRoute(state.GetContext(), bind_data.eval_name);
+		route = duckdb_ai::ResolveAutoRoute(state.GetContext(), bind_data.eval_name, "", bind_data.eval_run);
 		ApplyServingCache(route.options, bind_data.options);
 	}
 	std::vector<ProviderStringJob> jobs;
@@ -7767,6 +7772,7 @@ struct DecisionQuestion {
 struct DecisionBindData : public FunctionData {
 	duckdb_ai::CompletionOptions options;
 	string eval_name;
+	string eval_run;
 	std::string function_name;
 	std::vector<DecisionQuestion> questions;
 	LogicalType result_type;
@@ -7780,10 +7786,11 @@ struct DecisionBindData : public FunctionData {
 	}
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<DecisionBindData>();
-		if (eval_name != other.eval_name || function_name != other.function_name || result_type != other.result_type ||
-		    pack_rows != other.pack_rows || include_probabilities != other.include_probabilities ||
-		    batch_size != other.batch_size || max_request_bytes != other.max_request_bytes ||
-		    !CompletionOptionsEqual(options, other.options) || questions.size() != other.questions.size()) {
+		if (eval_name != other.eval_name || eval_run != other.eval_run || function_name != other.function_name ||
+		    result_type != other.result_type || pack_rows != other.pack_rows ||
+		    include_probabilities != other.include_probabilities || batch_size != other.batch_size ||
+		    max_request_bytes != other.max_request_bytes || !CompletionOptionsEqual(options, other.options) ||
+		    questions.size() != other.questions.size()) {
 			return false;
 		}
 		for (idx_t i = 0; i < questions.size(); i++) {
@@ -7956,10 +7963,11 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 	StampProviderFunction(data->options, name);
 	for (idx_t i = 2; i < arguments.size(); i++) {
 		auto option = ArgumentOptionName(function, i);
-		if (option == "eval" && name == "ai_decide") {
-			data->eval_name = EvaluateConstantString(context, *arguments[i], option);
-			if (data->eval_name.empty()) {
-				throw BinderException("eval must name a configured evaluation");
+		if ((option == "eval" || option == "eval_run") && name == "ai_decide") {
+			auto &target = option == "eval" ? data->eval_name : data->eval_run;
+			target = EvaluateConstantString(context, *arguments[i], option);
+			if (target.empty()) {
+				throw BinderException("%s must not be empty", option);
 			}
 		} else if (option == "pack_rows" && !jev) {
 			data->pack_rows =
@@ -8033,6 +8041,9 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 	}
 	if (data->options.on_error == "capture" && !data->options.return_result) {
 		throw BinderException("%s on_error must be fail or null", name);
+	}
+	if (!data->eval_run.empty() && data->eval_name.empty()) {
+		throw BinderException("eval_run requires eval and model := 'auto'");
 	}
 	if (!data->eval_name.empty()) {
 		ValidateAutoOptions(function);
@@ -8263,7 +8274,8 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	}
 	auto options = data.options;
 	if (!data.eval_name.empty()) {
-		auto route = duckdb_ai::ResolveAutoRoute(state.GetContext(), data.eval_name, data.questions[0].instructions);
+		auto route = duckdb_ai::ResolveAutoRoute(state.GetContext(), data.eval_name, data.questions[0].instructions,
+		                                         data.eval_run);
 		options = route.options;
 		options.return_result = data.options.return_result;
 		options.fail_on_error = data.options.fail_on_error;

@@ -7,6 +7,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+- Pin a qualified evaluation run for deployment or rollback. Dry runs
+  count saved keys and refreshes stream cached answers one split at a time.
+
 - Import normalized spans from OpenTelemetry exports and sample questions
   by frequency, failures or stable hash. Prepare reference drafts for
   review before using approved answers in an evaluation.

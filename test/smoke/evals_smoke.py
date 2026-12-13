@@ -195,6 +195,23 @@ def run(duckdb, library=None):
                 rows[0]["model"] == "gpt-6.1-terra" and rows[0]["selected"] and rows[1]["reason"] == "slice accuracy"
             ), rows
             assert len(calls) == 12, len(calls)
+            # A rollout pins an immutable decision. A single query may compare it with another run and the live route.
+            second_run = rows[0]["run_id"]
+            rows = query(
+                f"""
+                SELECT ai_auto('triage','deny A',run_id:='{first_run}') a,
+                       ai_auto('triage','deny B','{second_run}') b, ai_auto('triage','deny C') c;
+            """
+            )
+            assert [rows[0][key]["model"] for key in ("a", "b", "c")] == [
+                "gpt-6-luna",
+                "gpt-6.1-terra",
+                "gpt-6.1-terra",
+            ]
+            assert len(calls) == 3
+            query(f"SELECT ai_auto('rsvp','private','{first_run}');", error="No qualified model")
+            assert not calls
+
             # No shopping for a second winner after failing holdout.
             rows = query(
                 """
@@ -206,6 +223,15 @@ def run(duckdb, library=None):
                 r["reason"] == "holdout: critical failure" for r in rows
             ), rows
             assert len(calls) == 1 and calls[0][0] == "gpt-6-luna", calls
+            failed_run = rows[0]["run_id"]
+            query(f"SELECT ai_auto('triage','private',run_id:='{failed_run}');", error="No qualified model")
+            assert not calls
+            rows = query(f"SELECT ai_complete('accept live',model:='auto',eval:='triage',eval_run:='{first_run}') v;")
+            assert rows == [{"v": "yes"}] and len(calls) == 1 and calls[0][0] == "gpt-6-luna"
+            env["OPENAI_API_KEY"] = "rotated"
+            query(f"SELECT ai_auto('triage','private','{first_run}');", error="credentials changed")
+            assert not calls
+            env["OPENAI_API_KEY"] = "eval-mock"
             query("SELECT ai_auto('triage','never dispatch');", error="No qualified model")
             assert not calls
             rows = query(
@@ -236,6 +262,7 @@ def run(duckdb, library=None):
             """
             )
             assert rows[0]["model"] == "gpt-6-luna" and rows[0]["selected"] and len(calls) == 30, rows
+            decision_run = rows[0]["run_id"]
             rows = query("SELECT ai_auto('binary_cases','urgent shipment') AS r;")
             assert rows[0]["r"]["value"] == "true" and len(calls) == 1, rows
             rows = query(
@@ -255,6 +282,18 @@ def run(duckdb, library=None):
                 "SELECT count(*) n FROM ai_eval_details('binary_cases') WHERE probability = 0.8 AND actual='false';"
             )
             assert rows[0]["n"] == 10, rows
+            assert not calls
+            rows = query(
+                f"""
+                SELECT ai_auto('binary_cases','urgent stock',run_id:='{decision_run}') AS r,
+                       ai_decide('urgent pay', {{rush:'Urgent?'}},model:='auto',eval:='binary_cases',eval_run:='{decision_run}') d;
+            """
+            )
+            assert len(calls) == 2 and rows[0]["r"]["value"] == "true" and rows[0]["d"]["rush"] == 0.8, rows
+            query(
+                f"SELECT ai_decide('private', {{rush:'Wrong?'}},model:='auto',eval:='binary_cases',eval_run:='{decision_run}');",
+                error="exact question",
+            )
             assert not calls
             # A saved route must not get stuck in a prepared statement. New cases
             # are considered once per statement, even with session caching enabled.
@@ -309,6 +348,37 @@ def run(duckdb, library=None):
             )
             assert rows[0]['pass_at_k'] == 1 and rows[0]['pass_all_k'] == 0 and rows[0]['accuracy'] == 0.5, rows
             assert not rows[0]['selected']
+            # Simulate several chunks of durable predictions without sending thousands of requests.
+            # Only the two seed calls go over loopback. Reverse storage order and leave one hole per split.
+            rows = query(
+                """
+              CREATE TABLE many AS SELECT 'deny '||i AS input, 'no' AS expected,
+                    IF(i%2=0,'dev','holdout') AS split FROM range(2) s(i);
+              SELECT * FROM ai_eval('many', models:=['openai/gpt-6-luna'], min_cases:=1, min_lower_bound:=0);
+            """
+            )
+            assert len(calls) == 2 and rows[0]["selected"]
+            pinned = rows[0]["run_id"]
+            rows = query(
+                """
+              INSERT INTO many SELECT 'deny '||i,'no',IF(i%2=0,'dev','holdout') FROM range(2,4500) s(i);
+              INSERT INTO ai_eval_outputs
+              SELECT 'many', (SELECT left(request_key,64) FROM ai_eval_outputs WHERE eval_name='many' LIMIT 1)
+                  || sha256(length(input)::VARCHAR||':'||input) || trial, 'no', NULL, 5,1,0,0,1
+              FROM many CROSS JOIN range(1,3) t(trial)
+              WHERE (trial=2 OR input NOT IN ('deny 0','deny 1'))
+                AND NOT (trial=2 AND input IN ('deny 4120','deny 4021')) ORDER BY input DESC, trial DESC;
+              SELECT * FROM ai_eval('many',trials:=2,max_calls:=2,dry_run:=true);
+            """
+            )
+            assert not calls and rows[0]['dev_pending'] == rows[0]['holdout_pending'] == 1, rows
+            rows = query("SELECT * FROM ai_eval('many',trials:=2,max_calls:=2);")
+            assert rows[0]["selected"] and rows[0]["reused"] == 8998 and len(calls) == 2, rows
+            assert sorted(t for _, t, _ in calls) == ['deny 4021', 'deny 4120']
+            rows = query(f"DROP TABLE many; SELECT ai_auto('many','deny pinned',run_id:='{pinned}') AS r;")
+            assert rows[0]["r"]["value"] == "no" and len(calls) == 1, rows
+            query("SELECT ai_auto('many','private');", error="committed table")
+            assert not calls
         if library:
             calls.clear()
             concurrent(library, base + "/v1")
