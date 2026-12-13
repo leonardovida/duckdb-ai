@@ -212,6 +212,8 @@ in [provider settings and secrets](docs/functions.md#provider-settings-and-secre
 | Typed decisions with confidence | `ai_decide` ([decision models](docs/provider-guides.md#decision-models): OpenAI, Gemini, Jev, Clef, Perplexity, Ollama) | `STRUCT` of choices, scores and probabilities |
 | Raw provider APIs | `ai_provider_call` | full provider JSON (tools, reasoning, streaming events) |
 | Preview without calling a model | `ai_completion_request_json`, `ai_embedding_request_json`, `ai_count_tokens` | request JSON; approximate token count |
+| Choose and run a model | `ai_eval`, `ai_auto` | saved leaderboard and typed row results |
+| Grade saved agent outcomes | `ai_eval_score`, `ai_eval_report`, `ai_eval_judge` | checks, reliability and verdicts |
 | Plan and evaluate | `ai_decision_plan`, `ai_estimate_cost`, `ai_evaluate_binary` | batch plan, USD estimate, quality metrics |
 | Usage, cost and caches | `ai_cache_stats()`, `ai_usage()`, `ai_usage_summary()`, `ai_usage_totals()`, `ai_query_cache_stats()` | tables |
 
@@ -232,6 +234,29 @@ SELECT * FROM (VALUES
     (3, 'Please update the billing email on our account.')
 ) AS t(ticket_id, body);
 ```
+
+### Let reviewed examples choose the model
+
+Start with a DuckDB table called `triage` with two columns, `input` and
+`expected`. Use a representative sample of reviewed messages. The following
+query sends development examples to two OpenAI models and checks the
+cheapest qualifying model on a holdout. Add `dry_run := true` to preview
+the workload without sending data.
+
+```sql
+SELECT model, cost_per_1000, holdout_accuracy, selected, reason
+FROM ai_eval('triage', provider := 'openai',
+             prompt := 'Reply billing, support or other. Text: {{input}}',
+             grader := 'normalized');
+
+SELECT ticket_id, ai_auto('triage', body) AS result FROM support_tickets;
+```
+
+`ai_auto` uses the saved prompt and winner. It refreshes changed examples
+before serving and stops if no model qualifies. You can also use
+`ai_complete(body, model := 'auto', eval := 'triage')`. See the
+[eval cookbook](docs/cookbooks/automatic-evals.md) for a runnable example,
+self-hosted models and offline scoring of entire agent workflows.
 
 ### Version prompts and evaluation data
 

@@ -35,6 +35,7 @@ SHARED_LIBRARY_SUFFIX := $(if $(filter Darwin,$(shell uname -s)),dylib,so)
 .PHONY: smoke
 smoke:
 	@set -e; for test in $(SMOKE_TESTS); do echo "== $${test}_smoke.py"; python3 test/smoke/$${test}_smoke.py; done
+	python3 test/smoke/evals_smoke.py --library build/release/src/libduckdb.$(SHARED_LIBRARY_SUFFIX)
 	python3 test/smoke/batch_cache_smoke.py --library build/release/src/libduckdb.$(SHARED_LIBRARY_SUFFIX)
 	python3 test/smoke/spend_smoke.py --library build/release/src/libduckdb.$(SHARED_LIBRARY_SUFFIX)
 	python3 test/smoke/reliability_smoke.py --library build/release/src/libduckdb.$(SHARED_LIBRARY_SUFFIX)

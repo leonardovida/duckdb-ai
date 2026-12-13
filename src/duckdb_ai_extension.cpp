@@ -1,6 +1,7 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "ai_extension.hpp"
+#include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_provider.hpp"
 #include "duckdb_ai_registry.hpp"
 #include "duckdb_ai_jobs.hpp"
@@ -581,6 +582,7 @@ struct AiCompletionBindData : public FunctionData {
 
 	bool request_json;
 	bool validate_json_output;
+	string eval_name;
 	duckdb_ai::CompletionOptions options;
 	idx_t prompt_index = 0;
 	bool has_model_arg = false;
@@ -591,6 +593,7 @@ struct AiCompletionBindData : public FunctionData {
 	unique_ptr<FunctionData> Copy() const override {
 		auto result = make_uniq<AiCompletionBindData>(request_json, validate_json_output);
 		result->options = options;
+		result->eval_name = eval_name;
 		result->prompt_index = prompt_index;
 		result->has_model_arg = has_model_arg;
 		result->model_index = model_index;
@@ -601,10 +604,11 @@ struct AiCompletionBindData : public FunctionData {
 
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<AiCompletionBindData>();
-		return request_json == other.request_json && validate_json_output == other.validate_json_output &&
-		       CompletionOptionsEqual(options, other.options) && prompt_index == other.prompt_index &&
-		       has_model_arg == other.has_model_arg && model_index == other.model_index &&
-		       has_provider_arg == other.has_provider_arg && provider_index == other.provider_index;
+		return eval_name == other.eval_name && request_json == other.request_json &&
+		       validate_json_output == other.validate_json_output && CompletionOptionsEqual(options, other.options) &&
+		       prompt_index == other.prompt_index && has_model_arg == other.has_model_arg &&
+		       model_index == other.model_index && has_provider_arg == other.has_provider_arg &&
+		       provider_index == other.provider_index;
 	}
 };
 
@@ -1781,6 +1785,29 @@ void BindModelProviderPositionalOption(BIND_DATA &bind_data, BoundScalarFunction
 	}
 }
 
+void ValidateAutoOptions(const BoundScalarFunction &function) {
+	for (auto &arg : function.GetNamedArguments()) {
+		auto name = LowerAscii(arg);
+		if (name != "eval" && name != "model" && name != "return_result" && name != "on_error" &&
+		    name != "fail_on_error" && name != "cache" && name != "cache_namespace" && name != "cache_ttl_seconds" &&
+		    name != "cache_max_entries") {
+			throw BinderException("Auto routing uses the evaluated configuration. Remove option %s", name);
+		}
+	}
+}
+
+void ApplyServingCache(duckdb_ai::CompletionOptions &target, const duckdb_ai::CompletionOptions &source) {
+	// Trials always bypass response caching. Serving honors the caller's cache
+	// controls within the evaluated revision's namespace.
+	target.cache = source.cache;
+	target.has_cache = source.has_cache;
+	target.cache_namespace += source.cache_namespace;
+	target.cache_ttl_seconds = source.cache_ttl_seconds;
+	target.has_cache_ttl_seconds = source.has_cache_ttl_seconds;
+	target.response_cache_max_entries = source.response_cache_max_entries;
+	target.has_response_cache_max_entries = source.has_response_cache_max_entries;
+}
+
 unique_ptr<FunctionData> AiCompletionBindInternal(ClientContext &context, BoundScalarFunction &bound_function,
                                                   vector<unique_ptr<Expression>> &arguments,
                                                   bool validate_json_output = false) {
@@ -1794,11 +1821,26 @@ unique_ptr<FunctionData> AiCompletionBindInternal(ClientContext &context, BoundS
 	idx_t positional_option_count = 0;
 	for (idx_t i = 1; i < arguments.size(); i++) {
 		auto alias = ArgumentOptionName(bound_function, i);
+		if (alias == "eval" && bind_data->options.function_name == "ai_complete") {
+			bind_data->eval_name =
+			    StringValue::Get(EvaluateConstantOption(context, *arguments[i], alias, LogicalType::VARCHAR));
+			if (bind_data->eval_name.empty()) {
+				throw BinderException("eval must name a configured evaluation");
+			}
+			continue;
+		}
 		if (alias.empty()) {
 			BindModelProviderPositionalOption(*bind_data, bound_function, i, positional_option_count);
 			continue;
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
+	}
+	if (!bind_data->eval_name.empty()) {
+		if (bind_data->has_provider_arg || bind_data->has_model_arg || !bind_data->options.explicit_model ||
+		    bind_data->options.model != "auto") {
+			throw BinderException("Use ai_complete(input, model := 'auto', eval := 'name') for a saved evaluation");
+		}
+		ValidateAutoOptions(bound_function);
 	}
 	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::VARCHAR));
 	return std::move(bind_data);
@@ -2490,6 +2532,25 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
 	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
 
+	const bool automatic = !bind_data.eval_name.empty();
+	duckdb_ai::EvalRoute route;
+	if (automatic) {
+		bool have_input = false;
+		for (idx_t row = 0; row < args.size(); row++) {
+			if (prompt_reader.Get(row)) {
+				have_input = true;
+			} else {
+				writer.Skip(row);
+			}
+		}
+		if (!have_input) {
+			return;
+		}
+		// A missing or unqualified route is a configuration error. Never send
+		// production input to an arbitrary fallback model.
+		route = duckdb_ai::ResolveAutoRoute(state.GetContext(), bind_data.eval_name);
+		ApplyServingCache(route.options, bind_data.options);
+	}
 	std::vector<ProviderStringJob> jobs;
 	jobs.reserve(args.size());
 	std::vector<SecretResolutionCacheEntry> secret_cache;
@@ -2508,7 +2569,12 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 		}
 
 		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
+			if (automatic) {
+				options = route.options;
+				options.fail_on_error = bind_data.options.fail_on_error;
+			} else {
+				ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
+			}
 			if (options.return_result && options.function_name == "ai_provider_call") {
 				// For native calls the model lives in the body, even if a chat model is set in the session.
 				auto doc = ParseSqlJson(prompt);
@@ -2535,6 +2601,10 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 	}
 
 	RunProviderJobs(jobs, [&](ProviderStringJob &job) {
+		if (automatic) {
+			job.output = duckdb_ai::Predict(route, job.input).result.text;
+			return;
+		}
 		job.output =
 		    bind_data.request_json
 		        ? duckdb_ai::BuildRequestJson(job.input, job.options)
@@ -7695,6 +7765,7 @@ struct DecisionQuestion {
 
 struct DecisionBindData : public FunctionData {
 	duckdb_ai::CompletionOptions options;
+	string eval_name;
 	std::string function_name;
 	std::vector<DecisionQuestion> questions;
 	LogicalType result_type;
@@ -7708,10 +7779,10 @@ struct DecisionBindData : public FunctionData {
 	}
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<DecisionBindData>();
-		if (function_name != other.function_name || result_type != other.result_type || pack_rows != other.pack_rows ||
-		    include_probabilities != other.include_probabilities || batch_size != other.batch_size ||
-		    max_request_bytes != other.max_request_bytes || !CompletionOptionsEqual(options, other.options) ||
-		    questions.size() != other.questions.size()) {
+		if (eval_name != other.eval_name || function_name != other.function_name || result_type != other.result_type ||
+		    pack_rows != other.pack_rows || include_probabilities != other.include_probabilities ||
+		    batch_size != other.batch_size || max_request_bytes != other.max_request_bytes ||
+		    !CompletionOptionsEqual(options, other.options) || questions.size() != other.questions.size()) {
 			return false;
 		}
 		for (idx_t i = 0; i < questions.size(); i++) {
@@ -7884,7 +7955,12 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 	StampProviderFunction(data->options, name);
 	for (idx_t i = 2; i < arguments.size(); i++) {
 		auto option = ArgumentOptionName(function, i);
-		if (option == "pack_rows" && !jev) {
+		if (option == "eval" && name == "ai_decide") {
+			data->eval_name = EvaluateConstantString(context, *arguments[i], option);
+			if (data->eval_name.empty()) {
+				throw BinderException("eval must name a configured evaluation");
+			}
+		} else if (option == "pack_rows" && !jev) {
 			data->pack_rows =
 			    BooleanValue::Get(EvaluateConstantOption(context, *arguments[i], option, LogicalType::BOOLEAN));
 		} else if (option == "include_probabilities" && name != "ai_decision_request_json") {
@@ -7956,6 +8032,14 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 	}
 	if (data->options.on_error == "capture" && !data->options.return_result) {
 		throw BinderException("%s on_error must be fail or null", name);
+	}
+	if (!data->eval_name.empty()) {
+		ValidateAutoOptions(function);
+		if (!data->options.explicit_model || data->options.model != "auto" || values.size() != 1 ||
+		    values[0].type().id() != LogicalTypeId::VARCHAR) {
+			throw BinderException("Use model := 'auto' and one yes/no question matching the decision evaluation");
+		}
+		data->batch_size = 1;
 	}
 	data->result_type = LogicalType::STRUCT(std::move(fields));
 	if (name == "ai_decision_plan") {
@@ -8177,6 +8261,13 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 		return;
 	}
 	auto options = data.options;
+	if (!data.eval_name.empty()) {
+		auto route = duckdb_ai::ResolveAutoRoute(state.GetContext(), data.eval_name, data.questions[0].instructions);
+		options = route.options;
+		options.return_result = data.options.return_result;
+		options.fail_on_error = data.options.fail_on_error;
+		ApplyServingCache(options, data.options);
+	}
 	std::string model;
 	bool jev = false;
 	bool openai = false;
@@ -8188,8 +8279,10 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	int64_t max_tokens = 0;
 	std::vector<std::string> question_templates;
 	try {
-		duckdb_ai::AttachProviderRuntimeState(options, state.GetContext());
-		ApplyAiProviderSecret(state.GetContext(), options);
+		if (data.eval_name.empty()) {
+			duckdb_ai::AttachProviderRuntimeState(options, state.GetContext());
+			ApplyAiProviderSecret(state.GetContext(), options);
+		}
 		identity = duckdb_ai::DescribeModel(options);
 		model = QuoteJevString(identity.model);
 		jev = identity.provider == "typesafe";
@@ -10957,11 +11050,93 @@ public:
 
 } // namespace
 
+namespace duckdb_ai {
+
+string EvalText(const Value &value) {
+	if (IsNestedValue(value)) {
+		return DuckValueToJson(value);
+	}
+	return value.type().id() == LogicalTypeId::VARCHAR ? StringValue::Get(value)
+	                                                   : StringValue::Get(value.DefaultCastAs(LogicalType::VARCHAR));
+}
+
+CompletionOptions EvalOptions(ClientContext &context, const string &provider, const string &model, bool decision) {
+	CompletionOptions options;
+	ApplySettings(context, options);
+	AttachProviderRuntimeState(options, context);
+	options.provider = provider;
+	options.model = model;
+	options.explicit_model = options.explicit_provider = true;
+	// A session's default chat endpoint and output schema must not leak across candidates.
+	options.base_url.clear();
+	options.response_format.clear();
+	options.response_schema.clear();
+	options.has_cache = true;
+	options.cache = false;
+	options.has_use_builtin_model_prices = true;
+	options.use_builtin_model_prices = true;
+	options.has_input_token_price_per_million = options.has_output_token_price_per_million = false;
+	options.has_log_include_text = true;
+	options.log_include_text = false;
+	options.fail_on_error = true;
+	StampProviderFunction(options, decision ? "ai_eval_decision" : "ai_eval");
+	ApplyAiProviderSecret(context, options);
+	return options;
+}
+
+void RunTrialTasks(const CompletionOptions &options, idx_t count, const std::function<void(idx_t)> &callback) {
+	RunProviderTasks(options, count, callback);
+}
+
+EvalPrediction Predict(const EvalRoute &route, const string &input) {
+	EvalPrediction prediction;
+	auto &options = route.options;
+	if (!route.decision) {
+		auto prompt = StringUtil::Replace(route.prompt, "{{input}}", input);
+		prediction.result = Complete(prompt, options);
+		return prediction;
+	}
+	// A binary evaluation uses exactly the independent one-row ai_decide wire format.
+	DecisionQuestion question;
+	ParseDecisionQuestion("ai_eval", Value(route.prompt), question);
+	bool openai = options.provider == "openai";
+	bool gemini = options.provider == "gemini";
+	bool jev = options.provider == "typesafe";
+	auto body = "{\"model\":" + QuoteJevString(options.model) + ((openai || gemini) ? ",\"input\":" : ",\"state\":") +
+	            QuoteJevString(jev ? "" : input) + ",\"questions\":";
+	body += openai ? "[" + OpenAIDecisionQuestions({question}) + "]}"
+	               : "{" + DecisionRowQuestions(input, 0, {question}, jev, false, gemini) + "}}";
+	if (body.size() > 48000) {
+		throw InvalidInputException("Independent decision exceeds 48000 request bytes");
+	}
+	prediction.result = Complete(body, options, [&](const CompletionResult &result) {
+		auto doc = ParseSqlJson(result.text);
+		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+		auto answers = duckdb_yyjson::yyjson_obj_get(root, "answers");
+		auto key = DecisionAnswerKey(jev, 0, 0);
+		auto answer =
+		    openai ? duckdb_yyjson::yyjson_arr_get_first(answers) : duckdb_yyjson::yyjson_obj_get(answers, key.c_str());
+		auto type = SqlJsonString(answer, "type");
+		if ((openai && (duckdb_yyjson::yyjson_arr_size(answers) != 1 || SqlJsonString(answer, "name") != key)) ||
+		    (!openai && duckdb_yyjson::yyjson_obj_size(answers) != 1) ||
+		    (type.empty() ? (openai || gemini || jev) : type != (openai ? "predicate" : "noul")) ||
+		    !SqlJsonDouble(answer, openai ? "probability" : "noul", prediction.probability) ||
+		    prediction.probability < 0 || prediction.probability > 1) {
+			throw IOException("Expected one valid yes/no decision probability");
+		}
+	});
+	prediction.result.text = prediction.probability >= route.threshold ? "true" : "false";
+	return prediction;
+}
+
+} // namespace duckdb_ai
+
 static void LoadInternal(ExtensionLoader &loader) {
 	duckdb_ai::InitializeProviderRuntime();
 	RegisterSettings(loader);
 	RegisterAiProviderSecret(loader);
 	duckdb_ai::RegisterPromptRegistry(loader);
+	duckdb_ai::RegisterEvals(loader);
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	ParserExtension::Register(config, ExternalModelParserExtension());
 

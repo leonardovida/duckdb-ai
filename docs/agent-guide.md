@@ -132,6 +132,15 @@ rate limits, caching, and cancellation.
 - Use `ai_count_tokens` and `ai_recommended_batch_size` to size batches before
   calling a rate-limited provider.
 
+## Evaluate before routing
+
+Use [a labeled table](cookbooks/automatic-evals.md) with `ai_eval`.
+Preview using `dry_run := true` first. The comparison and later automatic
+refreshes can send many requests. Use only approved providers and inspect
+`selected`, `reason`, coverage and holdout quality before serving.
+Never treat synthetic or unreviewed answers as human labels.
+`ai_eval_report` accepts already graded model or agent outcomes.
+
 ## Chain several AI steps
 
 When a task needs more than one model call per row:

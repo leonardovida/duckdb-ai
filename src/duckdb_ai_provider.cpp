@@ -1,5 +1,6 @@
 #include "duckdb/common/error_data.hpp"
 #include "duckdb_ai_provider.hpp"
+#include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_json.hpp"
 
 #include "duckdb/common/exception.hpp"
@@ -1979,7 +1980,8 @@ bool YyjsonDirectNumberArray(duckdb_yyjson::yyjson_val *object, const char *key,
 	return value && YyjsonNumericArray(value, result);
 }
 
-bool ConvertYyjsonValue(duckdb_yyjson::yyjson_val *source, JsonValue &target, std::string &error) {
+bool ConvertYyjsonValue(duckdb_yyjson::yyjson_val *source, JsonValue &target, std::string &error,
+                        bool strict_keys = false) {
 	if (!source || duckdb_yyjson::yyjson_is_null(source)) {
 		target.type = JsonValueType::NULL_VALUE;
 		return true;
@@ -2028,7 +2030,7 @@ bool ConvertYyjsonValue(duckdb_yyjson::yyjson_val *source, JsonValue &target, st
 		size_t max;
 		yyjson_arr_foreach(source, index, max, entry) {
 			JsonValue child;
-			if (!ConvertYyjsonValue(entry, child, error)) {
+			if (!ConvertYyjsonValue(entry, child, error, strict_keys)) {
 				return false;
 			}
 			target.array_value.push_back(std::move(child));
@@ -2043,12 +2045,15 @@ bool ConvertYyjsonValue(duckdb_yyjson::yyjson_val *source, JsonValue &target, st
 		size_t max;
 		yyjson_obj_foreach(source, index, max, key, value) {
 			JsonValue child;
-			if (!ConvertYyjsonValue(value, child, error)) {
+			if (!ConvertYyjsonValue(value, child, error, strict_keys)) {
 				return false;
 			}
 			auto name = YyjsonString(key);
 			if (target.object_value.find(name) == target.object_value.end()) {
 				target.object_keys.push_back(name);
+			} else if (strict_keys) {
+				error = "Duplicate object key";
+				return false;
 			}
 			target.object_value[name] = std::move(child);
 		}
@@ -2207,7 +2212,7 @@ bool FindYyjsonNumberArrayField(duckdb_yyjson::yyjson_val *value, const std::str
 	return false;
 }
 
-bool ParseJsonValueDocument(const std::string &input, JsonValue &value, std::string &error) {
+bool ParseJsonValueDocument(const std::string &input, JsonValue &value, std::string &error, bool strict_keys = false) {
 	auto doc = ReadYyjsonDocument(input, error, duckdb_yyjson::YYJSON_READ_NUMBER_AS_RAW);
 	if (!doc) {
 		return false;
@@ -2217,7 +2222,7 @@ bool ParseJsonValueDocument(const std::string &input, JsonValue &value, std::str
 		error = "empty JSON document";
 		return false;
 	}
-	return ConvertYyjsonValue(root, value, error);
+	return ConvertYyjsonValue(root, value, error, strict_keys);
 }
 
 const JsonValue *ObjectField(const JsonValue &value, const std::string &field) {
@@ -3267,7 +3272,8 @@ int64_t EstimatedCompletionInputTokens(const std::string &prompt, const Completi
 }
 
 bool IsDecisionFunction(const std::string &function_name) {
-	return function_name == "ai_decide" || function_name == "ai_jev" || function_name == "ai_decision_request_json" ||
+	return function_name == "ai_eval_decision" || function_name == "ai_auto_decision" || function_name == "ai_decide" ||
+	       function_name == "ai_jev" || function_name == "ai_decision_request_json" ||
 	       function_name == "ai_decision_plan";
 }
 
@@ -6752,6 +6758,25 @@ ProviderConfig ResolveProvider(const std::string &provider, const std::string &m
 
 ProviderConfig ResolveProvider(const CompletionOptions &options) {
 	return ResolveProviderConfig(options, true);
+}
+
+ProviderConfig DescribeEvalProvider(const CompletionOptions &options) {
+	return ResolveProviderConfig(options, false);
+}
+
+bool EvalJsonMatches(const string &expected, const string *actual) {
+	// Reuse the schema validator’s exact numeric comparisons and depth limit.
+	JsonValue reference, prediction;
+	string error;
+	if (expected.find('\0') != string::npos || !ParseJsonValueDocument(expected, reference, error, true)) {
+		return false;
+	}
+	return !actual || (actual->find('\0') == string::npos && ParseJsonValueDocument(*actual, prediction, error, true) &&
+	                   JsonValueEquals(reference, prediction));
+}
+
+double EvalCost(const ProviderConfig &config, const CompletionOptions &options, const CompletionResult &result) {
+	return EstimateCompletionCostUsd(config, options, result);
 }
 
 ModelIdentity DescribeModel(const CompletionOptions &options) {

@@ -99,6 +99,8 @@ follow the [provider guides](provider-guides.md).
 | Copy a working workflow | [Cookbooks](cookbooks/index.md) |
 | Get typed answers with confidence from a decision model | [`ai_decide`](functions.md#ai_decidestate-questions-) and [typed decisions](cookbooks/jev-decisions.md) |
 | Write SQL for this extension from an agent | [Agent guide](agent-guide.md) |
+| Choose a model using reviewed examples | [Automatic evals](cookbooks/automatic-evals.md) |
+| Evaluate saved agent outcomes | [Self-managed evaluations](evaluation-architecture.md) |
 | Run AI enrichment in production | [Best practices](best-practices.md) |
 | Understand retries, caching and concurrency | [Runtime behavior](runtime-behavior.md) |
 | Know what data leaves your machine | [Security and data flow](security-data-flow.md) |

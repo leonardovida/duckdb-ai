@@ -50,6 +50,10 @@ The affected state includes:
 - `duckdb_ai_min_request_interval_ms`, and
 - `duckdb_ai_token_limit_per_minute`.
 
+Evaluation checkpoints and holdout results are stored in the user's
+database. See [evaluation architecture](evaluation-architecture.md) for
+what refreshes, what is persisted and how to manage access.
+
 ## Intra-chunk provider concurrency
 
 Row-wise provider scalar functions prepare row inputs, options, and secrets on

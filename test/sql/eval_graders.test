@@ -1,0 +1,113 @@
+# name: test/sql/eval_graders.test
+# description: deterministic evaluation graders
+# group: [sql]
+
+require ai
+
+query II
+SELECT ai_eval_score('DuckDB', 'DuckDB'), ai_eval_score('DuckDB', 'duckdb');
+----
+true	false
+
+query III
+SELECT ai_eval_score('  DuckDB' || chr(10), 'duckdb', 'normalized'),
+       ai_eval_score('DuckDB Labs', 'Labs', 'contains'),
+       ai_eval_score('order-42', '^order-[0-9]+$', 'regex');
+----
+true	true	true
+
+query IIII
+SELECT ai_eval_score('1.0000001', '1', 'numeric', 0.000001),
+       ai_eval_score('not a number', '1', 'numeric'),
+       ai_eval_score('true', 'true', 'boolean'),
+       ai_eval_score('TRUE', 'true', 'boolean');
+----
+true	false	true	false
+
+query IIII
+SELECT ai_eval_score(
+           '{"b":2,"a":9007199254740993}',
+           '{"a":9007199254740993,"b":2}',
+           'json'
+       ),
+       ai_eval_score('{"a":9007199254740992}', '{"a":9007199254740993}', 'json'),
+       ai_eval_score('{"a":[1,2]}', '{"a":[2,1]}', 'json'),
+       ai_eval_score('{malformed}', '{}', 'json');
+----
+true	false	false	false
+
+query IIII
+SELECT ai_eval_score(NULL, 'x') IS NULL,
+       ai_eval_score('x', NULL) IS NULL,
+       ai_eval_score('x', 'x', NULL) IS NULL,
+       ai_eval_score('x', 'x', 'exact', NULL) IS NULL;
+----
+true	true	true	true
+
+statement error
+SELECT ai_eval_score('x', 'x', 'unknown');
+----
+ai_eval_score grader must be exact, normalized, contains, regex, numeric, json, or boolean
+
+statement error
+SELECT ai_eval_score('x', '[', 'regex');
+----
+ai_eval_score regex grader expected value is invalid
+
+statement error
+SELECT ai_eval_score('x', 'not-number', 'numeric');
+----
+ai_eval_score numeric grader expected value must be finite
+
+statement error
+SELECT ai_eval_score('x', '{', 'json');
+----
+ai_eval_score json grader expected value must be valid JSON
+
+statement error
+SELECT ai_eval_score('x', '{"a":1,"a":2}', 'json');
+----
+ai_eval_score json grader expected value must be valid JSON
+
+statement error
+SELECT ai_eval_score('x', '{"a":' || chr(0) || '1}', 'json');
+----
+ai_eval_score json grader expected value must be valid JSON
+
+statement error
+SELECT ai_eval_score('x', 'yes', 'boolean');
+----
+ai_eval_score boolean grader expected value must be true or false
+
+statement error
+SELECT ai_eval_score('x', 'x', 'exact', -1);
+----
+ai_eval_score tolerance must be finite and non-negative
+
+query III
+SELECT ai_eval_score('{"a":1.0}', '{"a":1}', 'json'),
+       ai_eval_score('{"nested":{"a":1,"a":2}}', '{"nested":{"a":2}}', 'json'),
+       ai_eval_score(repeat('[',513) || '1' || repeat(']',513), '[]', 'json');
+----
+true	false	false
+
+statement error
+SELECT ai_eval_score('ok','','contains');
+----
+nonempty pattern
+
+query IIII
+SELECT ai_eval_score(2.0,2.1,'numeric',0.2),
+       ai_eval_score(false,'false','boolean'),
+       ai_eval_score({a:1,b:[2,3]},'{"b":[2,3],"a":1.0}','json'),
+       ai_eval_score([1,2], [2,1], 'json');
+----
+true	true	true	false
+
+statement ok
+PREPARE native_score AS SELECT ai_eval_score($1, $2, 'numeric', 0.1);
+
+query I
+EXECUTE native_score(1,1.05);
+----
+true

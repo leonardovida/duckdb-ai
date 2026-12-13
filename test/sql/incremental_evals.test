@@ -1,0 +1,159 @@
+# name: test/sql/incremental_evals.test
+# description: Offline planning, safety gates and grading observed agent outcomes
+# group: [sql]
+
+require ai
+
+statement ok
+SET allow_persistent_secrets = false;
+
+statement ok
+SET enable_external_access = false;
+
+statement ok
+CREATE TABLE examples AS SELECT * FROM (VALUES
+ ('a','yes','dev','one','human'),
+ ('b','no','dev','one','verified'),
+ ('c','no','holdout','two','human'),
+ ('d','yes','holdout','three','human'),
+ ('private',NULL,'holdout','four','pending')
+) t(input,expected,split,group_id,label_source);
+
+query TIIIIII
+SELECT reason, dev_cases, holdout_cases, excluded_cases, max_new_calls, new_calls, selected
+FROM ai_eval('examples', provider:='openai', dry_run:=true, trials:=2) ORDER BY model;
+----
+insufficient cases in dev or holdout	2	2	1	12	0	false
+insufficient cases in dev or holdout	2	2	1	12	0	false
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE starts_with(table_name,'ai_eval_');
+----
+0
+
+query TIII
+SELECT reason, max_new_calls, new_calls, selected
+FROM ai_eval('examples',models:=['openai/gpt-6-luna','anthropic/claude-haiku-5-5'],
+             min_cases:=2,max_calls:=5) ORDER BY provider;
+----
+max_calls exceeded	6	0	false
+max_calls exceeded	6	0	false
+
+query III
+SELECT count(*), count(DISTINCT dataset_hash), countif(selected) FROM ai_eval_history('examples');
+----
+2	1	0
+
+query I
+SELECT count(*) FROM ai_eval_details('examples') UNION ALL SELECT count(*) FROM ai_eval_slices('examples');
+----
+0
+0
+
+query I
+SELECT ai_auto('examples',NULL) IS NULL;
+----
+true
+
+statement error
+SELECT ai_auto('examples','production');
+----
+No qualified model
+
+statement error
+SELECT ai_complete('unused', eval:='examples');
+----
+model := 'auto'
+
+statement error
+SELECT * FROM ai_eval('examples', models:=['openai/gpt-6-luna','openai/gpt-6-luna'],dry_run:=true);
+----
+Duplicate evaluation model
+
+statement error
+SELECT * FROM ai_eval('examples', models:=['model'], dry_run:=true);
+----
+Expected provider/model
+
+statement error
+SELECT * FROM ai_eval('examples', min_accuracy:='NaN');
+----
+Invalid ai_eval option
+
+statement error
+SELECT * FROM ai_eval('examples', trials:=0);
+----
+1 to 20 trials
+
+statement error
+SELECT * FROM ai_eval('examples', task:='decision',prompt:='Is it urgent?',models:=['openai/gpt-6-luna'],dry_run:=true);
+----
+boolean grader expected value
+
+statement ok
+INSERT INTO examples VALUES ('e','no','holdout','one','human');
+
+statement error
+SELECT * FROM ai_eval('examples',dry_run:=true);
+----
+group_id cannot appear in both
+
+statement ok
+DELETE FROM examples WHERE input='e';
+
+statement ok
+INSERT INTO examples VALUES ('a','no','holdout','other','human');
+
+statement error
+SELECT * FROM ai_eval('examples',dry_run:=true);
+----
+must be unique
+
+statement ok
+CREATE TABLE minimal AS SELECT 'question ' || i AS input, 'yes' AS expected FROM range(100) t(i);
+
+query III
+SELECT count(*), min(dev_cases+holdout_cases), min(dev_pending+holdout_pending)
+FROM ai_eval('minimal',provider:='anthropic',dry_run:=true);
+----
+2	100	100
+
+query III
+SELECT count(*), min(dev_cases+holdout_cases), min(dev_pending+holdout_pending)
+FROM ai_eval('minimal',provider:='google',dry_run:=true);
+----
+2	100	100
+
+statement ok
+CREATE TABLE outcomes AS SELECT * FROM (VALUES
+ ('A',1,1,true), ('A',1,2,false), ('A',2,1,true), ('A',2,2,true),
+ ('B',1,1,NULL), ('C',2,2,true)
+) t(candidate,case_id,trial,passed);
+
+query TIIRRRR
+SELECT * FROM ai_eval_report('outcomes');
+----
+A	2	2	1.0	0.75	1.0	0.5
+B	2	2	0.0	0.0	0.0	0.0
+C	2	2	0.25	0.25	0.5	0.0
+
+statement ok
+INSERT INTO outcomes VALUES ('C',2,2,false);
+
+statement error
+SELECT * FROM ai_eval_report('outcomes');
+----
+Duplicate evaluation trial
+
+query III
+SELECT request_attempts, provider_events, (SELECT count(*) FROM ai_usage()) FROM ai_usage_totals();
+----
+0	0	0
+
+statement ok
+CREATE TABLE expected_json AS SELECT 'Question' AS input, {x: 2, y: [3,4]} AS expected;
+
+query I
+SELECT count(*) FROM ai_eval('expected_json',provider:='openai',grader:='json',dry_run:=true);
+----
+2

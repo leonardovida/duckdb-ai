@@ -86,6 +86,9 @@ For a shared server, such as one serving remote clients over Quack, see
 | `ai_complete_record`, `ai_extract_record`, `ai_complete_json` | Prompt or row text plus the supplied JSON Schema. |
 | `ai_decide`, `ai_jev`, and `ai_classify`/`ai_filter` with `typesafe` | Row text in `input`, `state` or the question record, plus labels, descriptions and instructions. TypeSafe batches up to 32 rows per request. Other providers receive one row by default. With `pack_rows := true`, every question shares the input records. Never pack across tenants or security boundaries. |
 | `ai_batch_submit`, `ai_batch_resume` | Submission uploads text and custom IDs, then creates a remote job. Resume sends saved job and file IDs to the configured OpenAI origin. The local job table retains plaintext inputs and results. The provider also retains files according to its own policy. |
+| `ai_eval`, `ai_auto`, `ai_complete` and `ai_decide` with an eval | The rendered prompt or question and input go to the configured candidates. Expected answers stay in DuckDB. Automatic refresh may evaluate changed cases before a production call. A dry run sends nothing. |
+| `ai_eval_judge` | Sends the input, answer, reference and rubric to the judge you specify. |
+| `ai_eval_score`, `ai_eval_report`, `ai_eval_history`, `ai_eval_details`, `ai_eval_slices` | No model calls for stored rows. A view can still invoke its own external functions. |
 | `ai_provider_call` | The full request body you supply. |
 | `ai_embed`, `ai_similarity`, and optimized classification | Input text to embed and model name. Inputs with the same options are packed by count, estimated tokens, and bytes. `ai_similarity` uses a bounded query-local cache to send each distinct value once across vector chunks. |
 | `ai_redact` with `openai_privacy_filter` | Raw input text and model name to `POST /redact`. |
@@ -94,6 +97,16 @@ For a shared server, such as one serving remote clients over Quack, see
 | `ai_query_data` | The natural-language question and generated schema context are sent during bind; generated SQL is validated as one read-only DuckDB `SELECT` before execution. SQL assistant schema context is sent in the provider system message when the provider protocol supports it. Successful generated SQL is cached in memory for repeated binds with the same question, schema context, and output-affecting options. |
 | `ai_parse_document` | Binary document content encoded as base64, MIME type, parser profile, and optional page selection are sent to `DUCKDB_AI_CONTROL_PLANE_URL`. |
 | Endpoint provisioning functions | Safe external-model metadata, operation IDs, and explicit spend ceilings are sent to `DUCKDB_AI_CONTROL_PLANE_URL`. Cloud credentials are not read or sent by the extension. |
+
+## Evaluation data
+
+Use trusted databases and limit write access to the case and policy tables.
+Anyone able to edit them can change the inputs, providers and routing
+criteria for future runs. The runner stores prompts, references, predictions,
+errors, costs and hashes in plaintext. Hashes are identifiers, not access
+controls. Evaluation requests disable optional text logging. Explicit
+judge calls follow normal logging settings. Clearing the response cache or
+usage history leaves evaluation data intact.
 
 ## Optional control plane
 
