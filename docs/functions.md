@@ -96,6 +96,13 @@ FROM ai_usage();
 | `ai_cache_stats()` | Table | Inspect response cache reuse, size and evictions. |
 | `ai_decision_plan(state, questions[, ...])` | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
 | `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])` | Scalar | Estimate the USD cost of a single request using catalog rates. |
+| `ai_trace_read(path, tenant[, include_content])` | Table macro | Read normalized trace exports. |
+| `PRAGMA ai_trace_ingest` | Pragma | Insert new spans and reject conflicting copies. |
+| `ai_trace_summary(table_name, tenant[, ...])` | Table macro | Summarize span errors, outcomes, latency and usage. |
+| `ai_trace_questions(table_name, tenant, workflow[, ...])` | Table macro | Sample common, failed or uniformly hashed questions. |
+| `PRAGMA ai_init_trace_review` | Pragma | Create a review queue. |
+| `ai_trace_drafts(table_name, tenant, workflow, provider, model, instructions, revision[, ...])` | Table macro | Generate missing reference answers for review. |
+| `ai_trace_cases(tenant, workflow, revision)` | Table macro | Materialize approved examples. |
 | `ai_eval(table_name[, ...])` | Table | Compare models, qualify a winner and reuse saved trials. |
 | `ai_auto(eval_name, input)` | Macro | Apply the qualified prompt and model to new rows. |
 | `ai_eval_score(actual, expected[, ...])` | Scalar | Run one local deterministic check. |
@@ -1486,6 +1493,133 @@ SELECT ai_recommended_batch_size(100, 200, 200000, 500);
 ```
 
 Result: `BIGINT`
+
+## Trace import and review
+
+See [Turn production traces into reviewed evals](cookbooks/trace-evaluations.md)
+for the OTLP adapter, operation on DuckLake and Iceberg, and a complete
+review workflow. These functions use the current connection. Loading
+`ai` creates no tables.
+
+#### `ai_trace_read(path, tenant[, include_content])`
+
+Read normalized newline-delimited JSON with DuckDB's `json` extension.
+Each row must match the specified tenant. Supply printable ASCII tenant
+IDs without spaces, up to 128 characters. Use a single-tenant path.
+Repeated identical spans collapse to one. Conflicting copies fail the
+import. The default `include_content := false` clears the three content
+columns before hashing or returning any row.
+
+```sql
+SELECT trace_id, span_id, service, status FROM ai_trace_read('spans.jsonl', 'acme');
+```
+
+The result contains the following columns. Optional input fields default
+to NULL except for `status`.
+
+| Columns | Type and meaning |
+| --- | --- |
+| `tenant`, `trace_id`, `span_id`, `parent_span_id` | VARCHAR. Tenant and nonzero hexadecimal trace (32 digits) and span (16 digits) IDs are required. The optional parent ID must differ from the span ID. |
+| `start_ns`, `end_ns` | Required BIGINT Unix nanoseconds. Start must be positive and no later than end. |
+| `service`, `operation`, `provider`, `model`, `workflow`, `revision` | VARCHAR metadata. Use sanitized values. |
+| `conversation_hash`, `input`, `output` | VARCHAR content. A conversation hash uses `sha256:` and 64 lowercase hex digits. |
+| `status`, `passed` | VARCHAR span status (`ok`, `error` or default `unset`) and an independent nullable BOOLEAN outcome. |
+| `input_tokens`, `output_tokens` | Nonnegative BIGINT usage, NULL if unknown. |
+| `content_hash` | Generated VARCHAR SHA-256 digest of the normalized stored fields. |
+
+#### `PRAGMA ai_trace_ingest`
+
+`ai_trace_ingest(table_name, tenant, path[, include_content])` creates the
+target if absent, then inserts only new rows from `ai_trace_read`. Use a
+simple table name, `schema.table` or `catalog.schema.table`. The default
+schema is `main`. Use one writer per lakehouse destination. A native table
+created by the pragma has a primary key on tenant, trace and span IDs.
+An existing identity with a different digest aborts the insert. An empty
+table may remain after a failed first import.
+
+```sql
+PRAGMA ai_trace_ingest('spans', 'acme', 'spans.jsonl', true);
+```
+
+The pragma writes the schema above and returns no model results.
+
+#### `ai_trace_summary(table_name, tenant[, since_ns, until_ns])`
+
+Group spans by `workflow`, `revision`, `provider` and `model` for one tenant.
+The start-time range includes the lower bound and excludes the upper
+bound. Defaults are 0 and the largest signed BIGINT.
+
+```sql
+SELECT * FROM ai_trace_summary('spans', 'acme');
+```
+
+Returns the grouping columns, `spans`, distinct `traces`, span `errors`,
+`labeled` spans, `pass_rate` over known outcomes, `p95_ms` of span duration,
+sums of known `input_tokens` and `output_tokens`, and `unmetered` spans
+missing either count. Parent and child usage can overlap.
+
+#### `ai_trace_questions(table_name, tenant, workflow[, ...])`
+
+Group nonblank inputs by exact text. Specify `sample_size` from 1 to 10,000
+(default 100), the same `since_ns` and `until_ns` bounds, and a strategy.
+Use `common` for highest frequency, `failures` for most traces with a span
+error or false outcome, or `uniform` for stable hash order. Case IDs break
+ties. These queries perform no model calls.
+
+```sql
+SELECT * FROM ai_trace_questions('spans', 'acme', 'support', strategy := 'failures');
+```
+
+Returns `case_id` (hash of tenant, workflow and input), `input`, distinct
+trace counts `frequency`, `failures`, `labeled`, and the latest example's
+`last_seen_ns`, `trace_id`, `span_id` and `group_id` (conversation hash,
+falling back to trace identity).
+
+#### `PRAGMA ai_init_trace_review`
+
+Create the persistent `main.ai_trace_reviews` table in a native DuckDB
+database. No model calls or result rows.
+
+```sql
+PRAGMA ai_init_trace_review;
+```
+
+Each row holds the fields from `ai_trace_drafts`, an automatic `attempt_id`
+and `created_at`, and nullable `expected`, `reviewer` and `reviewed_at`.
+Protect both the review table and the derived case sets.
+
+#### `ai_trace_drafts(table_name, tenant, workflow, provider, model, instructions, revision[, ...])`
+
+Send only sampled inputs and your system instructions to the chosen
+reference model. Accepts the same sampling options as `ai_trace_questions`.
+Successful drafts already stored for the same case, provider, model,
+instructions and revision are skipped. The response cache and external
+usage log sampling are disabled for these calls. Insert the returned rows
+to save progress. A plain SELECT can incur charges without saving anything.
+
+```sql
+INSERT INTO main.ai_trace_reviews BY NAME
+SELECT * FROM ai_trace_drafts('spans', 'acme', 'support', 'openai', 'gpt-6.1-terra',
+                              'Reply billing or support.', 'v1', sample_size := 25);
+```
+
+Returns `draft_id` (NULL for failures), `tenant`, `workflow`, `case_id`,
+`group_id`, `trace_id`, `span_id`, `input`, `frequency`, `failures`, `provider`,
+`model`, `reference_revision`, `instructions`, `draft` and `error`.
+
+#### `ai_trace_cases(tenant, workflow, revision)`
+
+Read reviewed answers for the requested reference revision. Only a
+successful attempt with a reviewer, review time and nonblank expected
+answer qualifies. Multiple approved answers to one case and revision
+raise an error. Rejected, failed or untouched drafts stay out.
+
+```sql
+CREATE TABLE support_cases AS SELECT * FROM ai_trace_cases('acme', 'support', 'v1');
+```
+
+Returns `case_id`, `group_id`, `input`, `expected`, `label_source` set to
+`verified`, `trace_id`, `span_id`, `draft_id`, `reviewer` and `reviewed_at`.
 
 ## Evaluations and auto routing
 

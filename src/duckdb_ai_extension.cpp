@@ -4,6 +4,7 @@
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_provider.hpp"
 #include "duckdb_ai_registry.hpp"
+#include "duckdb_ai_traces.hpp"
 #include "duckdb_ai_jobs.hpp"
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_metrics.hpp"
@@ -11137,6 +11138,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterAiProviderSecret(loader);
 	duckdb_ai::RegisterPromptRegistry(loader);
 	duckdb_ai::RegisterEvals(loader);
+	duckdb_ai::RegisterTraces(loader);
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	ParserExtension::Register(config, ExternalModelParserExtension());
 

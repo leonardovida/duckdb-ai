@@ -212,6 +212,7 @@ in [provider settings and secrets](docs/functions.md#provider-settings-and-secre
 | Typed decisions with confidence | `ai_decide` ([decision models](docs/provider-guides.md#decision-models): OpenAI, Gemini, Jev, Clef, Perplexity, Ollama) | `STRUCT` of choices, scores and probabilities |
 | Raw provider APIs | `ai_provider_call` | full provider JSON (tools, reasoning, streaming events) |
 | Preview without calling a model | `ai_completion_request_json`, `ai_embedding_request_json`, `ai_count_tokens` | request JSON; approximate token count |
+| Turn traces into evals | `ai_trace_ingest`, `ai_trace_questions`, `ai_trace_drafts`, `ai_trace_cases` | sampled questions and reviewed references |
 | Choose and run a model | `ai_eval`, `ai_auto` | saved leaderboard and typed row results |
 | Grade saved agent outcomes | `ai_eval_score`, `ai_eval_report`, `ai_eval_judge` | checks, reliability and verdicts |
 | Plan and evaluate | `ai_decision_plan`, `ai_estimate_cost`, `ai_evaluate_binary` | batch plan, USD estimate, quality metrics |
@@ -257,6 +258,11 @@ before serving and stops if no model qualifies. You can also use
 `ai_complete(body, model := 'auto', eval := 'triage')`. See the
 [eval cookbook](docs/cookbooks/automatic-evals.md) for a runnable example,
 self-hosted models and offline scoring of entire agent workflows.
+
+[Build an eval from production traces](docs/cookbooks/trace-evaluations.md)
+with OpenTelemetry exports, DuckDB, DuckLake or Iceberg. Sample recurring
+questions and failures locally. An optional reference model drafts answers
+for review. Only approved cases enter the evaluation.
 
 ### Version prompts and evaluation data
 

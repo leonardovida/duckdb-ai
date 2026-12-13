@@ -23,6 +23,9 @@ Each page lists its provider, model and credential prerequisites at the top.
 
 ## Production workflows
 
+- [Turn production traces into reviewed evals](trace-evaluations.md) to
+  import OpenTelemetry data, sample questions and review model drafts.
+
 - [Choose a model with your own evals](automatic-evals.md) to compare
   candidates, qualify a route and run only changed cases.
 
