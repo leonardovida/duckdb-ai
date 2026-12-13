@@ -16,6 +16,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Opt into multi-row decision requests with `pack_rows := true`. Rows share
   context, so evaluate quality before enabling it. Jev retains its existing
   batching default. Profiles now accept `model_type = 'decision'`.
+- Add scoped dbt semantic context to schema previews and SQL generation.
 - With caching enabled, repeated decision and embedding inputs share work.
   Concurrent embedding requests also share individual cache misses. Clearing
   the cache prevents older in-flight responses from repopulating it.

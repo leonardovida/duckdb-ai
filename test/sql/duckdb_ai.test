@@ -397,6 +397,53 @@ SELECT contains(summary, 'Sample row limit per table: 2') AND contains(summary, 
 ----
 true
 
+query I
+SELECT contains(summary, 'dbt semantic context') AND contains(summary, 'join_keys: order_id [primary]') AND contains(summary, 'dimensions: order_date [time]') AND contains(summary, 'metric: order_revenue') FROM ai_schema_prompt(
+    include_tables := ['ai_schema_prompt_orders'],
+    dbt_manifest := '{"semantic_models":[{"name":"orders","node_relation":{"database":"memory","schema_name":"main","alias":"ai_schema_prompt_orders"},"entities":[{"name":"order_id","type":"primary","expr":"id"}],"dimensions":[{"name":"order_date","type":"time","expr":"order_date"}],"measures":[{"name":"revenue","agg":"sum","expr":"amount"}]}],"metrics":[{"name":"order_revenue","type":"simple","type_params":{"measure":{"name":"revenue"}}}]}'
+);
+----
+true
+
+query I
+SELECT ai_sql('revenue by month', include_tables := ['ai_schema_prompt_orders'], dbt_manifest := '{"semantic_models":[{"name":"orders","node_relation":{"database":"memory","schema_name":"main","alias":"ai_schema_prompt_orders"},"measures":[{"name":"revenue","agg":"sum"}]}],"metrics":[{"name":"order_revenue","type_params":{"measure":{"name":"revenue"}}}]}', provider := 'not-a-provider', fail_on_error := false) IS NULL;
+----
+true
+
+query I
+SELECT count(*) = 0 FROM ai_query_data('revenue by month', include_tables := ['ai_schema_prompt_orders'], dbt_manifest := '{"semantic_models":[{"name":"orders","node_relation":{"database":"memory","schema_name":"main","alias":"ai_schema_prompt_orders"},"measures":[{"name":"revenue","agg":"sum"}]}],"metrics":[{"name":"order_revenue","type_params":{"measure":{"name":"revenue"}}}]}', provider := 'not-a-provider', fail_on_error := false);
+----
+true
+
+statement error
+SELECT summary FROM ai_schema_prompt(dbt_manifest := '{"semantic_models":[]}');
+----
+Binder Error: dbt_manifest requires explicit include_tables to limit semantic context
+
+statement error
+SELECT summary FROM ai_schema_prompt(include_tables := ['ai_schema_prompt_orders'], dbt_manifest := '{"semantic_models":[{"name":"orders","node_relation":{"database":"memory","schema_name":"main","alias":"other_table"}}]}');
+----
+Binder Error: dbt_manifest has no semantic model for the explicitly allowed tables
+
+statement error
+SELECT * FROM ai_schema_prompt(include_tables := ['main.ai_schema_prompt_orders'], exclude_tables := ['ai_schema_prompt_orders'],
+    dbt_manifest := '{"semantic_models":[{"name":"orders","node_relation":{"schema_name":"main","alias":"ai_schema_prompt_orders"}}]}');
+----
+no semantic model
+
+statement error
+SELECT * FROM ai_schema_prompt(include_tables := ['ai_schema_prompt_orders'],
+    dbt_manifest := '{"semantic_models":[{"name":"other","node_relation":{"database":"private","schema_name":"main","alias":"ai_schema_prompt_orders"}}]}');
+----
+no semantic model
+
+query I
+SELECT contains(summary,'orders') AND NOT contains(summary,'secret') AND NOT contains(summary,'create_sql')
+FROM ai_schema_prompt(include_tables := ['main.ai_schema_prompt_orders'],
+    dbt_manifest := '{"semantic_models":[{"name":"orders","node_relation":{"schema_name":"main","alias":"ai_schema_prompt_orders"},"measures":[{"name":"revenue","agg":"sum","expr":"secret + 1"}]}],"metrics":[{"name":"secret_metric","type":"ratio","type_params":{"measure":{"name":"revenue"}}}]}');
+----
+true
+
 # Nested schemas: a qualified filter names the whole schema path, so it never picks a same-named nested table.
 statement ok
 CREATE SCHEMA ai_nested_finance; CREATE SCHEMA ai_nested_finance.reports; CREATE SCHEMA reports;

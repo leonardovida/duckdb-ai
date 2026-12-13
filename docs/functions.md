@@ -1122,7 +1122,11 @@ strips common markdown code fences, and rejects output that is not one read-only
 context from `ai_schema_prompt()`. With `fix_attempts := N` (0 to 5, default 0),
 the function verifies the generated SQL binds against the current catalog and,
 when it does not, feeds the bind error back to the model for up to `N`
-correction rounds before failing.
+correction rounds before failing. Pass `dbt_manifest := getvariable('semantics')`
+to add dbt semantic models, metrics, dimensions, measures and entity join keys.
+The option requires `include_tables := [...]`. Only semantic models whose relation
+matches that explicit allowlist are rendered. Invalid manifests, ambiguous scope,
+and a manifest with no matching relation fail before a provider request.
 
 Example:
 
@@ -1136,6 +1140,17 @@ Example with self-correction:
 SELECT ai_sql('count orders by status', fix_attempts := 2);
 ```
 
+Load the artifact into a variable before binding the query.
+
+```sql
+SET VARIABLE semantics = (SELECT content FROM read_text('target/semantic_manifest.json'));
+SELECT ai_sql(
+    'revenue by customer and month',
+    include_tables := ['analytics.orders'],
+    dbt_manifest := getvariable('semantics')
+);
+```
+
 Result: `VARCHAR` containing a read-only DuckDB `SELECT`
 
 #### `ai_query_data(question[, schema_context[, model[, provider]]])`
@@ -1143,7 +1158,7 @@ Result: `VARCHAR` containing a read-only DuckDB `SELECT`
 Description: Table function that generates one read-only DuckDB `SELECT` at bind
 time and executes it as a subquery. Successful generated SQL is cached in the
 current DuckDB database instance for repeated binds with the same question,
-schema context, resolved provider credentials, model profile, and output-affecting
+schema context, dbt semantic context, resolved provider credentials, model profile, and output-affecting
 options. The cache retains at most 1,024 entries and 64 MiB of key/SQL text, evicting
 least recently used entries; oversized entries bypass caching. Use `on_error := 'null'` to return
 an empty error-shaped relation instead of failing the bind; the error is
@@ -1157,6 +1172,12 @@ Each correction is a regular model call and appears in `ai_usage()` alongside an
 `ai_query_data_fix_attempt` event. Cached SQL is re-verified on cache hits when
 `fix_attempts > 0`, so entries that stopped binding after a schema change are
 repaired instead of failing.
+
+`dbt_manifest` accepts constant JSON text, a JSON value or a nested STRUCT. It is a semantic context input, not a file path. The supported
+artifact is dbt's `semantic_manifest.json`, whose top-level `semantic_models`
+and `metrics` entries define the context. See dbt's [Semantic manifest artifact
+contract](https://docs.getdbt.com/reference/artifacts/sl-manifest) and [semantic
+model properties](https://docs.getdbt.com/reference/semantic-model-properties).
 
 Example:
 
@@ -1188,7 +1209,12 @@ Result: the result columns of the generated query
 Description: Table function that returns one `summary` row with deterministic
 DuckDB catalog context. `include_tables` and `exclude_tables` accept table,
 `schema.table`, or `catalog.schema.table` names. `sample_rows` includes bounded
-sample rows for local DuckDB tables during execution.
+sample rows for local DuckDB tables during execution. `dbt_manifest` accepts
+manifest JSON, requires an explicit `include_tables` allowlist, and adds only
+matching dbt semantic models, metrics, dimensions, measures and entity join
+keys. It does not read files itself. Use `read_text` when the manifest is on
+disk. With a manifest, the generated context keeps table names and typed
+columns but omits catalog DDL and manifest SQL.
 
 Example:
 
@@ -1198,6 +1224,26 @@ FROM ai_schema_prompt(
     include_tables := ['main.orders'],
     exclude_tables := ['main.internal_audit'],
     sample_rows := 3
+);
+```
+
+Match `node_relation.alias` and `schema_name` against the actual tables in
+DuckDB after exclusions. If supplied, `database` must also match. Qualify
+ambiguous names. A custom `schema_context` cannot be combined with a
+manifest. Metadata is limited to identifier names, field types, aggregation
+names and direct column references. Only simple, unfiltered metrics on a
+scoped measure are included. Complex expressions and derived metrics require
+MetricFlow. The table list scopes the prompt, not SQL execution privileges.
+Use a trusted manifest and restrict database permissions separately.
+
+Preview the exact semantic context locally before sending a question.
+
+```sql
+SET VARIABLE semantics = (SELECT content FROM read_text('target/semantic_manifest.json'));
+SELECT summary
+FROM ai_schema_prompt(
+    include_tables := ['analytics.orders'],
+    dbt_manifest := getvariable('semantics')
 );
 ```
 
@@ -1729,6 +1775,7 @@ SQL assistant table functions also accept:
 | `include_tables` | `VARCHAR[]` | Limit generated local catalog context to matching tables. |
 | `exclude_tables` | `VARCHAR[]` | Remove matching tables from generated local catalog context. |
 | `sample_rows` | `BIGINT` | Include up to 100 sample rows per local table. |
+| `dbt_manifest` | `ANY` | dbt `semantic_manifest.json` content, supplied as JSON text or a nested DuckDB value. Requires `include_tables`; only matching semantic models and their metrics are rendered. `dbt_manifest_json` is an alias. |
 | `mode` | `VARCHAR` | `ai_fix_sql` only. `query` or `full` rewrites the full query; `line` rewrites one error line. |
 | `error` | `VARCHAR` | `ai_fix_sql` only. Error text included in the correction prompt; in line mode it also identifies the target line. Without an explicit `mode`, passing `error` selects line mode. |
 | `fix_attempts` | `BIGINT` | `ai_sql`, `ai_query_data`, and `ai_fix_sql` query mode. Number of bind-verified self-correction rounds from 0 to 5. Default 0 keeps single-shot behavior. |
