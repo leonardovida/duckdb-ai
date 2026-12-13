@@ -17,6 +17,7 @@
 | duckdb_ai_log_strict                     | Fail the SQL query when a usage log cannot be delivered                                                                     | BOOLEAN    | GLOBAL | []      | NULL        |
 | duckdb_ai_log_tags                       | Tags added to every usage log, for example 'app=triage,env=prod'                                                            | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_max_concurrent_requests        | Maximum provider requests in flight at once (0 to 64); 0 removes the limit, -1 uses the default                             | BIGINT     | GLOBAL | []      | -1          |
+| duckdb_ai_max_requests_per_query         | Maximum model HTTP attempts per SQL query, including retries and splits (0 allows only reuse, -1 is unlimited)              | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_min_request_interval_ms        | Minimum milliseconds between the starts of provider requests (0 to 60000); -1 uses the default                              | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_model                          | Default model for every ai_* function unless model := or a function-family model setting is set                             | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_on_error                       | Failed provider calls: fail stops the query, null returns NULL, capture also keeps the error where the function returns one | VARCHAR    | GLOBAL | []      |             |
@@ -28,6 +29,7 @@
 | duckdb_ai_retry_backoff_ms               | Base wait between retries in milliseconds (0 to 60000), with jitter; -1 uses the default                                    | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_retry_count                    | Retries after network errors and retryable statuses such as 429 and 5xx (0 to 10); -1 uses the default                      | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_sql_assistant_model            | Default model for ai_sql, ai_query_data, ai_explain_sql and ai_fix_sql                                                      | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_stop_after_failures            | Stop new model calls after consecutive provider failures in a query (0 disables)                                            | BIGINT     | GLOBAL | []      | 0           |
 | duckdb_ai_task_model                     | Default model for text tasks such as ai_classify, ai_summarize, ai_translate and ai_filter                                  | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_timeout_seconds                | Timeout for each provider request in seconds; 0 uses the extension default                                                  | BIGINT     | GLOBAL | []      | 0           |
 | duckdb_ai_token_limit_per_minute         | Cap on estimated provider tokens per rolling minute (0 to 10000000000); 0 removes the cap, -1 uses the default              | BIGINT     | GLOBAL | []      | -1          |

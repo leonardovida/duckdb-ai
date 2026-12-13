@@ -73,7 +73,7 @@ particular region. NULL prices mean the extension has no applicable rate.
 | `dashscope` / `qwen` | OpenAI-compatible chat and embeddings | `qwen-plus`; embeddings use `text-embedding-v4` | `DASHSCOPE_API_KEY`, `ALIBABA_API_KEY`, or `QWEN_API_KEY` | Defaults to `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`; override with a workspace-specific base URL when needed. |
 | `deepinfra` | OpenAI-compatible chat and embeddings | `meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo`; embeddings use `BAAI/bge-large-en-v1.5` | `DEEPINFRA_API_KEY` | Defaults to `https://api.deepinfra.com/v1/openai`. |
 | `fireworks` | OpenAI-compatible chat and embeddings | `accounts/fireworks/models/gpt-oss-120b`; embeddings use `nomic-ai/nomic-embed-text-v1.5` | `FIREWORKS_API_KEY` | Defaults to `https://api.fireworks.ai/inference/v1`. |
-| `gemini` / `gcp` / `google` | OpenAI-compatible chat and embeddings | `gemini-3.8-flash`; embeddings use `gemini-embedding-2` | `GEMINI_API_KEY` | Defaults to Google's OpenAI-compatible endpoint. |
+| `gemini` / `gcp` / `google` | Chat, embeddings and Google Decisions | `gemini-3.8-flash`, `gemini-embedding-2`, `gemini-decision-1` | `GEMINI_API_KEY` | Defaults to Google's OpenAI-compatible endpoint. |
 | `groq` | OpenAI-compatible chat | `openai/gpt-oss-20b` | `GROQ_API_KEY` | Defaults to `https://api.groq.com/openai/v1`. |
 | `huggingface` / `hf` | OpenAI-compatible chat | `openai/gpt-oss-120b` | `HF_TOKEN`, `HUGGINGFACE_API_KEY`, or `HUGGING_FACE_HUB_TOKEN` | Defaults to `https://router.huggingface.co/v1`. |
 | `hunyuan` / `tencent_hunyuan` | OpenAI-compatible chat through Tencent TokenHub | `hy3` | `HUNYUAN_API_KEY`, `TOKENHUB_API_KEY`, or `TENCENT_TOKENHUB_API_KEY` | Defaults to `https://tokenhub.tencentmaas.com/v1`; `TOKENHUB_BASE_URL` selects another TokenHub region. |
@@ -176,6 +176,7 @@ for question types and result fields.
 | Provider | Default model | Setup |
 | --- | --- | --- |
 | [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) | `gpt-6-luna` | `OPENAI_API_KEY` |
+| [Google Decisions](https://aistudio.google.com/docs/decisions-api) | `gemini-decision-1` | `GEMINI_API_KEY` |
 | [TypeSafe Jev](#typesafe-jev) | `jev-latest` | `TYPESAFE_API_KEY` |
 | Cloudflare Clef | `clef` (also `clef-2`, `clef-omni`, `clef-flash`) | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`, as for [Workers AI](#cloudflare-workers-ai) |
 | Perplexity | `pplx-decider-v1.1-27b` (also `pplx-decider-v1.3` and `pplx-decider-flash-v1.3`) | `PERPLEXITY_API_KEY` |
@@ -219,9 +220,8 @@ provider's secret, because they name chat models. Set the model with
 `CLOUDFLARE_DECISION_MODEL=clef-flash` or `OLLAMA_DECISION_MODEL=tev1`.
 
 Per-question `instructions` (the `{instructions, criteria}` form) work with
-every provider. Only TypeSafe batches up to 32 rows into one request. Other
-providers send one request per row, concurrently up to
-`max_concurrent_requests`. For a single yes/no probability, write a
+every provider. TypeSafe batches by default. Other providers send one request
+per row unless you opt into [shared batches](cookbooks/batch-planning.md). For a single yes/no probability, write a
 question as a string. The preview below does not call the provider.
 
 ```sql
@@ -262,7 +262,7 @@ SELECT ai_provider_call(
 Replace `ACCOUNT_ID` with your account ID. On success,
 `json_extract(r.value, '$.answers.amount.value')` reads the amount. Use
 `r.error` to separate failed calls. For OpenAI and Perplexity the complete
-endpoint ends in `/v1/decisions`.
+endpoint ends in `/v1/decisions`. For Gemini it ends in `/v1beta/decisions`.
 
 ## TypeSafe Jev
 
@@ -548,7 +548,22 @@ charges require separate accounting.
 
 ## Gemini
 
-Gemini uses Google's OpenAI-compatible endpoint.
+Gemini chat and embeddings use Google's OpenAI-compatible endpoint.
+For typed decisions, use the same credentials and `provider := 'gemini'`.
+The extension sends text to Google's [Decisions API](https://aistudio.google.com/docs/decisions-api)
+at `/v1beta/decisions` with the `x-goog-api-key` header. It selects
+`gemini-decision-1` independently of the chat model.
+
+```sql
+SELECT ai_decision_request_json('My order is damaged.',
+    {damaged: 'Does the customer report damage?'}, provider := 'gemini');
+```
+
+Replace `ai_decision_request_json` with `ai_decide` to call the model.
+[Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1)
+charges for shared input once plus the questions, with zero output tokens.
+Local response caching and `pack_rows` work in DuckDB. Google lists no
+provider context caching or asynchronous Batch API for this model.
 
 ```sh
 export GEMINI_API_KEY='...'

@@ -19,7 +19,7 @@ in a review table.
 
 - A decision model. The examples use the local Ollama model `nimble`, which
   needs Ollama 0.35 or later and `ollama pull nimble`. To use another decision
-  provider (`openai`, `typesafe`, `cloudflare`, `perplexity` or `systemone`), change
+  provider (`openai`, `gemini`, `typesafe`, `cloudflare`, `perplexity` or `systemone`), change
   `provider` and `model`. See [decision models](../provider-guides.md#decision-models).
 - A chat model for the fallback step. The examples use OpenAI `gpt-5.6-luna`,
   so set `OPENAI_API_KEY` in the environment before starting DuckDB.
@@ -33,7 +33,7 @@ in a review table.
 | Several questions about one row | One request answers all of them | One request per function call, or one JSON Schema with several fields |
 | Confidence for a threshold | Yes | No |
 | Free text, such as a reason or a summary | No | Yes |
-| Providers | `openai`, `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, `systemone` | Any completion provider |
+| Providers | `openai`, `gemini`, `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, `systemone` | Any completion provider |
 
 Use a decision model for fixed-choice questions at volume, when you want to set
 your own threshold. Use a chat model when you need an explanation or other free
@@ -240,10 +240,8 @@ message in the `error` column of `ai_usage()`.
 
 - With `return_result := true`, `result IS NULL` means the input was
   skipped. Use `result.error IS NOT NULL` to select failed rows for retry.
-- **One request per row, except TypeSafe.** `openai`, `ollama`, `cloudflare`,
-  `perplexity` and `systemone` send one request per non-NULL row, run
-  concurrently up to `max_concurrent_requests`. Only `typesafe` batches rows,
-  up to 32 per request (`batch_size`). See [typed decisions](jev-decisions.md).
+- TypeSafe batches rows by default. Other providers use independent
+  requests unless you opt into [shared batches](batch-planning.md).
 - **Question limits.** A choice takes 1 to 255 labels, and a score takes 2 to
   10 levels. Providers enforce their own caps on top of that: for example,
   Ollama accepts at most 26 options or levels and 64 questions per request.

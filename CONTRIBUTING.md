@@ -57,6 +57,15 @@ python3 test/benchmarks/embedding_chunk_benchmark.py \
   --before /path/to/original-duckdb --after build/release/duckdb
 ```
 
+For cold, warm and fully distinct embedding workloads and opt-in decision
+packing, use the [batch and cache comparison](test/benchmarks/batch-cache-review.md).
+The runner records request counts, JSON bytes, output checksums and timings.
+
+```sh
+python3 test/benchmarks/batch_cache_benchmark.py \
+  --before /path/to/duckdb-0.10.0 --after build/release/duckdb --repetitions 9
+```
+
 Run documentation site checks from `website/`:
 
 ```bash

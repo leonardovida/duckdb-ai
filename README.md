@@ -209,10 +209,11 @@ in [provider settings and secrets](docs/functions.md#provider-settings-and-secre
 | Summarize groups | `ai_agg`, `ai_summarize_agg` (aggregates) | text per group |
 | Prepare documents for RAG | `ai_generate_chunks`, `ai_prep_search`, `ai_parse_document` | chunk tables |
 | Text-to-SQL | `ai_sql`, `ai_query_data`, `ai_explain_sql`, `ai_fix_sql` | SQL text; query results |
-| Typed decisions with confidence | `ai_decide` ([decision models](docs/provider-guides.md#decision-models): OpenAI, Jev, Clef, Perplexity, Ollama) | `STRUCT` of choices, scores and probabilities |
+| Typed decisions with confidence | `ai_decide` ([decision models](docs/provider-guides.md#decision-models): OpenAI, Gemini, Jev, Clef, Perplexity, Ollama) | `STRUCT` of choices, scores and probabilities |
 | Raw provider APIs | `ai_provider_call` | full provider JSON (tools, reasoning, streaming events) |
 | Preview without calling a model | `ai_completion_request_json`, `ai_embedding_request_json`, `ai_count_tokens` | request JSON; approximate token count |
-| Usage, cost and caches | `ai_usage()`, `ai_usage_summary()`, `ai_usage_totals()`, `ai_query_cache_stats()` | tables |
+| Plan and evaluate | `ai_decision_plan`, `ai_estimate_cost`, `ai_evaluate_binary` | batch plan, USD estimate, quality metrics |
+| Usage, cost and caches | `ai_cache_stats()`, `ai_usage()`, `ai_usage_summary()`, `ai_usage_totals()`, `ai_query_cache_stats()` | tables |
 
 The [SQL reference](docs/functions.md) documents every function, its named
 options (timeouts, retries, concurrency, caching, JSON Schemas, cost tracking,
@@ -257,9 +258,9 @@ SELECT ai_decision_request_json('Please refund me.',
     {refund: 'Does the customer want a refund?'}, provider := 'openai');
 ```
 
-After `ollama pull nimble`, run this with Ollama 0.35 or later. To use
-OpenAI Decisions instead, set `provider := 'openai'` with `OPENAI_API_KEY`
-configured. The provider receives the input text.
+After `ollama pull nimble`, run this with Ollama 0.35 or later. For a hosted
+model, use `provider := 'openai'` with `OPENAI_API_KEY` or `provider := 'gemini'`
+with `GEMINI_API_KEY`. The provider receives the input text.
 
 ```sql
 CREATE TEMP TABLE decisions AS
@@ -283,6 +284,34 @@ typed extraction, scores and embeddings. `r.value` keeps the original SQL
 type. A NULL input skips the call and returns a NULL struct. Save results
 before splitting them into successes, retries and review queues. See
 [route by confidence](docs/cookbooks/decision-routing.md).
+
+### Plan a batch before spending money
+
+This query makes no model calls. It estimates the initial request count
+for eight records per request and counts inputs skipped as duplicates.
+
+```sql
+WITH planned AS MATERIALIZED (
+    SELECT ai_decision_plan(body, {urgent: 'Is the customer blocked?'},
+        provider := 'openai', batch_size := 8, pack_rows := true, cache := true) AS p
+    FROM support_tickets
+)
+SELECT countif(p.starts_request) AS requests, countif(p.duplicate) AS duplicates,
+       sum(p.estimated_input_tokens) AS tokens, count(p.error) AS rejected
+FROM planned;
+```
+
+Shared batches let the model see other records in the same request.
+Keep them off across tenants. [Compare batch sizes on labeled data](docs/cookbooks/batch-planning.md)
+before using them in a pipeline. Use `ai_cache_stats()` to check reuse and
+[resumable enrichment](docs/cookbooks/resumable-enrichment.md) to keep
+successful answers across restarts.
+
+For unattended jobs, `SET duckdb_ai_max_requests_per_query = 100` caps
+HTTP attempts per statement, including retries. Set
+`duckdb_ai_stop_after_failures = 3` to stop new calls during an outage.
+Both [query limits](docs/runtime-behavior.md#limit-requests-per-query) are
+optional and apply across providers.
 
 ### Extract typed fields
 
@@ -470,7 +499,7 @@ names, aliases, credentials, endpoints, default models and embedding support.
 | Hosted models | OpenAI, Anthropic Claude, Google Gemini, Mistral, DeepSeek, xAI, Cohere, Perplexity, Groq, Cerebras, Fireworks AI, Together AI, DeepInfra, Hugging Face, NVIDIA NIM, Nebius, SambaNova, SiliconFlow |
 | Cloud platforms and gateways | Azure OpenAI, Amazon Bedrock, Google Vertex AI, Cloudflare Workers AI, Databricks, Snowflake Cortex, OpenRouter, Vercel AI Gateway, Poe |
 | Additional model platforms | Alibaba DashScope (Qwen), Moonshot (Kimi), MiniMax, Z.ai (GLM), Tencent Hunyuan, Baidu Qianfan (ERNIE), StepFun, Volcengine (Doubao), Xiaomi MiMo |
-| Decision models, through `ai_decide` | OpenAI GPT-6 Luna, TypeSafe Jev, Cloudflare Clef, Perplexity Decider, Ollama, any `/v1/systemone` endpoint |
+| Decision models, through `ai_decide` | OpenAI GPT-6 Luna, Gemini Decision 1, TypeSafe Jev, Cloudflare Clef, Perplexity Decider, Ollama, any `/v1/systemone` endpoint |
 
 Provider capabilities differ: not every provider offers embeddings, JSON
 Schema enforcement, or every native API. Tests use local mocks of each

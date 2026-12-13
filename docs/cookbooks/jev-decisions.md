@@ -12,8 +12,8 @@ Use `ai_decide` to classify, rate and flag table rows in one call. You write the
 questions as SQL values and get a `STRUCT` back. Its fields work directly in
 `SELECT`, `WHERE`, aggregations and Parquet exports, without parsing JSON.
 
-This page uses TypeSafe Jev (`provider := 'typesafe'`), the only decision
-provider that batches rows: up to 32 non-null rows per request by default.
+This page uses TypeSafe Jev (`provider := 'typesafe'`), which batches
+up to 32 non-NULL rows per request by default.
 `ai_jev(x, q)` is shorthand for `ai_decide(x, q, provider := 'typesafe')`. It
 does not accept the `provider` or `profile` options or the
 `{instructions, criteria}` question form.
@@ -23,8 +23,8 @@ The first three sections (configure, define, downstream SQL) also work with
 another decision provider. Change `provider := 'typesafe'` to `'ollama'`
 (Ollama 0.35 or later, after `ollama pull nimble`) or `'cloudflare'` (Clef),
 and change or drop `model`. The batching section and the evaluator script apply
-only to TypeSafe: other providers send one request per row, and `batch_size`
-has no effect on them. See [decision models](../provider-guides.md#decision-models).
+to TypeSafe. For other providers, [compare shared and independent requests](batch-planning.md)
+before enabling `pack_rows`. See [decision models](../provider-guides.md#decision-models).
 :::
 
 ## Configure Jev

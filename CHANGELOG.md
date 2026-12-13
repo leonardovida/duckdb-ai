@@ -5,6 +5,24 @@ All notable changes to `duckdb_ai` are documented here.
 This project uses semantic versioning. Before `1.0.0`, minor versions may
 include SQL API changes and patch versions should preserve the SQL API.
 
+## Unreleased
+
+- Use Gemini Decision 1 with `ai_decide` and `ai_provider_call`. Decision
+  requests no longer reserve a chat response in small context windows.
+- Limit each query's HTTP attempts with `duckdb_ai_max_requests_per_query`
+  or stop new calls during an outage with `duckdb_ai_stop_after_failures`.
+- Plan decisions without network calls with `ai_decision_plan`, price requests
+  with `ai_estimate_cost` and check labeled predictions with `ai_evaluate_binary`.
+- Opt into multi-row decision requests with `pack_rows := true`. Rows share
+  context, so evaluate quality before enabling it. Jev retains its existing
+  batching default. Profiles now accept `model_type = 'decision'`.
+- With caching enabled, repeated decision and embedding inputs share work.
+  Concurrent embedding requests also share individual cache misses. Clearing
+  the cache prevents older in-flight responses from repopulating it.
+- Inspect `ai_cache_stats()` and partition reusable responses with
+  `cache_namespace`. The resumable example now supports dry runs and opt-in
+  transactional reuse of exact prompts across source IDs and restarts.
+
 ## 0.10.0 - 2026-12-12
 
 ### SQL and models

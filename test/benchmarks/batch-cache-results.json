@@ -1,0 +1,571 @@
+{
+  "baseline_commit": "550e5268d25d7547d235defb436edd1b8441cb08",
+  "duckdb": "2.0.0",
+  "platform": "macOS arm64",
+  "mock_delay_ms": 2,
+  "threads": 1,
+  "max_concurrent_requests": 4,
+  "repetitions": 9,
+  "shell_sha256": {
+    "before": "64af500914250ca4a1c7291881a820001ef0609257838c51b4f6b6b937bf3b08",
+    "after": "9323581df1f02c73e936214eac5ece27b0effc24f3b96267256e9171dae8d8bf"
+  },
+  "workloads": [
+    {
+      "workload": "repeated_embeddings",
+      "median_ms": {
+        "before": 14.143,
+        "after": 7.706
+      },
+      "runs": {
+        "before": [
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 17.949,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 13.879,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 14.05,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 15.591,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 14.252,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 13.634,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 13.914,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 14.143,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 14.38,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 9136
+          }
+        ],
+        "after": [
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 10.342,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.389,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.532,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.803,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.649,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.879,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.916,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.541,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.706,
+            "requests": 1,
+            "inputs": 16,
+            "request_bytes": 114
+          }
+        ]
+      }
+    },
+    {
+      "workload": "warm_embeddings",
+      "median_ms": {
+        "before": 6.615,
+        "after": 3.086
+      },
+      "runs": {
+        "before": [
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.746,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.615,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.533,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.704,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 7.178,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.719,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.521,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.566,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 6.608,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          }
+        ],
+        "after": [
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 2.891,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 2.964,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 3.107,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 3.086,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 3.519,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 3.095,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 3.017,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 2.967,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          },
+          {
+            "result": "2048,12260212024633036172",
+            "ms": 3.11,
+            "requests": 0,
+            "inputs": 0,
+            "request_bytes": 0
+          }
+        ]
+      }
+    },
+    {
+      "workload": "unique_embeddings",
+      "median_ms": {
+        "before": 14.897,
+        "after": 13.434
+      },
+      "runs": {
+        "before": [
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 16.795,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 12.438,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 14.546,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 14.897,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 15.111,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 14.721,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 14.332,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 15.622,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 15.401,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          }
+        ],
+        "after": [
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 13.593,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 11.01,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 10.645,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 13.061,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 14.001,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 13.434,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 11.237,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 15.322,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          },
+          {
+            "result": "2048,18336810294878937049",
+            "ms": 15.172,
+            "requests": 4,
+            "inputs": 2048,
+            "request_bytes": 13402
+          }
+        ]
+      }
+    },
+    {
+      "workload": "packed_decisions",
+      "median_ms": {
+        "before": 106.309,
+        "after": 11.445
+      },
+      "runs": {
+        "before": [
+          {
+            "result": "128,6680797895624827689",
+            "ms": 97.397,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 101.295,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 109.405,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 102.697,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 107.387,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 103.939,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 108.639,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 106.535,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 106.309,
+            "requests": 128,
+            "inputs": 128,
+            "request_bytes": 14098
+          }
+        ],
+        "after": [
+          {
+            "result": "128,6680797895624827689",
+            "ms": 10.699,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 10.253,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 12.059,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 12.288,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 11.576,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 10.951,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 11.445,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 10.754,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          },
+          {
+            "result": "128,6680797895624827689",
+            "ms": 11.517,
+            "requests": 8,
+            "inputs": 128,
+            "request_bytes": 23202
+          }
+        ]
+      }
+    }
+  ]
+}
