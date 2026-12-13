@@ -51,7 +51,20 @@ def run(duckdb_path):
             requests.append((self.path, self.headers.get("Authorization"), body))
             marker = body.get("state")
             cloudflare = "/ai/run/" in self.path
-            if "input" in body:
+            if self.path.endswith("/v1beta/decisions"):
+                assert self.headers.get("x-goog-api-key") == "gemini-mock-key"
+                assert not self.headers.get("Authorization")
+                assert "state" not in body and body["model"] == "gemini-decision-1"
+                marker = body["input"]
+                answers = {
+                    name: answer_for(question, marker, include_type=marker != "missing-type")
+                    for name, question in reversed(list(body["questions"].items()))
+                }
+                result = {
+                    "answers": answers,
+                    "usage": {"total_input_tokens": 120, "total_output_tokens": 0, "total_tokens": 120},
+                }
+            elif "input" in body:
                 # The OpenAI wire format uses arrays and echoes names. Reverse order to check lookup by name.
                 answers = []
                 for question in body["questions"]:
@@ -121,9 +134,22 @@ def run(duckdb_path):
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
-    prefixes = ("OPENAI_", "DUCKDB_AI_", "TYPESAFE_", "CLOUDFLARE_", "CF_", "PERPLEXITY_", "OLLAMA_", "SYSTEMONE_")
+    prefixes = (
+        "GEMINI_",
+        "OPENAI_",
+        "DUCKDB_AI_",
+        "TYPESAFE_",
+        "CLOUDFLARE_",
+        "CF_",
+        "PERPLEXITY_",
+        "OLLAMA_",
+        "SYSTEMONE_",
+    )
     env = {k: v for k, v in os.environ.items() if not k.startswith(prefixes)}
     env.update(
+        GEMINI_API_KEY="gemini-mock-key",
+        GEMINI_BASE_URL=base + "/v1beta/openai",
+        GEMINI_MODEL="gemini-3.8-flash",
         OPENAI_API_KEY="openai-mock-key",
         OPENAI_BASE_URL=base + "/v1",
         TYPESAFE_API_KEY="jev-mock-key",
@@ -227,6 +253,7 @@ def run(duckdb_path):
 
         # Preview is one row, never calls a model, and represents exactly the body of a one-row call.
         for provider, model in (
+            ("gemini", "gemini-decision-1"),
             ("cloudflare", "clef-2"),
             ("cloudflare", "clef-omni"),
             ("perplexity", "pplx-decider-v1.3"),
@@ -287,6 +314,54 @@ def run(duckdb_path):
             WHERE r.value.team_probabilities['technical'] = 1 AND r.value.severity = 1.25 AND r.error IS NULL;"""
         )
         assert rows == [{"n": 65}] and len(requests) == 3, (rows, len(requests))
+
+        # Gemini uses keyed answers, input instead of state and a distinct authentication header.
+        requests.clear()
+        preview = query(f"SELECT ai_decision_request_json('ok', {questions}, provider := 'google') AS body;")
+        assert requests == []
+        rows = query(
+            f"""CREATE TEMP TABLE saved AS
+            SELECT ai_decide('ok', {questions}, provider := 'gemini', return_result := true,
+                             include_probabilities := true, use_builtin_model_prices := true) AS r;
+            SELECT r.value.team AS team, r.value.team_probabilities['technical'] AS p,
+                   r.value.severity_probabilities['1'] AS medium, r.value.urgent AS urgent,
+                   r.model AS model, r.provider AS provider, r.error AS error,
+                   prompt_tokens, completion_tokens, total_tokens, estimated_cost_usd AS cost
+            FROM saved CROSS JOIN ai_usage();"""
+        )
+        assert len(requests) == 1 and requests[0][:2] == ("/v1beta/decisions", None), requests
+        body = requests[0][2]
+        assert body == json.loads(preview[0]["body"]) and body["input"] == "ok", body
+        assert body["questions"]["q2"]["criteria"] == {
+            "true_description": "Needs action now",
+            "false_description": "Can wait",
+        }
+        assert len(rows) == 1 and abs(rows[0].pop("cost") - 0.000012) < 1e-12, rows
+        assert rows == [
+            {
+                "team": "technical",
+                "p": 1,
+                "medium": 0.55,
+                "urgent": 0.8,
+                "model": "gemini-decision-1",
+                "provider": "gemini",
+                "error": None,
+                "prompt_tokens": 120,
+                "completion_tokens": 0,
+                "total_tokens": 120,
+            }
+        ], rows
+        query(
+            "SELECT ai_decide('missing-type', {u:'Urgent?'}, provider := 'gemini');",
+            error="missing or mismatched answer",
+        )
+        assert "criteria" not in requests[-1][2]["questions"]["q0"]
+        rows = query(
+            f"""SELECT ai_provider_call('{json.dumps(body)}', provider := 'gemini',
+                api := 'decisions', base_url := '{base}/v1beta/decisions') AS r;"""
+        )
+        assert json.loads(rows[0]["r"])["answers"]["q0"]["choice"] == "technical", rows
+        assert requests[-1][0] == "/v1beta/decisions", requests
 
         # OpenAI has a separate decisions endpoint and price from chat using the same model.
         requests.clear()
@@ -406,6 +481,12 @@ def run(duckdb_path):
             "SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'openai', model := 'other');",
             error="require model gpt-6-luna",
         )
+        query(
+            "SELECT ai_decide('x', {u:'Urgent?'}, provider := 'gemini', model := 'gemini-3.8-flash');",
+            error="require model gemini-decision-1",
+        )
+        query("SELECT ai_decide('x', {u: MAP {'one':'One'}}, provider := 'gemini');", error="at least two choices")
+        query("SELECT ai_decide('x', {u:['one','']}, provider := 'gemini');", error="nonempty score levels")
         query("SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'anthropic');", error="no supported decision")
         query("SELECT ai_decide('x', {u: ['a', 'b']}, provider := 'systemone');", error="requires a model")
         query("SELECT ai_decide('x', {u: {criteria: ['a', 'b'], hint: 'x'}});", error="accepts only instructions")
@@ -415,6 +496,7 @@ def run(duckdb_path):
         assert requests == [], requests
 
         # Chat functions keep their existing endpoints for providers that also host decision models.
+        assert query("SELECT ai_provider_protocol('gemini') AS p;") == [{"p": "openai_chat"}]
         assert query("SELECT ai_provider_protocol('cloudflare') AS p;") == [{"p": "openai_chat"}]
         assert query("SELECT ai_provider_protocol('systemone') AS p;") == [{"p": "systemone"}]
     finally:

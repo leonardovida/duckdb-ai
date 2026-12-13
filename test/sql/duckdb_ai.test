@@ -1445,7 +1445,7 @@ CREATE EXTERNAL MODEL invalid_model_type WITH (
   provider = 'openai', model = 'gpt-profile', model_type = 'reranker'
 );
 ----
-Binder Error: CREATE EXTERNAL MODEL model_type must be completion or embedding
+Binder Error: CREATE EXTERNAL MODEL model_type must be completion, embedding or decision
 
 statement ok
 CREATE EXTERNAL MODEL ai_test_model WITH (

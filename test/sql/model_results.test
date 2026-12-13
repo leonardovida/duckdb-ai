@@ -14,6 +14,7 @@ SELECT provider, model, max_batch_rows, input_token_price_per_million IS NULL
 FROM ai_model_catalog() WHERE task = 'decision' AND is_default;
 ----
 cloudflare	clef	1	false
+gemini	gemini-decision-1	1	false
 ollama	nimble	1	true
 openai	gpt-6-luna	1	false
 perplexity	pplx-decider-v1.1-27b	1	false

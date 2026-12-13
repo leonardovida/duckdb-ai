@@ -48,7 +48,7 @@ FROM ai_usage();
 | Function | Type | Description |
 | --- | --- | --- |
 | `ai_complete(prompt[, model[, provider]])` | Scalar | Calls a completion model and returns text. |
-| `ai_decide(state, questions[, ...])` | Scalar | Answers typed questions with a decision model (OpenAI, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
+| `ai_decide(state, questions[, ...])` | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
 | `ai_jev(text, questions[, ...])` | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
 | `ai_provider_call(request_json, provider := ...)` | Scalar | Sends a native JSON body and returns full JSON or buffered SSE events. |
 | `ai_try_complete(prompt[, model[, provider]])` | Scalar | Calls a completion model and returns `STRUCT(response, error)` for row-level failure capture. |
@@ -92,6 +92,10 @@ FROM ai_usage();
 | `ai_usage()` | Table | Returns recent per-database AI usage events. |
 | `ai_usage_summary()` | Table | Returns query-level calls, batches, retries, cache hits, cost, and dropped-event counters. |
 | `ai_usage_totals()` | Table | Returns lifetime provider counters independent of event-buffer eviction. |
+| `ai_cache_stats()` | Table | Inspect response cache reuse, size and evictions. |
+| `ai_decision_plan(state, questions[, ...])` | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
+| `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])` | Scalar | Estimate the USD cost of a single request using catalog rates. |
+| `ai_evaluate_binary(label, probability[, threshold])` | Aggregate | Measure coverage, accuracy and calibration for a binary decision. |
 | `ai_query_cache_stats()` | Table | Returns generated SQL cache size, bounds, hits, misses, and evictions. |
 | `ai_clear_usage()` | Table | Clears the per-database usage event buffer and lifetime counters. |
 | `ai_clear_cache()` | Table | Clears per-database in-memory response and generated-SQL caches. |
@@ -164,7 +168,7 @@ top-level fields and credential fields are rejected. Credentials belong in
 DuckDB secrets or environment variables.
 
 `api` accepts `chat`, `messages`, `responses`, `embeddings`, `rerank`, `fim` and
-`decisions`. Use `decisions` with OpenAI, Perplexity or Cloudflare for native
+`decisions`. Use `decisions` with OpenAI, Gemini, Perplexity or Cloudflare for native
 schemas, such as Perplexity `locate` questions or Cloudflare Clairic `fields`.
 Cloudflare returns its inner `result` object after the success check.
 For non-chat APIs, set `base_url` (or secret BASE_URL) to the **complete endpoint**;
@@ -218,6 +222,41 @@ continues to return final text. See [native APIs for reasoning providers](provid
 
 ## Completion functions
 
+#### `ai_decision_plan(state, questions[, ...])`
+
+Plans a cold run of `ai_decide` without calling a model, populating a cache
+or writing usage events. Use the same input order, model, questions, profile,
+`pack_rows`, `batch_size`, `max_request_bytes` and `cache` as the real query.
+
+```sql
+WITH plan AS MATERIALIZED (
+    SELECT ai_decision_plan(body, {urgent: 'Is the customer blocked?'},
+               provider := 'openai', pack_rows := true, batch_size := 8,
+               cache := true) AS p
+    FROM support_tickets
+)
+SELECT countif(p.starts_request) AS requests, sum(p.request_rows) AS records,
+       countif(p.duplicate) AS duplicates, count(p.error) AS rejected,
+       sum(p.estimated_input_tokens) AS tokens,
+       countif(p.starts_request AND p.estimated_cost_usd IS NULL) AS unpriced,
+       sum(p.estimated_cost_usd) AS known_usd
+FROM plan;
+```
+
+Returns `STRUCT(provider VARCHAR, model VARCHAR, starts_request BOOLEAN,
+duplicate BOOLEAN, request_rows UBIGINT, request_bytes UBIGINT,
+estimated_input_tokens BIGINT, estimated_cost_usd DOUBLE, error VARCHAR)`.
+Only the first row in a request carries totals. Other rows have zero sizes
+and NULL cost. A NULL input returns NULL. Rejected rows have an error and
+do not start a request. The planner uses the serialized body, roughly one
+token per four bytes, and any profile multiplier. An explicit input rate
+takes precedence over the catalog. Unknown prices are NULL.
+
+Request counts depend on DuckDB chunk boundaries. Network retries, warm
+cache entries and provider-side tokenization can change actual counts and
+charges. This estimate covers input only and does not enforce a budget.
+See [compare batch sizes](cookbooks/batch-planning.md).
+
 #### `ai_decision_request_json(state, questions[, ...])`
 
 Constructs the single-row request body for `ai_decide` without a key, HTTP
@@ -247,6 +286,7 @@ every supported provider:
 | Provider | Models | Endpoint | Credentials |
 | --- | --- | --- | --- |
 | `openai` | `gpt-6-luna` | `/v1/decisions` | `OPENAI_API_KEY` |
+| `gemini` | `gemini-decision-1` | `/v1beta/decisions` | `GEMINI_API_KEY` |
 | `typesafe` (alias `jev`) | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` | `/v1/systemone` | `TYPESAFE_API_KEY` |
 | `cloudflare` | `clef` (default), `clef-2`, `clef-omni`, `clef-flash` | Workers AI `/ai/run/@cf/cloudflare/<model>` | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` |
 | `perplexity` | `pplx-decider-v1.1-27b` (default), `pplx-decider-v1.3`, `pplx-decider-flash-v1.3` | `/v1/decisions` | `PERPLEXITY_API_KEY` |
@@ -258,6 +298,9 @@ built-in list. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/
 accepts up to 400 questions and requires at least two choices. An OpenAI refusal
 fails the row, preserving the all-or-nothing contract for its typed answers.
 Use `ai_provider_call` if you need to inspect partial answers.
+[Gemini Decision 1](https://aistudio.google.com/docs/decisions-api) supports
+up to 1,000 questions with 2 to 255 options per choice. This typed interface
+uses text inputs and 2 to 10 score levels across providers.
 
 Example:
 
@@ -324,14 +367,24 @@ comes from, in order:
    systemone, `SYSTEMONE_MODEL` or the `MODEL` of a systemone secret.
 4. The provider default in the table above.
 
-Batching: TypeSafe accepts several rows per request, so `ai_decide` with
-`typesafe` batches up to `batch_size` rows (default and maximum 32). Other
-providers receive one request per non-null row, with the row text as `state`,
-and run concurrently up to `max_concurrent_requests`. `max_request_bytes`
-(default 48000) caps every request body and splits batches without
-truncating data. A row too large for the cap fails, or becomes NULL with
-`on_error := 'null'`. The byte cap does not guarantee a fit within model token
-limits.
+TypeSafe packs up to 32 rows per request using per-question records.
+Other providers receive one non-NULL input at a time by default. With
+`pack_rows := true`, the extension places records in a shared JSON object
+and targets each question at a specific record. A provider sees all the
+records together. **Keep packing off for unrelated tenants, untrusted inputs
+and tasks that require independent answers.** Evaluate quality against
+`batch_size := 1` before using larger batches.
+
+Packed requests use at most 400 questions on OpenAI, 1,000 on Gemini and a
+conservative 64 on other non-Jev routes. Each row consumes one slot per question.
+The serialized byte cap includes JSON escaping. A profile can lower the
+row, token and byte limits further. Inputs are never truncated. A row
+that cannot fit alone fails, or follows the configured error policy.
+
+With `cache := true`, repeated text within one DuckDB vector shares the
+first occurrence's answer or error. Cross-query reuse requires an identical
+request including the other records in its batch. Use independent requests
+if input order changes often. For TypeSafe, use `batch_size := 1` for this.
 
 Errors: invalid choices, scores, probabilities and missing answers fail the
 affected request. With `on_error := 'null'`, every row in that request is
@@ -345,7 +398,8 @@ Retries repeat the whole request.
 | `base_url` | Provider default | Endpoint override; required for `systemone`. |
 | `return_result` | `false` | Keep typed answers in `r.value` and read failures in `r.error`. |
 | `include_probabilities` | `false` | Add a `<field>_probabilities MAP(VARCHAR, DOUBLE)` per choice and score. |
-| `batch_size` | `32` | Rows per TypeSafe request, from 1 to 32. No effect on other providers. |
+| `pack_rows` | `false` | Allow non-Jev providers to evaluate multiple rows together. Jev keeps its existing batching behavior. |
+| `batch_size` | `32` | Maximum rows per packed request, from 1 to 32. Set 1 for independent evaluation. |
 | `max_request_bytes` | `48000` | Request body cap, from 1024 to 1000000. |
 | `on_error` | `fail` | `fail` stops the query, `null` returns NULL for affected rows. |
 
@@ -358,7 +412,8 @@ probability. Re-evaluate thresholds on labeled rows when switching models.
 
 The transport options `timeout_seconds`, `retry_count`, `retry_backoff_ms`,
 `max_concurrent_requests`, `min_request_interval_ms`, `token_limit_per_minute`,
-`allowed_hosts` and `cache` work as in [Named options](#named-options).
+`allowed_hosts`, `cache`, `cache_namespace`, `cache_ttl_seconds` and
+`cache_max_entries` work as in [Named options](#named-options).
 Generation options such as `temperature` are rejected. `ai_usage()` records
 one `ai_decide` event per request, so a TypeSafe batch of 32 rows is one event.
 
@@ -1262,6 +1317,45 @@ SELECT ai_count_tokens('DuckDB local analytics');
 
 Result: `BIGINT`
 
+#### `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])`
+
+Estimate one request locally at the catalog's USD rates. Specify `completion`,
+`decision`, `embedding` or `fields` to distinguish routes that share a model.
+Counts are nonnegative integers. Input includes cache reads and writes,
+which default to zero and together cannot exceed input. For Anthropic,
+add uncached, read and write counts to obtain total input first. Embedding
+and Gemini Decision 1 calls take zero output, reads and writes.
+
+```sql
+SELECT ai_estimate_cost('openai', 'gpt-6-luna', 'decision', 1000, 0) AS usd;
+```
+
+Returns `DOUBLE` or NULL for a NULL argument or unpriced route. Apply it
+per request before summing so long-context rates apply to the correct
+inputs. It uses the same standard rate and cache assumptions as `ai_usage`.
+It excludes contract discounts, regional fees, tool charges and profile
+overrides. For local response cache hits, use zero cost.
+
+#### `ai_evaluate_binary(label, probability[, threshold])`
+
+Evaluate a yes/no probability against a BOOLEAN ground truth. A probability
+at or above the constant threshold is positive. The default is 0.5. Both
+arguments that represent probabilities must be finite and in [0, 1].
+
+```sql
+SELECT ai_evaluate_binary(actual, probability, 0.8) AS metrics
+FROM (VALUES (true, 0.9), (false, 0.1), (true, NULL)) t(actual, probability);
+```
+
+Returns a STRUCT with `labelled` and `answered` as UBIGINT and `coverage`,
+`accuracy`, `precision`, `recall`, `brier_score` and `ece` as DOUBLE.
+NULL labels are excluded. NULL predictions reduce coverage. All other
+metrics use answered rows only and return NULL for undefined ratios.
+Brier score is the mean squared error against 0 or 1. Expected calibration
+error (ECE) weights the absolute gap between the mean probability and
+positive fraction in ten equal-width bins by each bin's population. The
+last bin includes 1. Lower Brier score and ECE are better.
+
 #### `ai_recommended_batch_size(input_tokens_per_row, max_output_tokens_per_row, token_limit_per_minute[, request_limit_per_minute[, safety_factor]])`
 
 Description: Returns a conservative number of rows to process per batch or
@@ -1373,6 +1467,30 @@ they are partial when `unknown_token_events > 0`, and are not a billing total.
 These counters survive event eviction but not database shutdown. Persist snapshots
 for jobs that need totals after reopening, as in the resumable enrichment example.
 
+#### `ai_cache_stats()`
+
+Inspect the database's in-memory response cache without exposing its
+keys, prompts or answers. Query it after materializing a workload.
+
+```sql
+SELECT entries, bytes, hits, misses, coalesced, deduplicated_inputs
+FROM ai_cache_stats();
+```
+
+Returns one row. All fields are UBIGINT.
+
+| Columns | Meaning |
+| --- | --- |
+| `entries`, `bytes`, `max_bytes` | Retained entries, bytes for both keys and bodies, and the 64 MiB bound. Container overhead is extra. |
+| `in_flight` | Keys currently reserved by active requests. |
+| `hits`, `misses`, `coalesced` | Stored responses found, new reservations, and joins to outstanding requests. Each distinct embedding input has its own key. |
+| `deduplicated_inputs` | Repeated embedding or decision inputs skipped within chunks when caching is enabled. |
+| `evictions`, `expirations`, `invalidations`, `storage_skips` | Removals for capacity, age or failed validation, and successful responses skipped for size or disabled storage. |
+
+`ai_clear_cache()` resets these counters. `ai_clear_usage()` leaves them
+intact. A miss can fail locally and several misses can share a request.
+Use `ai_usage_totals().request_attempts` for transport attempts.
+
 #### `ai_query_cache_stats()`
 
 Description: One-row snapshot of generated SQL cache retention and lookup counters
@@ -1474,7 +1592,10 @@ Embedding profiles can set `max_batch_inputs`, `max_inputs`,
 these limits before sending requests and recursively splits provider HTTP 413
 responses. Declared embedding dimensions are validated against provider output.
 Completion profiles enforce declared input-token and request-byte limits before
-issuing an HTTP request. `model_type` must be `completion` or `embedding`.
+issuing an HTTP request. `model_type` accepts `completion`, `embedding` or `decision`.
+Decision profiles use `max_batch_inputs`, `max_batch_tokens`, `max_input_tokens`,
+`token_estimate_multiplier` and `max_request_bytes` to constrain packing.
+A profile alone never opts a non-Jev provider into sharing rows.
 Profiles can also set non-negative `input_token_price_per_million` and
 `output_token_price_per_million`; an explicit per-call or session price takes
 precedence.
@@ -1532,8 +1653,9 @@ Columns are `provider`, `model`, `task`, `is_default`, `max_batch_rows`,
 `input_token_price_per_million`, `output_token_price_per_million`,
 `source_url` and `last_reviewed`. Tasks are `completion`, `embedding`,
 `decision`, `fields` and `redaction`. A default is the extension fallback
-before session or environment overrides. The row cap applies to decisions
-only. A NULL price means unknown or inapplicable. Rates are USD per million
+before session or environment overrides. For decisions, `max_batch_rows`
+shows the default row limit. Explicit `pack_rows` may raise it, and payload
+size, question count or profile limits may reduce it. A NULL price means unknown or inapplicable. Rates are USD per million
 tokens. For context windows, special rates and other conditions, consult the
 linked source and `ai_model_prices()`.
 
@@ -1577,6 +1699,7 @@ not from direct API key arguments.
 | `min_request_interval_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database minimum interval between provider request starts. |
 | `token_limit_per_minute` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database estimated token cap per rolling minute. `0` disables the token cap. |
 | `cache` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Enables the current database instance's in-memory response cache for successful provider responses. |
+| `cache_namespace` | `VARCHAR` | Model calls and generated SQL | Separate local cache keys by job or revision. Up to 256 bytes. Does not enable caching or change the outgoing body. |
 | `cache_ttl_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Optional response-cache expiration from 0 to 31536000 seconds. `0` means entries do not expire by age. The `DUCKDB_AI_CACHE_TTL_SECONDS` environment variable sets the default. |
 | `cache_max_entries` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Maximum in-memory response-cache entries from 0 to 1000000. `0` disables response-cache storage. The `DUCKDB_AI_CACHE_MAX_ENTRIES` environment variable sets the default. |
 | `prompt_cache` | `BOOLEAN` | Completion, task wrappers, and SQL assistant | Emits provider-side prompt-cache controls where supported. OpenAI requests include a stable `prompt_cache_key`; GPT-5.6 and GPT-6 requests also mark the stable system-message prefix with an explicit cache breakpoint. Anthropic requests attach ephemeral cache control to the system prompt; xAI requests send `x-grok-conv-id`. The `DUCKDB_AI_PROMPT_CACHE` environment variable enables this by default. |
@@ -1716,6 +1839,8 @@ extension default applies. To list the settings in your installed version, run
 | `duckdb_ai_connect_timeout_seconds` | `BIGINT` | Connection timeout from 1 to 31536000 seconds. |
 | `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. |
 | `duckdb_ai_retry_backoff_ms` | `BIGINT` | Base retry backoff from 0 to 60000 milliseconds. |
+| `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |
+| `duckdb_ai_stop_after_failures` | `BIGINT` | Stop new calls after consecutive terminal network, authentication, rate limit or server failures in one query. `0` disables this. See [query limits](runtime-behavior.md#limit-requests-per-query). |
 | `duckdb_ai_max_concurrent_requests` | `BIGINT` | Concurrent provider requests from 0 to 64. `0` removes the explicit cap; each chunk then uses up to min(CPU threads, 8) workers. |
 | `duckdb_ai_min_request_interval_ms` | `BIGINT` | Minimum interval between request starts, from 0 to 60000 milliseconds. |
 | `duckdb_ai_token_limit_per_minute` | `BIGINT` | Estimated token cap per rolling minute. `0` disables the limit. |

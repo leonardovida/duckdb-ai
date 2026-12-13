@@ -136,6 +136,39 @@ an oversized group before any provider call. Hierarchical reduction also stops
 immediately with an explicit error when a provider's intermediate responses do
 not reduce either the chunk count or total byte size.
 
+## Limit requests per query
+
+Use these optional settings to bound a production statement even when DuckDB
+runs many chunks and provider workers in parallel. Both settings are global
+to the database. Each query has its own counters and reads the settings at
+its first model request, including when executing a prepared statement.
+
+```sql
+SET duckdb_ai_max_requests_per_query = 100;
+SET duckdb_ai_stop_after_failures = 3;
+```
+
+- The first setting counts **HTTP attempts**. A batch costs one attempt.
+  Retries and both halves of a split each need another. A cache hit or
+  joining an in-flight call uses none. The default `-1` is unlimited.
+  With `0`, only reuse is possible. A cache miss triggers the normal error
+  policy. A request cap does not bound dollars, tokens or rows.
+- The second stops new attempts after consecutive terminal transport
+  failures, HTTP 401, 403, 429 or 5xx responses. Retries count only when
+  exhausted. Other terminal HTTP statuses reset the streak. A local
+  validation error does not count. The default `0` disables this feature.
+- Each limit covers all providers and model functions in one query.
+  In-flight calls can finish. In parallel queries the order of completed
+  requests may differ from input order. The counters reset at query end.
+  Logging and control-plane operations are outside these limits.
+- With `return_result := true`, save the result and retry rows whose
+  `r.error` names the limit. The default error policy stops the query.
+
+```sql
+RESET duckdb_ai_max_requests_per_query;
+RESET duckdb_ai_stop_after_failures;
+```
+
 ## Estimated token pacing
 
 Completion reservations include the user prompt, system prompt, response schema,
@@ -145,7 +178,8 @@ output field; both transmitted copies count. External model input limits use the
 same input estimate. `max_input_tokens` limits only input; `context_size` limits
 estimated input plus the requested output maximum (512 estimated tokens when unspecified). Both
 limits apply when a profile supplies both. Native output limits are read from the
-request JSON body. For embedding models, both context limits constrain input.
+request JSON body. Typed decisions reserve only the input, including
+questions and criteria. For embedding models, both context limits constrain input.
 Profiles may set `token_estimate_multiplier` to a finite value from 1 through 16
 to scale input estimates conservatively for that provider/model; completion
 pacing, context checks, and embedding batching share the multiplier. Choose it
@@ -205,6 +239,14 @@ large batched embedding response requires a different bound.
 `CURLOPT_NOSIGNAL` is enabled so DuckDB host processes are not exposed to
 libcurl signal behavior during DNS or timeout handling.
 
+## Decision batching
+
+Use [the batch planning cookbook](cookbooks/batch-planning.md) to compare
+one-row requests against bounded groups. `pack_rows := true` puts multiple
+inputs into one context on non-Jev providers. It repeats question instructions
+for each input. A lower request count may still use more tokens. Validate on
+representative labels and keep different tenants in separate queries.
+
 ## Response caching
 
 Response caching is opt-in:
@@ -220,7 +262,24 @@ SELECT * FROM ai_clear_cache();
 
 The response cache is in-memory and scoped to the current DuckDB database
 instance. It is keyed by provider, model, endpoint, request payload, and
-response-relevant options. API keys are not stored directly in cache keys.
+response-relevant options, including the optional `cache_namespace`. Change it
+when a model alias, a policy or a prompt revision changes. A namespace is a
+cache partition, not an access boundary. API keys are not stored directly in
+cache keys.
+
+With caching enabled, identical embedding inputs within an option group
+are looked up once per chunk. Only misses reach the batch packer. Overlapping
+batches from different connections share in-flight inputs, including with a
+scalar call, when they have the same dimension constraint. An input owner completes its own work before waiting on other
+owners. Clearing the response cache detaches pending entries. Existing waiters
+can still finish, but a late reply cannot overwrite a newer entry.
+
+Repeated decision inputs share one result within a chunk. Answer keys use
+positions within the request, so skipped NULLs and earlier batches do not
+change the key. An entire decision batch must match for cross-query reuse.
+Failures shared by repeated inputs are eligible for a fresh call next time.
+Inspect `ai_cache_stats()` for lookup and deduplication counts. For reuse
+after reopening the database, see [resumable enrichment](cookbooks/resumable-enrichment.md).
 
 Cached responses still record usage events, but their elapsed time is reported
 as `0` because no provider HTTP request was made.

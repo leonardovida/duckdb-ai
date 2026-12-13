@@ -27,6 +27,7 @@ const sidebars: SidebarsConfig = {
         'cookbooks/support-ticket-data',
         'cookbooks/chain-ai-steps',
         'cookbooks/evaluate-before-batch',
+        'cookbooks/batch-planning',
         'cookbooks/production-batch-enrichment',
         'cookbooks/resumable-enrichment',
         'cookbooks/source-database-enrichment',

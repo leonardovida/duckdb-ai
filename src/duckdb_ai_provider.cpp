@@ -7,6 +7,7 @@
 #include "duckdb/common/thread_annotation/thread_annotation.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/object_cache.hpp"
@@ -35,10 +36,12 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -64,6 +67,8 @@ struct HttpResponse {
 	long retry_after_ms;
 	int64_t retries;
 	bool cache_hit;
+	//! A late validator must not remove a newer response to the same request.
+	uint64_t cache_id = 0;
 };
 
 struct CachedHttpResponse {
@@ -76,9 +81,12 @@ struct CachedHttpResponse {
 struct PendingHttpResponse {
 	std::condition_variable cv;
 	bool done = false;
+	bool has_waiters = false;
 	HttpResponse response;
 	std::string error;
 };
+
+using PendingResponses = std::unordered_map<std::string, std::shared_ptr<PendingHttpResponse>>;
 
 struct UsageLogJob {
 	std::string url;
@@ -146,11 +154,13 @@ struct ProviderRuntimeState : public ObjectCacheEntry {
 	int64_t provider_token_window_tokens = 0;
 
 	std::mutex response_cache_mutex;
+	ResponseCacheStats cache_stats;
+	uint64_t next_cache_id = 1;
 	std::unordered_map<std::string, CachedHttpResponse> response_cache;
 	size_t response_cache_bytes = 0;
 	//! Least-recently-used cache keys first; entries hold their own iterator for O(1) reordering.
 	std::list<std::string> response_cache_order;
-	std::unordered_map<std::string, std::shared_ptr<PendingHttpResponse>> response_cache_pending;
+	PendingResponses response_cache_pending;
 
 	std::mutex usage_log_mutex;
 	std::condition_variable usage_log_cv;
@@ -709,7 +719,7 @@ bool EndsWith(const std::string &value, const std::string &suffix) {
 
 bool IsDecisionProtocol(const std::string &protocol) {
 	return protocol == "typesafe_jev" || protocol == "systemone" || protocol == "cloudflare_decision" ||
-	       protocol == "perplexity_decisions" || protocol == "openai_decisions";
+	       protocol == "perplexity_decisions" || protocol == "openai_decisions" || protocol == "gemini_decisions";
 }
 
 bool StartsWith(const std::string &value, const std::string &prefix) {
@@ -872,17 +882,22 @@ std::string NormalizeBaseUrlForProvider(const std::string &provider, const std::
 }
 
 std::string CurrentTimestamp() {
-	auto now = std::chrono::system_clock::now();
-	auto seconds = std::chrono::system_clock::to_time_t(now);
-	std::tm tm_value;
+	// All usage rows in the same UTC second have the same timestamp. Formatting it
+	// per input serializes workers on locale access for large embedding batches.
+	auto seconds = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+	static thread_local std::time_t last_second = 0;
+	static thread_local char formatted[32] = {};
+	if (!formatted[0] || last_second != seconds) {
+		std::tm tm_value {};
 #if defined(_WIN32)
-	gmtime_s(&tm_value, &seconds);
+		gmtime_s(&tm_value, &seconds);
 #else
-	gmtime_r(&seconds, &tm_value);
+		gmtime_r(&seconds, &tm_value);
 #endif
-	std::ostringstream out;
-	out << std::put_time(&tm_value, "%Y-%m-%dT%H:%M:%SZ");
-	return out.str();
+		std::strftime(formatted, sizeof(formatted), "%Y-%m-%dT%H:%M:%SZ", &tm_value);
+		last_second = seconds;
+	}
+	return formatted;
 }
 
 std::string JsonEscape(const std::string &input) {
@@ -1095,6 +1110,8 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	    {"cloudflare", "clairic-flash", "fields", 0.10, 0,
 	     "https://developers.cloudflare.com/workers-ai/models/clairic-flash/", "typed fields via native decisions API",
 	     "2026-12-12"},
+	    {"gemini", "gemini-decision-1", "decision", 0.10, 0,
+	     "https://aistudio.google.com/docs/models/gemini-decision-1", "decision input tokens only", "2026-12-13", true},
 	    {"openai", "gpt-6-luna", "decision", 0.10, 0, "https://developers.openai.com/api/docs/guides/decisions",
 	     "decision input tokens only up to 272K", "2026-12-12", true},
 	    {"openai", "gpt-6.3-astra", "completion", 8.00, 40.00, "https://developers.openai.com/api/docs/pricing",
@@ -1489,64 +1506,57 @@ bool ResponseCacheEntryExpired(const CachedHttpResponse &entry, const Completion
 	return std::chrono::steady_clock::now() - entry.created_at > std::chrono::seconds(ttl_seconds);
 }
 
-std::string ResponseCacheKey(const std::string &operation, const ProviderConfig &config, const std::string &endpoint,
-                             const std::string &payload) {
+std::string ResponseCacheKeyPrefix(const std::string &operation, const ProviderConfig &config,
+                                   const std::string &endpoint, const CompletionOptions &options) {
 	auto api_key_hash =
 	    config.api_key.empty() ? std::string() : std::to_string(std::hash<std::string> {}(config.api_key));
-	return operation + "\n" + config.provider + "\n" + config.protocol + "\n" + config.model + "\n" + endpoint + "\n" +
-	       api_key_hash + "\n" + payload;
+	// Length prefixes prevent a newline in a namespace or a model ID from changing field boundaries.
+	std::string key;
+	auto append = [&](const std::string &value) {
+		key += std::to_string(value.size());
+		key += ':';
+		key += value;
+	};
+	append(options.cache_namespace);
+	append(operation);
+	append(config.provider);
+	append(config.protocol);
+	append(config.model);
+	append(endpoint);
+	append(api_key_hash);
+	return key;
 }
 
 void TouchResponseCacheEntry(ProviderRuntimeState &state, CachedHttpResponse &entry) {
 	state.response_cache_order.splice(state.response_cache_order.end(), state.response_cache_order, entry.order_entry);
 }
 
-void RemoveCachedResponse(ProviderRuntimeState &state, const std::string &cache_key) {
-	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
-	auto entry = state.response_cache.find(cache_key);
-	if (entry == state.response_cache.end()) {
-		return;
-	}
-	auto entry_bytes = 2 * cache_key.size() + entry->second.response.body.size();
-	state.response_cache_bytes =
-	    state.response_cache_bytes >= entry_bytes ? state.response_cache_bytes - entry_bytes : 0;
-	state.response_cache_order.erase(entry->second.order_entry);
-	state.response_cache.erase(entry);
+//! The caller holds response_cache_mutex for lookup, recency and accounting changes.
+void EraseCachedResponse(ProviderRuntimeState &state, const std::string &key, const CachedHttpResponse &entry) {
+	state.response_cache_bytes -= 2 * key.size() + entry.response.body.size();
+	state.response_cache_order.erase(entry.order_entry);
+	state.response_cache.erase(key);
 }
 
-bool TryGetCachedResponse(ProviderRuntimeState &state, const std::string &cache_key, const CompletionOptions &options,
-                          HttpResponse &response) {
+void RemoveCachedResponse(ProviderRuntimeState &state, const std::string &cache_key, uint64_t cache_id) {
 	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
 	auto entry = state.response_cache.find(cache_key);
-	if (entry == state.response_cache.end()) {
-		return false;
+	if (entry != state.response_cache.end() && entry->second.response.cache_id == cache_id) {
+		EraseCachedResponse(state, cache_key, entry->second);
+		state.cache_stats.invalidations++;
 	}
-	if (ResponseCacheEntryExpired(entry->second, options)) {
-		auto entry_bytes = 2 * cache_key.size() + entry->second.response.body.size();
-		state.response_cache_bytes =
-		    state.response_cache_bytes >= entry_bytes ? state.response_cache_bytes - entry_bytes : 0;
-		state.response_cache_order.erase(entry->second.order_entry);
-		state.response_cache.erase(entry);
-		return false;
-	}
-	response = entry->second.response;
-	response.elapsed_ms = 0;
-	response.retries = 0;
-	response.cache_hit = true;
-	TouchResponseCacheEntry(state, entry->second);
-	return true;
 }
 
-void StoreCachedResponse(ProviderRuntimeState &state, const std::string &cache_key, const HttpResponse &response,
-                         const CompletionOptions &options) {
+void StoreCachedResponseLocked(ProviderRuntimeState &state, const std::string &cache_key, HttpResponse &response,
+                               const CompletionOptions &options) {
 	auto max_entries = MaxResponseCacheEntries(options);
-	// The map and recency list each retain their own key copy.
 	if (max_entries == 0 || cache_key.size() > DEFAULT_MAX_RESPONSE_CACHE_BYTES / 2 ||
 	    response.body.size() > DEFAULT_MAX_RESPONSE_CACHE_BYTES - 2 * cache_key.size()) {
+		state.cache_stats.storage_skips++;
 		return;
 	}
+	response.cache_id = state.next_cache_id++;
 	auto response_bytes = 2 * cache_key.size() + response.body.size();
-	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
 	CachedHttpResponse cached;
 	cached.response = response;
 	cached.response.cache_hit = false;
@@ -1574,72 +1584,133 @@ void StoreCachedResponse(ProviderRuntimeState &state, const std::string &cache_k
 	while (
 	    (state.response_cache.size() > max_entries || state.response_cache_bytes > DEFAULT_MAX_RESPONSE_CACHE_BYTES) &&
 	    !state.response_cache_order.empty()) {
-		auto oldest = std::move(state.response_cache_order.front());
-		state.response_cache_order.pop_front();
-		auto oldest_entry = state.response_cache.find(oldest);
-		if (oldest_entry != state.response_cache.end()) {
-			auto oldest_bytes = 2 * oldest.size() + oldest_entry->second.response.body.size();
-			state.response_cache_bytes =
-			    state.response_cache_bytes >= oldest_bytes ? state.response_cache_bytes - oldest_bytes : 0;
-			state.response_cache.erase(oldest_entry);
-		}
+		auto oldest = state.response_cache.find(state.response_cache_order.front());
+		D_ASSERT(oldest != state.response_cache.end());
+		EraseCachedResponse(state, oldest->first, oldest->second);
+		state.cache_stats.evictions++;
 	}
-}
-
-std::shared_ptr<PendingHttpResponse> BeginPendingCachedResponse(ProviderRuntimeState &state,
-                                                                const std::string &cache_key, bool &owner) {
-	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
-	auto entry = state.response_cache_pending.find(cache_key);
-	if (entry != state.response_cache_pending.end()) {
-		owner = false;
-		return entry->second;
-	}
-	auto pending = std::make_shared<PendingHttpResponse>();
-	state.response_cache_pending[cache_key] = pending;
-	owner = true;
-	return pending;
 }
 
 bool ClientInterrupted(ClientContext *context);
 void ThrowIfClientInterrupted(ClientContext *context);
 
-HttpResponse WaitForPendingCachedResponse(ProviderRuntimeState &state, const std::string &cache_key,
-                                          const std::shared_ptr<PendingHttpResponse> &pending,
-                                          const CompletionOptions &options) {
-	std::unique_lock<std::mutex> lock(state.response_cache_mutex);
-	while (!pending->cv.wait_for(lock, std::chrono::milliseconds(100), [&]() { return pending->done; })) {
-		ThrowIfClientInterrupted(options.client_context);
+//! A lookup either returns a hit, joins an in-flight call, or owns the miss. Reserving the
+//! miss under the lookup lock closes the race with a concurrent provider response. An owner
+//! must release all waiters even when validation, cancellation or another batch aborts early.
+struct ResponseLookup {
+	explicit ResponseLookup(ProviderRuntimeState &state_p) : state(state_p) {
 	}
-	if (!pending->error.empty()) {
-		throw IOException("%s", pending->error);
+	ResponseLookup(const ResponseLookup &) = delete;
+	ResponseLookup &operator=(const ResponseLookup &) = delete;
+	~ResponseLookup() {
+		if (owner) {
+			std::lock_guard<std::mutex> lock(state.response_cache_mutex);
+			ReleaseLocked(state.response_cache_pending.find(PendingKey()));
+		}
 	}
-	// Waiters share the owner's provider response, so report them as cache hits to avoid
-	// double-counting tokens and cost in usage events.
-	auto response = pending->response;
-	response.elapsed_ms = 0;
-	response.retries = 0;
-	response.cache_hit = true;
-	return response;
-}
 
-void FinishPendingCachedResponse(ProviderRuntimeState &state, const std::string &cache_key,
-                                 const std::shared_ptr<PendingHttpResponse> &pending, const HttpResponse &response) {
-	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
-	pending->response = response;
-	pending->error.clear();
-	pending->done = true;
-	state.response_cache_pending.erase(cache_key);
-	pending->cv.notify_all();
-}
+	bool Begin(std::string key_p, const CompletionOptions &options, HttpResponse &hit, int64_t dimensions = -1) {
+		key = std::move(key_p);
+		// A batched owner validates its dimension constraint before publishing. Another
+		// profile must not inherit that failure. Completed hits are validated per reader.
+		if (dimensions > 0) {
+			dimension_key = "d" + std::to_string(dimensions) + ":" + key;
+		}
+		std::lock_guard<std::mutex> lock(state.response_cache_mutex);
+		auto cached = state.response_cache.find(key);
+		if (cached != state.response_cache.end()) {
+			if (!ResponseCacheEntryExpired(cached->second, options)) {
+				hit = AsHit(cached->second.response);
+				TouchResponseCacheEntry(state, cached->second);
+				state.cache_stats.hits++;
+				return true;
+			}
+			EraseCachedResponse(state, key, cached->second);
+			state.cache_stats.expirations++;
+		}
+		auto existing = state.response_cache_pending.find(PendingKey());
+		if (existing != state.response_cache_pending.end()) {
+			pending = existing->second;
+			pending->has_waiters = true;
+			state.cache_stats.coalesced++;
+		} else {
+			pending = std::make_shared<PendingHttpResponse>();
+			state.response_cache_pending.emplace(PendingKey(), pending);
+			state.cache_stats.misses++;
+			owner = true;
+		}
+		return false;
+	}
 
-void FailPendingCachedResponse(ProviderRuntimeState &state, const std::string &cache_key,
-                               const std::shared_ptr<PendingHttpResponse> &pending, const std::string &error) {
-	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
-	pending->error = error;
-	pending->done = true;
-	state.response_cache_pending.erase(cache_key);
-	pending->cv.notify_all();
-}
+	HttpResponse Wait(const CompletionOptions &options) {
+		D_ASSERT(!owner && pending);
+		std::unique_lock<std::mutex> lock(state.response_cache_mutex);
+		while (!pending->cv.wait_for(lock, std::chrono::milliseconds(100), [&]() { return pending->done; })) {
+			ThrowIfClientInterrupted(options.client_context);
+		}
+		if (!pending->error.empty()) {
+			throw IOException("%s", pending->error);
+		}
+		if (!pending->response.status) {
+			throw IOException("Shared AI request was cancelled before it completed");
+		}
+		return AsHit(pending->response);
+	}
+
+	void Publish(HttpResponse &response, const CompletionOptions &options) {
+		D_ASSERT(owner);
+		std::lock_guard<std::mutex> lock(state.response_cache_mutex);
+		// ai_clear_cache detaches outstanding requests. Their existing waiters may finish,
+		// but a late reply must neither repopulate the cache nor displace a new owner.
+		auto entry = state.response_cache_pending.find(PendingKey());
+		if (entry != state.response_cache_pending.end() && entry->second == pending && response.status >= 200 &&
+		    response.status < 300) {
+			StoreCachedResponseLocked(state, key, response, options);
+		}
+		if (pending->has_waiters) {
+			pending->response = response;
+		}
+		ReleaseLocked(entry);
+	}
+
+	void Fail(const std::string &error) {
+		if (owner) {
+			std::lock_guard<std::mutex> lock(state.response_cache_mutex);
+			pending->error = error;
+			ReleaseLocked(state.response_cache_pending.find(PendingKey()));
+		}
+	}
+
+	std::string key;
+	bool owner = false;
+
+private:
+	static HttpResponse AsHit(HttpResponse response) {
+		response.elapsed_ms = 0;
+		response.retries = 0;
+		response.cache_hit = true;
+		return response;
+	}
+
+	const std::string &PendingKey() const {
+		return dimension_key.empty() ? key : dimension_key;
+	}
+
+	void ReleaseLocked(PendingResponses::iterator entry) {
+		if (entry != state.response_cache_pending.end() && entry->second == pending) {
+			state.response_cache_pending.erase(entry);
+		}
+		if (pending->has_waiters) {
+			pending->done = true;
+			pending->cv.notify_all();
+		}
+		owner = false;
+	}
+
+	ProviderRuntimeState &state;
+	std::string dimension_key;
+	std::shared_ptr<PendingHttpResponse> pending;
+};
 
 enum class JsonValueType { NULL_VALUE, BOOLEAN, NUMBER, STRING, ARRAY, OBJECT };
 
@@ -3192,8 +3263,20 @@ int64_t EstimatedCompletionInputTokens(const std::string &prompt, const Completi
 	       ProfileTokenEstimate(options.response_schema, multiplier);
 }
 
+bool IsDecisionFunction(const std::string &function_name) {
+	return function_name == "ai_decide" || function_name == "ai_jev" || function_name == "ai_decision_request_json" ||
+	       function_name == "ai_decision_plan";
+}
+
+int64_t EstimatedOutputTokens(const CompletionOptions &options) {
+	if (IsDecisionFunction(options.function_name)) {
+		return 0;
+	}
+	return options.has_max_tokens ? options.max_tokens : DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE;
+}
+
 int64_t EstimatedCompletionTokens(const std::string &prompt, const CompletionOptions &options) {
-	auto output_estimate = options.has_max_tokens ? options.max_tokens : DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE;
+	auto output_estimate = EstimatedOutputTokens(options);
 	auto input_estimate =
 	    EstimatedCompletionInputTokens(prompt, options, GetProviderCapabilities(options).token_estimate_multiplier);
 	// Pacing caps reservations at the configured window. Keep a large positive
@@ -3211,14 +3294,88 @@ int64_t TokenReservation(int64_t estimated_tokens, int64_t token_limit_per_minut
 	return std::min(estimated_tokens, token_limit_per_minute);
 }
 
+//! One counter per statement, shared by every vector, function and provider worker.
+//! Load settings on the first attempt so prepared statements use the current limits.
+class QueryRequestLimits : public ClientContextState {
+public:
+	explicit QueryRequestLimits(ClientContext &context)
+	    : max_requests(ReadLimit(context, "duckdb_ai_max_requests_per_query", -1)),
+	      stop_after(ReadLimit(context, "duckdb_ai_stop_after_failures", 0)) {
+	}
+
+	static shared_ptr<QueryRequestLimits> Get(ClientContext *context) {
+		if (!context) {
+			return nullptr;
+		}
+		auto limits = context->registered_state->GetOrCreate<QueryRequestLimits>(KEY, *context);
+		return limits->max_requests >= 0 || limits->stop_after > 0 ? limits : nullptr;
+	}
+
+	void QueryEnd(ClientContext &context) override {
+		context.registered_state->Remove(KEY);
+	}
+
+	void Check(bool reserve = false) {
+		std::lock_guard<std::mutex> lock(mutex);
+		if (stop_after && failures >= stop_after) {
+			throw InvalidInputException(
+			    "Stopped after %lld consecutive provider failures (duckdb_ai_stop_after_failures)",
+			    static_cast<long long>(stop_after));
+		}
+		if (max_requests >= 0 && attempts >= max_requests) {
+			throw InvalidInputException("Reached duckdb_ai_max_requests_per_query (%lld)",
+			                            static_cast<long long>(max_requests));
+		}
+		if (reserve) {
+			attempts++;
+		}
+	}
+
+	void Finish(long status) {
+		if (!stop_after) {
+			return;
+		}
+		// Count terminal outages and auth failures, never intermediate retries, 413 splits or local validation.
+		std::lock_guard<std::mutex> lock(mutex);
+		if (failures < stop_after) {
+			failures =
+			    status == 0 || status == 401 || status == 403 || status == 429 || status >= 500 ? failures + 1 : 0;
+		}
+	}
+
+private:
+	static constexpr const char *KEY = "duckdb_ai_query_request_limits";
+
+	static int64_t ReadLimit(ClientContext &context, const char *name, int64_t minimum) {
+		Value value;
+		if (!context.TryGetCurrentSetting(Identifier(name), value) || value.IsNull()) {
+			return minimum;
+		}
+		auto limit = BigIntValue::Get(value);
+		if (limit < minimum) {
+			throw InvalidInputException("%s must be at least %lld", name, static_cast<long long>(minimum));
+		}
+		return limit;
+	}
+
+	const int64_t max_requests;
+	const int64_t stop_after;
+	std::mutex mutex;
+	int64_t attempts = 0;
+	int64_t failures = 0;
+};
+
 class ProviderRequestGuard {
 public:
-	explicit ProviderRequestGuard(const CompletionOptions &options, int64_t estimated_tokens)
+	ProviderRequestGuard(const CompletionOptions &options, int64_t estimated_tokens, QueryRequestLimits *limits)
 	    : state(RuntimeState(options)), max_concurrent_requests(MaxConcurrentRequests(options)),
 	      min_request_interval_ms(MinRequestIntervalMs(options)), token_limit_per_minute(TokenLimitPerMinute(options)),
 	      request_tokens(TokenReservation(estimated_tokens, token_limit_per_minute)),
 	      client_context(options.client_context) {
 		if (max_concurrent_requests <= 0 && min_request_interval_ms <= 0 && token_limit_per_minute <= 0) {
+			if (limits) {
+				limits->Check(true);
+			}
 			return;
 		}
 
@@ -3234,7 +3391,12 @@ public:
 			    now >= state.last_provider_request_start + std::chrono::milliseconds(min_request_interval_ms);
 			auto token_ready = token_limit_per_minute <= 0 ||
 			                   state.provider_token_window_tokens + request_tokens <= token_limit_per_minute;
-			if (concurrency_ready && rate_ready && token_ready) {
+			auto ready = concurrency_ready && rate_ready && token_ready;
+			if (limits) {
+				// Check while waiting too. Exhausted queries should not wait for a token refill.
+				limits->Check(ready);
+			}
+			if (ready) {
 				break;
 			}
 			if (!concurrency_ready) {
@@ -3501,6 +3663,7 @@ ProviderRuntimeState::~ProviderRuntimeState() {
 HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload,
                               const std::vector<std::string> &headers, const CompletionOptions &options,
                               int64_t estimated_tokens, int64_t &retries_out) {
+	auto limits = QueryRequestLimits::Get(options.client_context);
 	auto retry_count = RetryCount(options);
 	auto retry_backoff_ms = RetryBackoffMs(options);
 	auto timeout_seconds = TimeoutSeconds(options);
@@ -3510,7 +3673,7 @@ HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload
 		try {
 			HttpResponse response;
 			{
-				ProviderRequestGuard request_guard(options, estimated_tokens);
+				ProviderRequestGuard request_guard(options, estimated_tokens, limits.get());
 				{
 					auto &runtime = RuntimeState(options);
 					std::lock_guard<std::mutex> lock(runtime.usage_mutex);
@@ -3521,6 +3684,13 @@ HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload
 				retries_out = attempt;
 				response = HttpPost(url, payload, headers, timeout_seconds, false, 0, retry_backoff_ms,
 				                    options.client_context, connect_timeout_seconds);
+				if (limits) {
+					if (attempt < retry_count && IsRetryableHttpStatus(response.status)) {
+						limits->Check();
+					} else {
+						limits->Finish(response.status);
+					}
+				}
 			}
 			total_elapsed_ms += response.elapsed_ms;
 			response.elapsed_ms = total_elapsed_ms;
@@ -3537,7 +3707,13 @@ HttpResponse ProviderHttpPost(const std::string &url, const std::string &payload
 			throw;
 		} catch (std::exception &) {
 			if (attempt >= retry_count) {
+				if (limits) {
+					limits->Finish(0);
+				}
 				throw;
+			}
+			if (limits) {
+				limits->Check();
 			}
 			SleepBeforeRetry(RetryDelayMs(retry_backoff_ms, attempt, -1), options.client_context);
 		}
@@ -4278,11 +4454,10 @@ void ValidateResolvedProviderConfig(const ProviderConfig &config, bool require_a
 	}
 }
 
-bool IsDecisionFunction(const std::string &function_name) {
-	return function_name == "ai_decide" || function_name == "ai_jev" || function_name == "ai_decision_request_json";
-}
-
 std::string DefaultDecisionModel(const std::string &provider) {
+	if (provider == "gemini") {
+		return "gemini-decision-1";
+	}
 	if (provider == "openai") {
 		return "gpt-6-luna";
 	}
@@ -4374,16 +4549,18 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 		    CloudflareDecisionEndpoint(config.base_url, StartsWith(model, "@cf/") ? model : prefix + model);
 		return;
 	}
-	if (config.provider == "openai") {
-		config.protocol = "openai_decisions";
+	if (config.provider == "openai" || config.provider == "gemini") {
+		config.protocol = config.provider + "_decisions";
 		config.model = DecisionModel(config, options);
-		if (config.model != "gpt-6-luna") {
-			throw InvalidInputException("OpenAI decisions require model gpt-6-luna");
+		auto supported = DefaultDecisionModel(config.provider);
+		if (config.model != supported) {
+			throw InvalidInputException("%s decisions require model %s",
+			                            config.provider == "openai" ? "OpenAI" : "Gemini", supported);
 		}
 		return;
 	}
 	throw InvalidInputException("AI provider \"%s\" has no supported decision model API; ai_decide supports "
-	                            "openai, typesafe, cloudflare, perplexity, ollama, and systemone",
+	                            "openai, gemini, typesafe, cloudflare, perplexity, ollama, and systemone",
 	                            config.provider);
 }
 
@@ -4398,14 +4575,14 @@ ProviderConfig ResolveProviderConfig(const CompletionOptions &options, bool requ
 			throw InvalidInputException("api is only supported by ai_provider_call");
 		}
 		if (options.api == "decisions") {
-			if (config.provider == "openai") {
-				config.protocol = "openai_decisions";
+			if (config.provider == "openai" || config.provider == "gemini") {
+				config.protocol = config.provider + "_decisions";
 			} else if (config.provider == "cloudflare") {
 				config.protocol = "cloudflare_decision";
 			} else if (config.provider == "perplexity") {
 				config.protocol = "perplexity_decisions";
 			} else {
-				throw InvalidInputException("api decisions requires openai, cloudflare or perplexity");
+				throw InvalidInputException("api decisions requires openai, gemini, cloudflare or perplexity");
 			}
 		} else if (options.api == "messages") {
 			config.protocol = "anthropic_messages";
@@ -4433,6 +4610,17 @@ ProviderConfig ResolveProviderConfig(const CompletionOptions &options, bool requ
 std::string RequestEndpoint(const ProviderConfig &config) {
 	if (config.protocol == "cloudflare_decision") {
 		return config.base_url;
+	}
+	if (config.protocol == "gemini_decisions") {
+		// Gemini chat uses the OpenAI compatibility path. Decisions is a sibling API.
+		auto base = config.base_url;
+		if (EndsWith(base, "/decisions")) {
+			return base;
+		}
+		if (EndsWith(base, "/v1beta/openai")) {
+			base.resize(base.size() - std::strlen("/openai"));
+		}
+		return base + (EndsWith(base, "/v1beta") ? "/decisions" : "/v1beta/decisions");
 	}
 	if (config.protocol == "perplexity_decisions" || config.protocol == "openai_decisions") {
 		if (EndsWith(config.base_url, "/decisions")) {
@@ -4883,15 +5071,19 @@ std::string EmbeddingEndpoint(const ProviderConfig &config) {
 	return config.base_url + "/embeddings";
 }
 
+std::string EmbeddingPayloadPrefix(const ProviderConfig &config) {
+	return "{\"model\":\"" + JsonEscape(config.model) + "\",\"input\":";
+}
+
 std::string EmbeddingPayload(const ProviderConfig &config, const std::string &input) {
-	return "{\"model\":\"" + JsonEscape(config.model) + "\",\"input\":\"" + JsonEscape(input) + "\"}";
+	return EmbeddingPayloadPrefix(config) + "\"" + JsonEscape(input) + "\"}";
 }
 
 std::string EmbeddingPayload(const ProviderConfig &config, const std::vector<std::string> &inputs) {
 	if (inputs.size() == 1) {
 		return EmbeddingPayload(config, inputs[0]);
 	}
-	std::string payload = "{\"model\":\"" + JsonEscape(config.model) + "\",\"input\":[";
+	std::string payload = EmbeddingPayloadPrefix(config) + "[";
 	for (idx_t i = 0; i < inputs.size(); i++) {
 		if (i > 0) {
 			payload += ',';
@@ -5132,6 +5324,10 @@ std::vector<std::string> RequestHeaders(const ProviderConfig &config, const std:
                                         const CompletionOptions &options) {
 	EnforceCredentialHost(config, endpoint, options);
 	std::vector<std::string> headers {"Content-Type: application/json", "User-Agent: " + ExtensionUserAgent()};
+	if (config.protocol == "gemini_decisions") {
+		headers.push_back("x-goog-api-key: " + config.api_key);
+		return headers;
+	}
 	if (config.provider == "mimo") {
 		headers.push_back("api-key: " + config.api_key);
 		if (config.protocol == "anthropic_messages") {
@@ -5524,8 +5720,12 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	result.cache_creation_prompt_tokens = -1;
 	if (IsDecisionProtocol(config.protocol)) {
 		auto usage = YyjsonObjectGet(root, "usage");
-		result.prompt_tokens = YyjsonIntegerOrMissing(usage, "input_tokens");
-		result.completion_tokens = YyjsonIntegerOrMissing(usage, "output_tokens");
+		auto gemini = config.protocol == "gemini_decisions";
+		result.prompt_tokens = YyjsonIntegerOrMissing(usage, gemini ? "total_input_tokens" : "input_tokens");
+		result.completion_tokens = YyjsonIntegerOrMissing(usage, gemini ? "total_output_tokens" : "output_tokens");
+		if (gemini) {
+			result.total_tokens = YyjsonIntegerOrMissing(usage, "total_tokens");
+		}
 		if (config.protocol == "openai_decisions") {
 			auto details = YyjsonObjectGet(usage, "input_tokens_details");
 			result.cached_prompt_tokens = YyjsonIntegerOrMissing(details, "cached_tokens");
@@ -5616,7 +5816,9 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	auto output_price = options.output_token_price_per_million;
 	if (BuiltinModelPricingEnabled(options)) {
 		ModelPrice price;
-		auto operation = config.protocol == "openai_decisions" ? "decision" : "completion";
+		auto operation = (config.protocol == "openai_decisions" || config.protocol == "gemini_decisions")
+		                     ? "decision"
+		                     : "completion";
 		if (config.protocol == "cloudflare_decision" &&
 		    (config.model == "clairic" || config.model == "clairic-flash")) {
 			operation = "fields";
@@ -6168,7 +6370,7 @@ EmbeddingResult ParseValidatedEmbeddingResult(const ProviderConfig &config, cons
                                               const ProviderCapabilities &capabilities, const std::string &cache_key) {
 	auto record_failure = [&](const std::string &error) {
 		if (!cache_key.empty()) {
-			RemoveCachedResponse(RuntimeState(options), cache_key);
+			RemoveCachedResponse(RuntimeState(options), cache_key, response.cache_id);
 		}
 		RecordFailedEmbeddingUsageEvent(config, input, options, response.status, error, response.retries);
 	};
@@ -6198,7 +6400,7 @@ void ValidateCompletionRequestLimits(const std::string &prompt, const std::strin
 		    static_cast<long long>(input_tokens), static_cast<long long>(capabilities.context_tokens));
 	}
 	if (capabilities.context_window_tokens > 0) {
-		auto output_tokens = options.has_max_tokens ? options.max_tokens : DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE;
+		auto output_tokens = EstimatedOutputTokens(options);
 		if (output_tokens > capabilities.context_window_tokens ||
 		    input_tokens > capabilities.context_window_tokens - output_tokens) {
 			throw InvalidInputException(
@@ -6221,39 +6423,30 @@ void ValidateCompletionRequestLimits(const std::string &prompt, const std::strin
 HttpResponse FetchProviderResponse(const std::string &operation, const ProviderConfig &config,
                                    const std::string &endpoint, const std::string &payload,
                                    const CompletionOptions &options, int64_t estimated_tokens,
-                                   std::string &cache_key_out, int64_t &retries_out) {
+                                   std::string &cache_key_out, int64_t &retries_out, int64_t dimensions = -1) {
 	if (!ResponseCacheEnabled(options)) {
 		return ProviderHttpPost(endpoint, payload, RequestHeaders(config, endpoint, options), options, estimated_tokens,
 		                        retries_out);
 	}
-	auto &runtime_state = RuntimeState(options);
-	auto cache_key = ResponseCacheKey(operation, config, endpoint, payload);
-	cache_key_out = cache_key;
-	HttpResponse cached_response;
-	if (TryGetCachedResponse(runtime_state, cache_key, options, cached_response)) {
-		return cached_response;
-	}
-	bool owns_request = false;
-	auto pending = BeginPendingCachedResponse(runtime_state, cache_key, owns_request);
-	if (!owns_request) {
-		return WaitForPendingCachedResponse(runtime_state, cache_key, pending, options);
-	}
-	try {
-		auto fresh_response = ProviderHttpPost(endpoint, payload, RequestHeaders(config, endpoint, options), options,
-		                                       estimated_tokens, retries_out);
-		if (fresh_response.status >= 200 && fresh_response.status < 300) {
-			StoreCachedResponse(runtime_state, cache_key, fresh_response, options);
+	ResponseLookup lookup(RuntimeState(options));
+	HttpResponse response;
+	if (!lookup.Begin(ResponseCacheKeyPrefix(operation, config, endpoint, options) + payload, options, response,
+	                  dimensions)) {
+		if (lookup.owner) {
+			try {
+				response = ProviderHttpPost(endpoint, payload, RequestHeaders(config, endpoint, options), options,
+				                            estimated_tokens, retries_out);
+				lookup.Publish(response, options);
+			} catch (std::exception &ex) {
+				lookup.Fail(UsageErrorMessage(ex));
+				throw;
+			}
+		} else {
+			response = lookup.Wait(options);
 		}
-		FinishPendingCachedResponse(runtime_state, cache_key, pending, fresh_response);
-		return fresh_response;
-	} catch (std::exception &ex) {
-		// what() is DuckDB's JSON envelope; waiters wrap the text in their own exception, so pass the bare message.
-		FailPendingCachedResponse(runtime_state, cache_key, pending, UsageErrorMessage(ex));
-		throw;
-	} catch (...) {
-		FailPendingCachedResponse(runtime_state, cache_key, pending, "unknown AI provider error");
-		throw;
 	}
+	cache_key_out = std::move(lookup.key);
+	return response;
 }
 
 //! Issue one batched embedding request and record per-input usage events.
@@ -6334,6 +6527,65 @@ std::vector<EmbeddingResult> EmbedBatchRequest(const ProviderConfig &config, con
 }
 
 } // namespace
+
+int64_t EstimateDecisionInputTokens(const std::string &payload, const CompletionOptions &options) {
+	ValidateCompletionRequestLimits(payload, payload, options);
+	return ProfileTokenEstimate(payload, GetProviderCapabilities(options).token_estimate_multiplier);
+}
+
+double EstimateCatalogCost(const std::string &provider, const std::string &model, const std::string &task,
+                           int64_t input, int64_t output, int64_t reads, int64_t writes) {
+	if (input < 0 || output < 0 || reads < 0 || writes < 0 || reads > input || writes > input - reads) {
+		throw InvalidInputException("Expected nonnegative token counts with cache reads plus writes <= input tokens");
+	}
+	auto operation = LowerAscii(task);
+	if (operation != "completion" && operation != "decision" && operation != "fields" && operation != "embedding") {
+		throw InvalidInputException("ai_estimate_cost requires task completion, decision, fields or embedding");
+	}
+	ProviderConfig config {};
+	config.provider = NormalizeProviderNameInternal(provider);
+	config.model = model;
+	if (operation == "decision" && config.provider == "cloudflare" && StartsWith(model, "@cf/cloudflare/")) {
+		config.model = model.substr(std::strlen("@cf/cloudflare/"));
+	}
+	// The original price table classifies legacy decision models as completions.
+	// Keep its SQL schema intact, but disambiguate models that also support chat.
+	const bool separate_decision_price =
+	    operation == "decision" && (config.provider == "openai" || config.provider == "gemini");
+	auto lookup = operation == "decision" && !separate_decision_price ? "completion" : operation;
+	ModelPrice price;
+	if (!TryFindBuiltinModelPrice(config.provider, config.model, lookup, price) ||
+	    price.decision != (operation == "decision")) {
+		return -1;
+	}
+	if (operation == "embedding") {
+		if (output || reads || writes) {
+			throw InvalidInputException("Embedding estimates require zero output, cache read and cache write tokens");
+		}
+		return static_cast<double>(input) * price.input_token_price_per_million / 1000000.0;
+	}
+	if (separate_decision_price) {
+		if (config.provider == "gemini" && (output || reads || writes)) {
+			throw InvalidInputException(
+			    "Gemini decision estimates require zero output, cache read and cache write tokens");
+		}
+		config.protocol = config.provider + "_decisions";
+	} else if (operation == "fields") {
+		config.protocol = "cloudflare_decision";
+		config.model = price.model;
+	} else if (config.provider == "anthropic") {
+		config.protocol = "anthropic_messages";
+	}
+	CompletionOptions options;
+	options.has_use_builtin_model_prices = true;
+	options.use_builtin_model_prices = true;
+	CompletionResult result {};
+	result.prompt_tokens = config.protocol == "anthropic_messages" ? input - reads - writes : input;
+	result.completion_tokens = output;
+	result.cached_prompt_tokens = reads;
+	result.cache_creation_prompt_tokens = writes;
+	return EstimateCompletionCostUsd(config, options, result);
+}
 
 int64_t Utf8CharacterCount(const std::string &text) {
 	return Utf8Length(text);
@@ -6602,7 +6854,7 @@ CompletionResult Complete(const std::string &prompt, const CompletionOptions &op
 		if (!cache_key.empty()) {
 			// Do not keep responses that cannot be parsed (for example truncated output); a
 			// poisoned entry would fail every later cache hit until ai_clear_cache().
-			RemoveCachedResponse(RuntimeState(request_options), cache_key);
+			RemoveCachedResponse(RuntimeState(request_options), cache_key, response.cache_id);
 		}
 		if (parsed) {
 			// The provider answered and charged for it, so keep its token counts on the error event.
@@ -6663,7 +6915,7 @@ CompletionResult Redact(const std::string &text, const CompletionOptions &option
 		RequireCompleteAnswer(result, false);
 	} catch (std::exception &ex) {
 		if (!cache_key.empty()) {
-			RemoveCachedResponse(RuntimeState(request_options), cache_key);
+			RemoveCachedResponse(RuntimeState(request_options), cache_key, response.cache_id);
 		}
 		if (parsed) {
 			RecordUsageEvent(config, text, result, request_options, UsageErrorMessage(ex).c_str());
@@ -6721,7 +6973,7 @@ EmbeddingResult Embed(const std::string &input, const CompletionOptions &options
 	try {
 		response = FetchProviderResponse("embedding", config, endpoint, payload, request_options,
 		                                 ProfileTokenEstimate(input, capabilities.token_estimate_multiplier), cache_key,
-		                                 retries);
+		                                 retries, capabilities.embedding_dimensions);
 	} catch (InterruptException &) {
 		throw;
 	} catch (std::exception &ex) {
@@ -6764,9 +7016,9 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 	auto capabilities = GetProviderCapabilities(options, true);
 	auto cache_enabled = ResponseCacheEnabled(options);
 	auto &runtime_state = RuntimeState(options);
-	// A scalar payload is the empty array envelope with [] replaced by the quoted input.
-	// Keep its exact escaped size so packing does not need to escape every string again.
-	auto envelope_bytes = NumericCast<int64_t>(EmbeddingPayload(config, std::vector<std::string> {}).size());
+	// The empty string and empty array envelopes have the same length.
+	auto payload_prefix = EmbeddingPayloadPrefix(config);
+	auto envelope_bytes = NumericCast<int64_t>(payload_prefix.size()) + 3;
 	struct PendingInput {
 		idx_t row;
 		int64_t tokens;
@@ -6774,14 +7026,60 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 	};
 	std::vector<PendingInput> pending;
 	pending.reserve(inputs.size());
+	// Resolve the common provider fields and credential fingerprint once per option group.
+	auto cache_prefix = cache_enabled
+	                        ? ResponseCacheKeyPrefix("embedding", config, endpoint, options) + payload_prefix + "\""
+	                        : std::string();
+	std::vector<std::optional<ResponseLookup>> lookups(cache_enabled ? inputs.size() : 0);
+	auto lookup_for = [&](idx_t row) -> ResponseLookup & {
+		auto &lookup = lookups[row];
+		if (!lookup) {
+			throw InternalException("Missing embedding cache lookup");
+		}
+		return *lookup;
+	};
+	std::vector<idx_t> waiters;
+	std::unordered_map<std::string_view, idx_t> first_rows;
+	if (cache_enabled) {
+		first_rows.reserve(inputs.size());
+	}
+	std::vector<std::pair<idx_t, idx_t>> duplicates;
+	auto read_hit = [&](idx_t i, const HttpResponse &cached) {
+		auto cache_options = ChildOperationOptions(options);
+		try {
+			if (cached.status < 200 || cached.status >= 300) {
+				auto error = ProviderErrorDetail(config, cached);
+				RecordFailedEmbeddingUsageEvent(config, inputs[i], cache_options, cached.status, error, 0);
+				throw IOException("%s", error);
+			}
+			results[i] = ParseValidatedEmbeddingResult(config, inputs[i], cached, cache_options, capabilities,
+			                                           lookup_for(i).key);
+			RecordEmbeddingUsageEvent(config, inputs[i], results[i], cache_options);
+			MaybePostEmbeddingLog(config, inputs[i], results[i], cache_options);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
+			}
+			results[i].error = UsageErrorMessage(ex);
+		}
+	};
 	for (idx_t i = 0; i < inputs.size(); i++) {
 		auto &input = inputs[i];
-		auto payload = EmbeddingPayload(config, input);
+		if (cache_enabled) {
+			auto inserted = first_rows.emplace(input, i);
+			if (!inserted.second) {
+				duplicates.emplace_back(i, inserted.first->second);
+				continue;
+			}
+		}
+		auto escaped = JsonEscape(input);
 		try {
 			if (input.empty()) {
 				throw InvalidInputException("ai_embed input must not be empty");
 			}
-			ValidateEmbeddingInputLimits(input, payload.size(), capabilities);
+			ValidateEmbeddingInputLimits(input, envelope_bytes + escaped.size(), capabilities);
 		} catch (InvalidInputException &ex) {
 			auto error = UsageErrorMessage(ex);
 			RecordFailedEmbeddingUsageEvent(config, input, options, 0, error, 0);
@@ -6792,30 +7090,22 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 			continue;
 		}
 		if (cache_enabled) {
-			auto cache_key = ResponseCacheKey("embedding", config, endpoint, payload);
+			auto &lookup = lookups[i].emplace(runtime_state);
 			HttpResponse cached;
-			if (TryGetCachedResponse(runtime_state, cache_key, options, cached)) {
-				auto cache_options = ChildOperationOptions(options);
-				try {
-					results[i] =
-					    ParseValidatedEmbeddingResult(config, input, cached, cache_options, capabilities, cache_key);
-					RecordEmbeddingUsageEvent(config, input, results[i], cache_options);
-					MaybePostEmbeddingLog(config, input, results[i], cache_options);
-				} catch (InterruptException &) {
-					throw;
-				} catch (std::exception &ex) {
-					if (mode == EmbeddingErrorMode::THROW) {
-						throw;
-					}
-					results[i].error = UsageErrorMessage(ex);
-				}
+			if (lookup.Begin(cache_prefix + escaped + "\"}", options, cached, capabilities.embedding_dimensions)) {
+				read_hit(i, cached);
+				continue;
+			}
+			if (!lookup.owner) {
+				waiters.push_back(i);
 				continue;
 			}
 		}
 		pending.push_back({i, ProfileTokenEstimate(input, capabilities.token_estimate_multiplier),
-		                   NumericCast<int64_t>(payload.size()) - envelope_bytes + 2});
+		                   NumericCast<int64_t>(escaped.size()) + 2});
 	}
 
+	RecordDeduplicatedInputs(options, duplicates.size());
 	std::vector<std::pair<idx_t, idx_t>> batches;
 	for (idx_t start = 0; start < pending.size();) {
 		auto end = start;
@@ -6843,7 +7133,7 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 	execute_batch = [&](idx_t begin, idx_t end) {
 		auto batch_options = ChildOperationOptions(options);
 		try {
-			if (end - begin == 1) {
+			if (end - begin == 1 && !cache_enabled) {
 				auto row = pending[begin].row;
 				results[row] = Embed(inputs[row], batch_options);
 				return;
@@ -6858,9 +7148,8 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 				auto row = pending[i].row;
 				auto &result = batch_results[i - begin];
 				if (cache_enabled) {
-					auto key = ResponseCacheKey("embedding", config, endpoint, EmbeddingPayload(config, inputs[row]));
 					HttpResponse entry(SerializeEmbeddingCacheBody(config, result), result.http_status, 0, -1);
-					StoreCachedResponse(runtime_state, key, entry, options);
+					lookup_for(row).Publish(entry, options);
 				}
 				results[row] = std::move(result);
 			}
@@ -6871,12 +7160,16 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
-			if (mode == EmbeddingErrorMode::THROW) {
-				throw;
-			}
 			auto error = UsageErrorMessage(ex);
 			for (auto i = begin; i < end; i++) {
-				results[pending[i].row].error = error;
+				auto row = pending[i].row;
+				if (cache_enabled) {
+					lookup_for(row).Fail(error);
+				}
+				results[row].error = error;
+			}
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
 			}
 		}
 	};
@@ -6888,6 +7181,50 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 	} else {
 		for (idx_t i = 0; i < batches.size(); i++) {
 			run_batch(i);
+		}
+	}
+	// Complete every owned input before waiting. Two chunks can overlap in opposite orders.
+	for (auto row : waiters) {
+		HttpResponse cached;
+		try {
+			cached = lookup_for(row).Wait(options);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			results[row].error = UsageErrorMessage(ex);
+			RecordFailedEmbeddingUsageEvent(config, inputs[row], options, 0, results[row].error, 0);
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
+			}
+			continue;
+		}
+		read_hit(row, cached);
+	}
+	for (auto &duplicate : duplicates) {
+		auto row = duplicate.first;
+		auto &first = results[duplicate.second];
+		auto &copy = results[row];
+		if (!first.error.empty()) {
+			copy.error = first.error;
+			RecordFailedEmbeddingUsageEvent(config, inputs[row], options, 0, copy.error, 0);
+			continue;
+		}
+		copy.values = first.values;
+		copy.http_status = first.http_status;
+		copy.prompt_tokens = copy.total_tokens = copy.elapsed_ms = copy.retries = 0;
+		copy.cache_hit = true;
+		auto replay = options;
+		replay.operation_id.clear();
+		RecordEmbeddingUsageEvent(config, inputs[row], copy, replay);
+		try {
+			MaybePostEmbeddingLog(config, inputs[row], copy, replay);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			if (mode == EmbeddingErrorMode::THROW) {
+				throw;
+			}
+			copy.error = UsageErrorMessage(ex);
 		}
 	}
 	return results;
@@ -6976,6 +7313,8 @@ void ResetResponseCache(ProviderRuntimeState &state) {
 	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
 	state.response_cache.clear();
 	state.response_cache_order.clear();
+	state.response_cache_pending.clear();
+	state.cache_stats = ResponseCacheStats {};
 	state.response_cache_bytes = 0;
 }
 
@@ -7009,6 +7348,25 @@ void ClearUsageEvents() {
 
 void ClearUsageEvents(ClientContext &context) {
 	ResetUsageEvents(RuntimeState(context));
+}
+
+ResponseCacheStats GetResponseCacheStats(ClientContext &context) {
+	auto &state = RuntimeState(context);
+	std::lock_guard<std::mutex> lock(state.response_cache_mutex);
+	auto stats = state.cache_stats;
+	stats.entries = state.response_cache.size();
+	stats.bytes = state.response_cache_bytes;
+	stats.max_bytes = DEFAULT_MAX_RESPONSE_CACHE_BYTES;
+	stats.in_flight = state.response_cache_pending.size();
+	return stats;
+}
+
+void RecordDeduplicatedInputs(const CompletionOptions &options, idx_t count) {
+	if (count) {
+		auto &state = RuntimeState(options);
+		std::lock_guard<std::mutex> lock(state.response_cache_mutex);
+		state.cache_stats.deduplicated_inputs += count;
+	}
 }
 
 void ClearResponseCache() {

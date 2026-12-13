@@ -43,7 +43,7 @@ def main():
                 interrupted_request.set()
                 release_request.wait(timeout=30)
                 return
-            fail = prompt == "transient" and calls.count(prompt) == 1
+            fail = (prompt == "transient" and calls.count(prompt) == 1) or prompt == "always-fail"
             payload = (
                 {"error": {"message": "temporary failure"}}
                 if fail
@@ -73,21 +73,36 @@ def main():
                 {"source_id": "3", "prompt": "untouched"},
             ]
 
-            def run(version="v1", valid=True, batch_size=2, interrupt=False, reverse_columns=False):
-                with source.open("w", newline="") as handle:
+            def run(
+                version="v1",
+                valid=True,
+                batch_size=2,
+                interrupt=False,
+                reverse_columns=False,
+                reuse=False,
+                namespace="",
+                dry_run=False,
+                input_rows=None,
+                input_path=None,
+                run_database=None,
+            ):
+                input_rows = rows if input_rows is None else input_rows
+                input_path = source if input_path is None else input_path
+                run_database = database if run_database is None else run_database
+                with input_path.open("w", newline="") as handle:
                     columns = ["prompt", "source_id"] if reverse_columns else ["source_id", "prompt"]
                     writer = csv.DictWriter(handle, fieldnames=columns)
                     writer.writeheader()
-                    writer.writerows(rows)
+                    writer.writerows(input_rows)
                 command = [
                     sys.executable,
                     str(ROOT / "examples/resumable_enrichment.py"),
                     "--duckdb",
                     str(args.duckdb.resolve()),
                     "--database",
-                    str(database),
+                    str(run_database),
                     "--input",
-                    str(source),
+                    str(input_path),
                     "--provider",
                     "llama_cpp",
                     "--model",
@@ -99,6 +114,10 @@ def main():
                     "--batch-size",
                     str(batch_size),
                 ]
+                if reuse:
+                    command.extend(["--reuse-exact-prompts", "--cache-namespace", namespace])
+                if dry_run:
+                    command.append("--dry-run")
                 if interrupt:
                     # The CI smoke runs on POSIX. Kill both the wrapper and DuckDB,
                     # after one response but before the second response/commit.
@@ -114,10 +133,12 @@ def main():
                     return
                 result = subprocess.run(command, capture_output=True, text=True, timeout=60)
                 assert (result.returncode == 0) == valid, result.stdout + result.stderr
+                return result
 
-            def scalar(query):
+            def scalar(query, run_database=None):
+                run_database = database if run_database is None else run_database
                 return subprocess.check_output(
-                    [str(args.duckdb.resolve()), "-csv", "-noheader", str(database), query], text=True
+                    [str(args.duckdb.resolve()), "-csv", "-noheader", str(run_database), query], text=True
                 ).strip()
 
             run()
@@ -175,8 +196,63 @@ def main():
                 "SELECT count(*), sum(attempts), count(*) FILTER (WHERE error IS NOT NULL) FROM enrichment_results;"
             )
             assert output == "9,10,0", output
+
+            cache_source = folder / "cache_input.csv"
+            cache_database = folder / "cache.duckdb"
+            cache_rows = [
+                {"source_id": "cache-a", "prompt": "shared"},
+                {"source_id": "cache-b", "prompt": "shared"},
+            ]
+
+            def cached_run(items, namespace="smoke-v1", version="v1", **kwargs):
+                return run(
+                    input_rows=items,
+                    input_path=cache_source,
+                    run_database=cache_database,
+                    reuse=True,
+                    namespace=namespace,
+                    version=version,
+                    batch_size=10,
+                    **kwargs,
+                )
+
+            before = len(calls)
+            preview = cached_run(cache_rows, dry_run=True)
+            assert not cache_database.exists() and len(calls) == before
+            assert "provider-call" in preview.stdout and "shared-in-batch" in preview.stdout
+            cached_run(cache_rows)
+            assert calls.count("shared") == 1, calls
+            cache_rows.append({"source_id": "cache-c", "prompt": "shared"})
+            cached = cached_run(cache_rows)
+            assert calls.count("shared") == 1 and "durable_cache_hits" in cached.stdout
+            assert (
+                scalar("SELECT count(*) FROM enrichment_results WHERE response = 'ok:shared';", cache_database) == "3"
+            )
+            assert scalar("SELECT sum(cache_hits) FROM enrichment_batch_usage;", cache_database) == "1"
+            cached_run(cache_rows[:1], namespace="smoke-v2")
+            cached_run(cache_rows[:1], version="v2")
+            assert calls.count("shared") == 3, calls
+
+            failing_rows = [{"source_id": "failure-a", "prompt": "always-fail"}]
+            cached_run(failing_rows)
+            failing_rows.append({"source_id": "failure-b", "prompt": "always-fail"})
+            cached_run(failing_rows)
+            assert calls.count("always-fail") == 2, calls
+            assert scalar("SELECT count(*) FROM enrichment_prompt_cache;", cache_database) == "3"
+            assert scalar("SELECT count(*) FROM enrichment_results WHERE error IS NOT NULL;", cache_database) == "2"
+
+            before = len(calls)
+            preview = cached_run(
+                [{"source_id": "new", "prompt": "shared"}, {"source_id": "dry-run", "prompt": "preview-only"}],
+                dry_run=True,
+            )
+            assert len(calls) == before and "preview-only" not in preview.stdout
+            assert "provider-call" in preview.stdout and "durable-cache-hit" in preview.stdout
+            assert scalar("SELECT count(*) FROM enrichment_results;", cache_database) == "7"
+            cached_run(cache_rows, namespace="", valid=False)
+            assert len(calls) == before
         print(
-            "resumable enrichment smoke passed: 12 calls, reopen/retry/invalidation/bounds/input validation/crash rollback"
+            "resumable enrichment smoke passed: restart/retry/invalidation/bounds/cache/dry-run/input validation/rollback"
         )
     finally:
         release_request.set()

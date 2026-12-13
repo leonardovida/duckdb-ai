@@ -22,7 +22,7 @@ Use the most constrained provider that fits the job:
 | OpenAI-compatible gateways, vLLM, LM Studio, LiteLLM, or local Ollama `/v1` | `openai_compatible` or `local` | Uses the common chat-completions request shape. |
 | Local llama.cpp `llama-server` | `llamacpp` or `llama.cpp` | Talks to `http://localhost:8080/v1` out of the box; the server answers with its loaded model. |
 | PII redaction where raw text should stay local | `openai_privacy_filter` with local hosting | Sends raw text to a dedicated redaction service instead of a general chat model. |
-| Fixed-choice questions at high volume (routing, triage, moderation) | A decision model through `ai_decide`: `openai`, `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, or `systemone` | Returns labels with confidences and probabilities instead of text, and answers several questions in one request. |
+| Fixed-choice questions at high volume (routing, triage, moderation) | A decision model through `ai_decide`: `openai`, `gemini`, `typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35 or later, or `systemone` | Returns labels with confidences and probabilities instead of text, and answers several questions in one request. |
 | PII redaction shared across teams | `openai_privacy_filter` with a private cloud service | Centralizes deployment, auth, scaling, and audit controls while preserving the dedicated redaction contract. |
 
 `ai_redact` behaves differently for `openai_privacy_filter`: it sends the raw
@@ -299,7 +299,13 @@ SELECT ai_complete('Summarize this repeated prompt.');
 SELECT * FROM ai_clear_cache();
 ```
 
-Use `ai_count_tokens` and `ai_recommended_batch_size` before large jobs. Keep
+For decisions, [compare independent and packed rows](cookbooks/batch-planning.md)
+with `ai_decision_plan` first. Count unpriced requests alongside estimated cost.
+Use [query limits](runtime-behavior.md#limit-requests-per-query) if you need a
+hard ceiling on HTTP attempts. Materialize the answers and compare coverage
+and errors against independent calls on a labeled sample.
+
+For other workloads, use `ai_count_tokens` and `ai_recommended_batch_size` before large jobs. Keep
 provider limits in a small table so the numbers are easy to update when your
 account tier changes:
 

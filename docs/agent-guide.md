@@ -64,7 +64,7 @@ before combining them, and `RESET` settings you no longer need.
 For `ai_decide`, the session settings `duckdb_ai_model` and
 `duckdb_ai_base_url` are ignored, and so is the `MODEL` of a chat provider's
 secret. Pass `model := ...` or set `<PROVIDER>_DECISION_MODEL` (for example
-`OLLAMA_DECISION_MODEL`). Only `openai`, `typesafe`, `cloudflare`, `perplexity`,
+`OLLAMA_DECISION_MODEL`). Only `openai`, `gemini`, `typesafe`, `cloudflare`, `perplexity`,
 `ollama` (0.35 or later) and `systemone` support it.
 
 ## Preview before making a model call
@@ -126,6 +126,9 @@ rate limits, caching, and cancellation.
 - `cache := true` (or `SET duckdb_ai_cache = true`) adds an opt-in in-memory
   response cache for the current DuckDB instance. It does not persist across
   processes.
+- Run `ai_decision_plan` to estimate requests without inference. Only enable
+  `pack_rows` for records allowed to share context. Inspect `ai_cache_stats()`
+  and use `ai_evaluate_binary` on labeled outcomes.
 - Use `ai_count_tokens` and `ai_recommended_batch_size` to size batches before
   calling a rate-limited provider.
 

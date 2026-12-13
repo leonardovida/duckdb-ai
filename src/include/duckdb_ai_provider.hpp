@@ -44,6 +44,7 @@ struct CompletionOptions {
 	std::string model;
 	std::string provider;
 	std::string secret_name;
+	std::string cache_namespace;
 	bool explicit_model = false;
 	bool explicit_provider = false;
 	bool explicit_base_url = false;
@@ -258,6 +259,10 @@ std::string ProviderProtocol(const std::string &provider);
 ProviderCapabilities GetProviderCapabilities(const CompletionOptions &options, bool embedding = false);
 //! Apply safe pricing metadata stored in an external model's JSON options.
 void ApplyModelProfileOptions(CompletionOptions &options);
+//! Price one request using only catalog rates. Counts include cache reads and writes.
+double EstimateCatalogCost(const std::string &provider, const std::string &model, const std::string &task,
+                           int64_t input, int64_t output, int64_t reads = 0, int64_t writes = 0);
+int64_t EstimateDecisionInputTokens(const std::string &payload, const CompletionOptions &options);
 //! Return a local approximate token count used by ai_count_tokens() and token-aware pacing.
 int64_t EstimateTokenCount(const std::string &input);
 //! Same estimate from the input's UTF-8 byte length.
@@ -313,6 +318,24 @@ UsageBufferStats UsageStats(ClientContext &context);
 void ClearUsageEvents();
 //! Clear the per-database usage buffer.
 void ClearUsageEvents(ClientContext &context);
+//! Response cache diagnostics never contain prompts, keys, or provider responses.
+struct ResponseCacheStats {
+	uint64_t entries = 0;
+	uint64_t bytes = 0;
+	uint64_t max_bytes = 0;
+	uint64_t in_flight = 0;
+	uint64_t hits = 0;
+	uint64_t misses = 0;
+	uint64_t coalesced = 0;
+	uint64_t deduplicated_inputs = 0;
+	uint64_t evictions = 0;
+	uint64_t expirations = 0;
+	uint64_t invalidations = 0;
+	uint64_t storage_skips = 0;
+};
+ResponseCacheStats GetResponseCacheStats(ClientContext &context);
+void RecordDeduplicatedInputs(const CompletionOptions &options, idx_t count);
+
 //! Clear the in-process response cache.
 void ClearResponseCache();
 //! Clear the per-database response cache.

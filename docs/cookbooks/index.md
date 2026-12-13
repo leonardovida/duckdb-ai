@@ -23,6 +23,9 @@ Each page lists its provider, model and credential prerequisites at the top.
 
 ## Production workflows
 
+- [Plan, run and evaluate decision batches](batch-planning.md) to compare
+  request counts, cost estimates and quality before scaling up.
+
 - [Chain several AI steps in SQL](chain-ai-steps.md): translate, triage and
   summarize in separate saved steps, skip failed rows downstream, and rerun
   without paying twice.

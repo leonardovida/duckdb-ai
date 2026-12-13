@@ -26,6 +26,31 @@ that affects results, including provider, model, model revision, endpoint, promp
 policy or generation settings. A moving model alias cannot automatically invalidate
 stored results.
 
+By default, a saved result is reusable only for the same source ID, prompt and
+configuration fingerprint. To deliberately reuse a successful exact prompt for
+different source IDs, opt in to the durable prompt cache and choose an explicit
+namespace:
+
+```sh
+python3 examples/resumable_enrichment.py \
+  --duckdb ./build/release/duckdb \
+  --database ./enrichment.duckdb \
+  --input ./input.csv \
+  --provider ollama \
+  --model qwen3.8:27b \
+  --config-version triage-v1 \
+  --reuse-exact-prompts \
+  --cache-namespace triage-production-v1 \
+  --batch-size 100
+```
+
+The cache key uses the exact prompt, the configuration fingerprint and the
+explicit namespace. A cache entry is written only after a successful result
+commits, so errors are never reused. Changing either the configuration version
+or namespace produces a new fingerprint and calls the provider again. Keep the
+default mode when source-specific results or tenant-specific isolation are
+required.
+
 Changing a prompt creates a new identity and leaves the previous result in the
 checkpoint as history. Removing a row from the CSV does not delete its saved
 results, and adding it back with the same prompt can reuse that saved identity.
@@ -74,6 +99,11 @@ model function. Results are materialized once, then saved. Run the same command
 again to process remaining rows and retry failures. Reopening the same checkpoint
 database retains successful rows and avoids repeating their calls.
 
+With `--reuse-exact-prompts`, a successful prompt-cache hit is included in the
+bounded plan but does not call the provider. The invocation still records the
+source-specific result and includes durable cache hits in its usage snapshot.
+The row limit and retry ordering are unchanged.
+
 A provider error remains eligible for a later attempt. A successful provider
 response means the API returned text, not that the content is correct. Add the
 validation required by your application before using model output for decisions.
@@ -95,6 +125,28 @@ This table includes historical versions. Filter by `config_hash` and
 replaces a failed identity with its latest attempt, rather than keeping an
 attempt-by-attempt audit log. Duplicate identifiers or missing prompts fail
 before provider calls.
+
+Preview the current bounded plan without provider calls or committed database
+changes:
+
+```sh
+python3 examples/resumable_enrichment.py \
+  --duckdb ./build/release/duckdb \
+  --database ./enrichment.duckdb \
+  --input ./input.csv \
+  --provider ollama \
+  --model qwen3.8:27b \
+  --config-version triage-v1 \
+  --reuse-exact-prompts \
+  --cache-namespace triage-production-v1 \
+  --dry-run
+```
+
+The preview marks each row as `provider-call`, `shared-in-batch` or
+`durable-cache-hit` and prints the totals. Equal cold prompts share one
+provider call. The preview shows source IDs and hashes without printing
+prompt text. It reads the checkpoint and rolls back any changes. For a new
+job it uses an in-memory database.
 
 Run the local HTTP mock experiment without credentials or live model calls:
 
@@ -133,6 +185,15 @@ FROM enrichment_batch_usage GROUP BY config_hash;
 - The database stores prompts, responses and error text. Apply the same access
   and retention controls as the source data. A prompt hash is an identity aid,
   not a privacy boundary.
+- Exact-prompt reuse is safe only when the same prompt text is authorized to
+  receive the same result for every source ID in the namespace. Do not enable it
+  for prompts containing tenant-specific context, secrets, personal data or
+  time-sensitive instructions unless that sharing is intentional. A namespace
+  is an isolation label, not an access-control boundary.
+- Durable reuse can reduce provider calls and cost, but it does not undo calls
+  or charges already made, and it does not make model responses deterministic.
+  Configuration fingerprints and explicit namespaces are the invalidation and
+  isolation controls.
 - Failed rows can be retried indefinitely across invocations. Inspect persistent
   errors before repeatedly running the job, and use a separate remediation queue
   for permanent failures when adapting this example.
