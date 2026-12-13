@@ -3271,17 +3271,19 @@ bool IsDecisionFunction(const std::string &function_name) {
 	       function_name == "ai_decision_plan";
 }
 
-int64_t EstimatedOutputTokens(const CompletionOptions &options) {
-	if (IsDecisionFunction(options.function_name)) {
+int64_t EstimatedOutputTokens(const CompletionOptions &options, const std::string &protocol) {
+	// ai_classify and ai_filter can also use Jev. Only the resolved protocol
+	// tells us whether these wrappers generate text or return a typed decision.
+	if (IsDecisionProtocol(protocol)) {
 		return 0;
 	}
 	return options.has_max_tokens ? options.max_tokens : DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE;
 }
 
 int64_t EstimatedCompletionTokens(const std::string &prompt, const CompletionOptions &options) {
-	auto output_estimate = EstimatedOutputTokens(options);
-	auto input_estimate =
-	    EstimatedCompletionInputTokens(prompt, options, GetProviderCapabilities(options).token_estimate_multiplier);
+	auto capabilities = GetProviderCapabilities(options);
+	auto output_estimate = EstimatedOutputTokens(options, capabilities.protocol);
+	auto input_estimate = EstimatedCompletionInputTokens(prompt, options, capabilities.token_estimate_multiplier);
 	// Pacing caps reservations at the configured window. Keep a large positive
 	// output limit positive even when the combined estimate cannot fit in BIGINT.
 	if (output_estimate > std::numeric_limits<int64_t>::max() - input_estimate) {
@@ -3683,7 +3685,7 @@ public:
 			return;
 		}
 		auto decision = IsDecisionProtocol(config.protocol);
-		auto output = embedding || decision ? 0 : EstimatedOutputTokens(options);
+		auto output = embedding ? 0 : EstimatedOutputTokens(options, config.protocol);
 		auto task = embedding ? "embedding" : decision ? "decision" : "completion";
 		// Catalog-only pricing prevents a per-row price override from bypassing the budget.
 		// Arbitrary native bodies may use different services or tools we cannot price.
@@ -6515,7 +6517,7 @@ void ValidateCompletionRequestLimits(const std::string &prompt, const std::strin
 		    static_cast<long long>(input_tokens), static_cast<long long>(capabilities.context_tokens));
 	}
 	if (capabilities.context_window_tokens > 0) {
-		auto output_tokens = EstimatedOutputTokens(options);
+		auto output_tokens = EstimatedOutputTokens(options, capabilities.protocol);
 		if (output_tokens > capabilities.context_window_tokens ||
 		    input_tokens > capabilities.context_window_tokens - output_tokens) {
 			throw InvalidInputException(

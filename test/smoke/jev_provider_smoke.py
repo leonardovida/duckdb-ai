@@ -119,6 +119,28 @@ def run(duckdb_path):
         """
         )
         assert rows == [{"accepted": False}, {"accepted": True}, {"accepted": True}, {"accepted": None}], rows
+        # Jev wrappers are input-only. A chat output allowance of 512 would exceed
+        # both this profile's context and the cost of the two small requests.
+        rows = query(
+            """
+            SET duckdb_ai_budget_usd = 0.000010;
+            SELECT ai_classify('short', ['A','B'], provider := 'jev') AS label,
+                   ai_filter('urgent', 'Urgent?', provider := 'typesafe') AS accepted;
+            SELECT rejected::INTEGER AS rejected, round(reported_usd * 1e7) AS cost FROM ai_budget();
+            """
+        )
+        assert rows == [{"rejected": 0, "cost": 84.0}], rows
+        rows = query(
+            """
+            CREATE EXTERNAL MODEL small_jev WITH (
+                provider = 'typesafe', model = 'jev-latest', model_type = 'decision',
+                options = '{"context_size":200}'
+            );
+            SELECT ai_classify('short', ['A','B'], profile := 'small_jev') AS label,
+                   ai_filter('urgent', 'Urgent?', profile := 'small_jev') AS accepted;
+            """
+        )
+        assert rows == [{"label": "A", "accepted": True}], rows
         for marker in ("bad-probability", "missing-answer"):
             rows = query(
                 f"SELECT ai_filter('{marker}', 'Is urgent?', provider := 'jev', fail_on_error := false) AS result;"
