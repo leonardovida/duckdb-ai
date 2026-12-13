@@ -7,43 +7,48 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
-- Pin a qualified evaluation run for deployment or rollback. Dry runs
-  count saved keys and refreshes stream cached answers one split at a time.
+## 0.11.0 - 2026-12-13
 
-- Import normalized spans from OpenTelemetry exports and sample questions
-  by frequency, failures or stable hash. Prepare reference drafts for
-  review before using approved answers in an evaluation.
+### Highlights
 
-- Compare models on reviewed cases with `ai_eval` and route through `ai_auto`.
-  Reuse predictions across changes, qualify the finalist on a holdout and
-  inspect failures by run, slice and trial. Grade stored agent outcomes
-  locally or request a separate model judgment.
+- Choose a model using your own examples. `ai_eval` reuses successful predictions, compares eligible models by estimated cost and checks the finalist on a separate holdout. Serve with `ai_auto` or pin a qualified run for a controlled rollout. [#150](https://github.com/leonardovida/duckdb-ai/pull/150) [#152](https://github.com/leonardovida/duckdb-ai/pull/152)
+- Turn OpenTelemetry exports into reviewed test cases in DuckDB, DuckLake or an attached Iceberg catalog. Sample frequent questions or failures locally and optionally ask a reference model for drafts. Only approved answers enter the case set. [#151](https://github.com/leonardovida/duckdb-ai/pull/151)
 
-- Stage, submit and resume asynchronous OpenAI chat and embedding jobs.
-  Save typed results by input ID and retry only failed rows.
+### Features
 
-- Compare model prices and quality on saved binary predictions with `ai_select_model`.
+- Grade saved agent outcomes without a model call, inspect failures by slice and trial, and request a separate rubric judgment when needed. [#150](https://github.com/leonardovida/duckdb-ai/pull/150)
+- Preview decision batches with `ai_decision_plan`, use Gemini Decision 1 and opt into multi-row requests with `pack_rows := true`. Measure binary predictions and compare candidate thresholds and prices with `ai_evaluate_binary` and `ai_select_model`. [#142](https://github.com/leonardovida/duckdb-ai/pull/142) [#143](https://github.com/leonardovida/duckdb-ai/pull/143)
+- Set per-query request limits, stop new calls after repeated failures and reserve estimated spend across connections with a shared USD budget. Inspect reservations and overruns with `ai_budget()`. [#142](https://github.com/leonardovida/duckdb-ai/pull/142) [#144](https://github.com/leonardovida/duckdb-ai/pull/144)
+- Submit OpenAI chat and embedding Batch jobs, resume after a restart and retry only failed rows. Results retain the original input IDs. [#147](https://github.com/leonardovida/duckdb-ai/pull/147)
+- Store prompt, model and dataset revisions with `PRAGMA ai_init_registry`. Scope SQL generation and schema previews to dbt semantic models. [#145](https://github.com/leonardovida/duckdb-ai/pull/145) [#146](https://github.com/leonardovida/duckdb-ai/pull/146)
+- Inspect response reuse with `ai_cache_stats()`, isolate cached responses with `cache_namespace` and preview resumable enrichment before dispatch. [#142](https://github.com/leonardovida/duckdb-ai/pull/142)
 
-- Use Gemini Decision 1 with `ai_decide` and `ai_provider_call`. Decision
-  requests no longer reserve a chat response in small context windows.
-- Reserve an estimated USD amount before each priced provider attempt across
-  connections. Inspect outstanding reservations and overruns with `ai_budget()`.
-- Limit each query's HTTP attempts with `duckdb_ai_max_requests_per_query`
-  or stop new calls during an outage with `duckdb_ai_stop_after_failures`.
-- Plan decisions without network calls with `ai_decision_plan`, price requests
-  with `ai_estimate_cost` and check labeled predictions with `ai_evaluate_binary`.
-- Opt into multi-row decision requests with `pack_rows := true`. Rows share
-  context, so evaluate quality before enabling it. Jev retains its existing
-  batching default. Profiles now accept `model_type = 'decision'`.
-- Add scoped dbt semantic context to schema previews and SQL generation.
-- With caching enabled, repeated decision and embedding inputs share work.
-  Concurrent embedding requests also share individual cache misses. Clearing
-  the cache prevents older in-flight responses from repopulating it.
-- Keep versioned templates, model revisions and evaluation datasets in
-  DuckDB with `PRAGMA ai_init_registry` and render pinned prompts locally.
-- Inspect `ai_cache_stats()` and partition reusable responses with
-  `cache_namespace`. The resumable example now supports dry runs and opt-in
-  transactional reuse of exact prompts across source IDs and restarts.
+### Bug Fixes
+
+- Repeated decisions and embeddings share work when caching is enabled. Concurrent embedding requests share cache misses, and clearing the cache prevents in-flight responses from refilling it with stale answers. [#142](https://github.com/leonardovida/duckdb-ai/pull/142)
+- Decision requests and Jev classification and filtering reserve only input tokens, avoiding false rejections near a context limit. [#142](https://github.com/leonardovida/duckdb-ai/pull/142) [#148](https://github.com/leonardovida/duckdb-ai/pull/148)
+- Simple dbt metrics retain their resolved input measures in SQL assistant context. [#149](https://github.com/leonardovida/duckdb-ai/pull/149)
+
+### Maintenance
+
+- Evaluation previews count cached keys without reading answer bodies. Refreshes stream saved predictions for the active candidate and split. [#152](https://github.com/leonardovida/duckdb-ai/pull/152)
+
+### Tooling and Release
+
+- The offline Python adapter converts closed OTLP JSON exports to normalized JSONL. The mock-provider suite exercises the trace and model-selection cookbooks. [#150](https://github.com/leonardovida/duckdb-ai/pull/150) [#151](https://github.com/leonardovida/duckdb-ai/pull/151)
+
+### Compatibility
+
+- Existing model defaults and SQL result types are preserved. Multi-row packing shares context between rows and remains opt-in outside Jev's existing batching behavior. [#142](https://github.com/leonardovida/duckdb-ai/pull/142)
+- This release targets DuckDB 2.0. Evaluation and review tables retain plaintext data. Use separate storage and permissions across trust boundaries. Serialize writers to lakehouse trace tables. [#150](https://github.com/leonardovida/duckdb-ai/pull/150) [#151](https://github.com/leonardovida/duckdb-ai/pull/151)
+- Automatic refresh can make calls when examples change. A pinned run skips refresh and remains active until you switch or withdraw it. [#152](https://github.com/leonardovida/duckdb-ai/pull/152)
+
+### Verification
+
+- All 13 SQL suites passed locally on DuckDB 2.0.0 and 2.0.1. Mock-provider tests covered restart, selective retry, held-out qualification and pinned rollback. [#151](https://github.com/leonardovida/duckdb-ai/pull/151) [#152](https://github.com/leonardovida/duckdb-ai/pull/152)
+- Local DuckLake and Apache Iceberg REST fixture checks covered trace import, replay, conflict rejection and sampling. No live model inference or production data was used. [#151](https://github.com/leonardovida/duckdb-ai/pull/151)
+
+**Full diff:** https://github.com/leonardovida/duckdb-ai/compare/v0.10.0...v0.11.0
 
 ## 0.10.0 - 2026-12-12
 
