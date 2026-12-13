@@ -95,6 +95,7 @@ FROM ai_usage();
 | `ai_cache_stats()` | Table | Inspect response cache reuse, size and evictions. |
 | `ai_decision_plan(state, questions[, ...])` | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
 | `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])` | Scalar | Estimate the USD cost of a single request using catalog rates. |
+| `ai_select_model(prediction_table[, ...])` | Table macro | Select a model, batch size and threshold using saved predictions and cost. |
 | `ai_evaluate_binary(label, probability[, threshold])` | Aggregate | Measure coverage, accuracy and calibration for a binary decision. |
 | `ai_query_cache_stats()` | Table | Returns generated SQL cache size, bounds, hits, misses, and evictions. |
 | `ai_clear_usage()` | Table | Clears the per-database usage event buffer and lifetime counters. |
@@ -1335,6 +1336,49 @@ per request before summing so long-context rates apply to the correct
 inputs. It uses the same standard rate and cache assumptions as `ai_usage`.
 It excludes contract discounts, regional fees, tool charges and profile
 overrides. For local response cache hits, use zero cost.
+
+#### `ai_select_model(prediction_table[, ...])`
+
+Compare binary predictions from saved runs and select the lowest USD cost
+per correct answer that meets your quality requirements. The table macro
+reads a local table or view by name. It never submits inference requests.
+Use a view to rename columns and isolate a single task and policy revision.
+
+```sql
+CREATE TEMP TABLE trials AS SELECT * FROM (VALUES
+  (1, 'openai', 'gpt-6-luna', 8, true,  0.2, 0.00001),
+  (2, 'openai', 'gpt-6-luna', 8, false, 0.1, 0.00001),
+  (1, 'gemini', 'gemini-decision-1', 1, true,  0.7, 0.00002),
+  (2, 'gemini', 'gemini-decision-1', 1, false, 0.6, 0.00002)
+) t(sample_id, provider, model, batch_size, actual, probability, cost_usd);
+
+SELECT provider, model, batch_size, threshold
+FROM ai_select_model('trials', thresholds := [0.5, 0.7],
+                     min_recall := 0.95, min_specificity := 0.95)
+WHERE selected;
+```
+
+These synthetic inputs select Gemini at threshold 0.7. Supply one row per
+sample and candidate. Use the same non-NULL ID and BOOLEAN label across
+candidates. Duplicate records and inconsistent labels raise errors.
+Use NULL probability for a failed prediction. Attribute each request's full
+cost exactly once across its rows, including failed attempts. Zero means
+known free and NULL means unknown. A candidate with any unknown price is
+ineligible. Missing sample IDs reduce coverage using the union of IDs.
+
+The result has one row per provider, model, batch size and distinct threshold.
+It includes `labelled`, `answered`, `correct`, `coverage`, `accuracy`, `recall`,
+`specificity`, `cost_usd`, `cost_per_correct_usd`, `rejected_by` and `selected`.
+Accuracy uses answered rows. Recall and specificity use all positive and
+negative labels respectively, including missing predictions. A positive
+minimum for an absent class fails. Limits range from 0 to 1.
+Defaults are `min_coverage := 1`, `min_accuracy := 0`, `min_recall := 0`,
+`min_specificity := 0` and `thresholds := [0.5]`.
+
+The winner must have a correct answer. Ties favor more correct answers,
+then provider, model, smaller batch size and lower threshold. If every
+candidate fails, no row is selected. Save the selected configuration
+and confirm it on a separate test set before routing production traffic.
 
 #### `ai_evaluate_binary(label, probability[, threshold])`
 

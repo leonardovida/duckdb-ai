@@ -307,6 +307,10 @@ before using them in a pipeline. Use `ai_cache_stats()` to check reuse and
 [resumable enrichment](docs/cookbooks/resumable-enrichment.md) to keep
 successful answers across restarts.
 
+Use [`ai_select_model`](docs/functions.md#ai_select_modelprediction_table-)
+on saved predictions to choose the lowest cost per correct answer that
+meets your coverage, recall and specificity requirements.
+
 For unattended jobs, `SET duckdb_ai_max_requests_per_query = 100` caps
 HTTP attempts per statement, including retries. Set
 `duckdb_ai_stop_after_failures = 3` to stop new calls during an outage.
