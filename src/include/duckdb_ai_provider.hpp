@@ -334,6 +334,7 @@ struct BatchAnswer {
 };
 
 std::string UploadBatch(const CompletionOptions &options, const std::string &jsonl);
+std::string FindBatch(const CompletionOptions &options, const std::string &file_id);
 BatchState OpenBatch(const CompletionOptions &options, const std::string &file_id, bool embedding,
                      const std::string &id);
 std::vector<BatchAnswer> DownloadBatch(const CompletionOptions &options, const BatchState &batch, bool embedding);

@@ -128,7 +128,7 @@ public:
 		if (submit) {
 			if (status != "staged" || !file_id.empty()) {
 				throw InvalidInputException(
-				    "Submission outcome unknown. Use ai_batch_resume with the provider remote_id");
+				    "Submission outcome unknown. Use ai_batch_resume to reconcile the saved file ID");
 			}
 			Value max_requests;
 			if (options.client_context->TryGetCurrentSetting("duckdb_ai_max_requests_per_query", max_requests) &&
@@ -145,12 +145,12 @@ public:
 			        Digest() + "=? RETURNING job_key",
 			    {Value(file_id), Value(digest), Value(key), Value(digest)});
 		} else {
-			if (file_id.empty() || (batch_id.empty() && recovery_id.empty())) {
+			if (file_id.empty()) {
 				throw InvalidInputException(
 				    "No submitted batch ID. Check the saved input_file_id before supplying remote_id");
 			}
 			if (batch_id.empty()) {
-				batch_id = recovery_id;
+				batch_id = recovery_id.empty() ? FindBatch(options, file_id) : recovery_id;
 			}
 		}
 		auto remote = OpenBatch(options, file_id, embedding, batch_id);

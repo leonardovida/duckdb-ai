@@ -196,6 +196,9 @@ class OpenAIBatchMock:
             def do_GET(self):
                 assert self.headers["Authorization"] == "Bearer dummy"
                 mock._record("GET", self.path)
+                if self.path == "/v1/batches?limit=100":
+                    self.send_json(200, {"data": list(mock.batches.values())})
+                    return
                 if self.path.startswith("/v1/batches/"):
                     batch_id = self.path.rsplit("/", 1)[-1]
                     batch = mock.batches.get(batch_id)
@@ -392,7 +395,10 @@ def run(duckdb_path):
             query(
                 database, "SELECT * FROM ai_batch_resume('lost', remote_id:='../files');", error="valid provider batch"
             )
-            recovered = query(database, "SELECT * FROM ai_batch_resume('lost', remote_id := 'batch_abc');")
+            saved = mock.batches.pop("batch_abc")
+            query(database, "SELECT * FROM ai_batch_resume('lost');", error="No recent batch")
+            mock.batches["batch_abc"] = saved
+            recovered = query(database, "SELECT * FROM ai_batch_resume('lost');")
             assert recovered[0]["batch_id"] == "batch_abc" and recovered[0]["imported"] is True, recovered
             assert mock.count("POST", "/v1/batches") == lost_posts + 1
             recovered_get = next(
@@ -402,6 +408,9 @@ def run(duckdb_path):
             lost_batch = mock.batches["batch_abc"]
             assert lost_batch["input_file_id"].startswith("file-input-")
             assert lost_batch["endpoint"] == "/v1/chat/completions"
+            query(database, "UPDATE ai_batch_jobs SET model='different' WHERE job_key='night';")
+            query(database, "SELECT * FROM ai_batch_submit('night');", error="changed after submission")
+            assert mock.count("POST", "/v1/batches") == lost_posts + 1
     finally:
         server.shutdown()
         thread.join(timeout=5)

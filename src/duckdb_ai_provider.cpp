@@ -7433,6 +7433,32 @@ std::string UploadBatch(const CompletionOptions &options, const std::string &jso
 	return id;
 }
 
+std::string FindBatch(const CompletionOptions &options, const std::string &file_id) {
+	// Recovery after an ambiguous create. Only accept one match on the recent page.
+	// Never guess from model, timestamps or ordering, and never retry creation here.
+	CheckRemoteID(file_id);
+	auto doc = ReadBatchObject(BatchRequest(options, "/batches?limit=100"));
+	auto data = YyjsonObjectGet(duckdb_yyjson::yyjson_doc_get_root(doc.get()), "data");
+	size_t index, count;
+	duckdb_yyjson::yyjson_val *item;
+	std::string match;
+	yyjson_arr_foreach(data, index, count, item) {
+		std::string input_file;
+		if (YyjsonDirectString(item, "input_file_id", input_file) && input_file == file_id) {
+			if (!match.empty()) {
+				throw IOException(
+				    "Multiple jobs use this input file. Specify remote_id after checking provider status");
+			}
+			YyjsonDirectString(item, "id", match);
+			CheckRemoteID(match);
+		}
+	}
+	if (match.empty()) {
+		throw IOException("No recent batch matches this input file. Check provider status before supplying remote_id");
+	}
+	return match;
+}
+
 BatchState OpenBatch(const CompletionOptions &options, const std::string &file_id, bool embedding,
                      const std::string &id) {
 	CheckRemoteID(file_id);
@@ -7457,8 +7483,15 @@ BatchState OpenBatch(const CompletionOptions &options, const std::string &file_i
 	    !YyjsonDirectString(root, "endpoint", remote_endpoint) || remote_endpoint != endpoint) {
 		throw IOException("Batch does not match the saved job, input file or endpoint");
 	}
-	YyjsonDirectString(root, "output_file_id", batch.output_file);
-	YyjsonDirectString(root, "error_file_id", batch.error_file);
+	auto read_file = [&](const char *name, std::string &target) {
+		auto value = YyjsonObjectGet(root, name);
+		if (value && !duckdb_yyjson::yyjson_is_null(value)) {
+			YyjsonDirectString(root, name, target);
+			CheckRemoteID(target);
+		}
+	};
+	read_file("output_file_id", batch.output_file);
+	read_file("error_file_id", batch.error_file);
 	return batch;
 }
 

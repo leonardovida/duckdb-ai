@@ -1960,7 +1960,9 @@ SELECT * FROM ai_batch_resume('nightly');
 
 Returns the same four columns as submission. If a submission response was
 lost, the checkpoint can show `submitting` with an input file ID and no
-batch ID. Find the matching job in the provider account and pass
+batch ID. Resume looks for a unique matching file in the 100 most recent
+jobs and verifies its endpoint. If that lookup is inconclusive, find the
+matching job in the provider account and pass
 `remote_id := 'batch_...'`. The file ID and endpoint must match.
 The extension never retries creation automatically. If you have confirmed
 that no remote job exists, stage a new key. Check provider file retention
