@@ -1,70 +1,256 @@
+.home {
+  color: var(--ink);
+  font-size: 1.06rem;
+}
+.home h2 {
+  font-size: clamp(1.9rem, 3.1vw, 2.65rem);
+  line-height: 1.12;
+  margin: 0 0 0.85rem;
+}
+.wrap {
+  width: min(1180px, 88%);
+  margin-inline: auto;
+}
 .hero {
-  padding: 5rem 0 4rem;
-  background:
-    linear-gradient(120deg, rgba(255, 219, 77, 0.16), transparent 34%),
-    linear-gradient(160deg, #111827 0%, #182235 58%, #243045 100%);
-  color: #f8fafc;
+  position: relative;
+  background: linear-gradient(180deg, #e1f3ff 0%, #eff9ff 72%, #d8f4ff 100%);
+  border-bottom: 1px solid #70bed9;
 }
-
-.title {
-  max-width: 760px;
-  margin: 0;
-  color: #ffffff;
-  font-size: 4rem;
+:global([data-theme='dark']) .hero {
+  background: linear-gradient(180deg, #112035, #182f4b);
+  border-color: #244960;
 }
-
-.subtitle {
-  max-width: 720px;
-  margin: 1rem 0 0;
-  color: #dbeafe;
-  font-size: 1.35rem;
-  line-height: 1.5;
-}
-
-.buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-top: 2rem;
-}
-
-.summary {
-  padding: 3.5rem 0;
-}
-
-.grid {
+.hero .wrap,
+.install {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3rem;
+  position: relative;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.13fr);
+  column-gap: 5.2%;
+  align-items: center;
 }
-
-.grid article {
-  min-width: 0;
+.hero .wrap {
+  padding: clamp(50px, 4.65vw, 80px) 0 133px;
 }
-
-.chips {
+.intro {
+  padding-bottom: 16px;
+}
+.intro h1 {
+  font-size: clamp(3.55rem, 5.12vw, 4.65rem);
+  letter-spacing: -0.052em;
+  line-height: 1.025;
+  margin-bottom: 22px;
+}
+.intro p {
+  max-width: 40ch;
+  margin: 0 0 30px;
+  color: var(--secondary);
+  font-size: clamp(1.1rem, 1.5vw, 1.27rem);
+  line-height: 1.53;
+}
+.actions {
   display: flex;
+  gap: 0.85rem;
   flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 1.25rem;
 }
-
-.linkList {
-  margin: 1.25rem 0 0;
-  padding-left: 1.2rem;
+.actions a {
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  padding: 12px 24px;
+  border-radius: 8px;
+  border: 1.5px solid var(--ink);
+  text-decoration: none;
+  color: var(--ink);
+  transition:
+    background-color 0.15s,
+    box-shadow 0.15s;
 }
-
-@media screen and (max-width: 996px) {
-  .hero {
-    padding: 3rem 0;
+.actions .primary {
+  background: var(--duck-yellow);
+  border-color: #14273e;
+  color: #14273e;
+  box-shadow: 0 3px 0 #14273e;
+}
+.primary:hover {
+  background: #ffe66e;
+  box-shadow: 0 1px 0 #14273e;
+}
+.secondary:hover {
+  background: var(--surface);
+}
+.install {
+  padding: 52px 0;
+  border-bottom: 1px solid var(--line);
+}
+.install p {
+  margin: 0;
+  color: var(--secondary);
+  max-width: 41ch;
+}
+.install a,
+.guideHead a {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.command {
+  padding: 18px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--surface-subtle);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.command pre {
+  margin: 0;
+  padding: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 0.98rem;
+  line-height: 1.7;
+}
+.command b {
+  font-weight: 650;
+  color: var(--ifm-color-primary);
+}
+.install .version {
+  font-size: 0.9rem;
+  max-width: none;
+  margin-top: 12px;
+}
+.guides {
+  padding: 58px 0 72px;
+  background: var(--surface-subtle);
+}
+.guideHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-bottom: 22px;
+}
+.guideHead h2 {
+  margin-bottom: 0;
+}
+.recipes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  column-gap: 5%;
+}
+.recipes a {
+  display: block;
+  padding: 25px 0 20px;
+  border-top: 1px solid var(--line);
+  text-decoration: none;
+}
+.recipes h3 {
+  font-size: 1.3rem;
+  margin-bottom: 8px;
+  color: var(--ifm-color-primary);
+}
+.recipes a:hover h3 {
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+.recipes span {
+  display: block;
+  color: var(--secondary);
+  font-size: 1rem;
+  max-width: 37ch;
+}
+@media (min-width: 1700px) {
+  .hero .wrap {
+    padding-bottom: max(145px, 4vw);
   }
-
-  .title {
-    font-size: 2.7rem;
+}
+@media (min-width: 997px) and (max-width: 1170px) {
+  .wrap {
+    width: 92%;
   }
-
-  .grid {
+  .hero .wrap,
+  .install {
+    column-gap: 3%;
+  }
+  .intro h1 {
+    font-size: 5.1vw;
+  }
+}
+@media (max-width: 996px) {
+  .wrap {
+    width: min(90%, 690px);
+  }
+  .hero .wrap,
+  .install {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 32px;
+  }
+  .hero .wrap {
+    padding: 49px 0 108px;
+  }
+  .intro {
+    padding: 0;
+  }
+  .intro p {
+    max-width: 52ch;
+    margin-bottom: 22px;
+  }
+  .intro h1 {
+    font-size: clamp(2.55rem, 8.6vw, 4rem);
+    margin-bottom: 18px;
+  }
+  .actions a {
+    padding: 10px 19px;
+  }
+  .install {
+    padding: 38px 0;
+    row-gap: 18px;
+  }
+  .install p {
+    max-width: none;
+  }
+  .recipes {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (max-width: 580px) {
+  .intro h1 {
+    font-size: clamp(2.26rem, 11vw, 3.5rem);
+  }
+  .intro p {
+    font-size: 1.03rem;
+  }
+  .hero .wrap {
+    padding: 38px 0 110px;
+    gap: 29px;
+  }
+  .actions {
+    gap: 0.6rem;
+  }
+  .actions a {
+    font-size: 0.93rem;
+    padding: 10px 15px;
+  }
+  .command {
+    padding: 14px;
+  }
+  .command pre {
+    font-size: 0.8rem;
+  }
+  .command button {
+    flex-shrink: 0;
+  }
+  .install .version {
+    font-size: 0.86rem;
+  }
+  .guides {
+    padding: 38px 0;
+  }
+  .recipes {
     grid-template-columns: 1fr;
-    gap: 2rem;
+  }
+  .recipes a {
+    padding: 19px 0;
   }
 }

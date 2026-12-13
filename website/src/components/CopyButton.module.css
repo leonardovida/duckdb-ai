@@ -1,0 +1,28 @@
+.copy {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  color: inherit;
+}
+.copy:hover {
+  background: rgb(150 177 210 / 20%);
+}
+.copy span:not(:empty) {
+  position: absolute;
+  z-index: 1;
+  right: 0;
+  top: 100%;
+  width: max-content;
+  font: 600 0.85rem var(--ifm-font-family-base);
+  background: #ffda38;
+  color: #14273e;
+  padding: 0.3rem 0.6rem;
+  border-radius: 4px;
+}

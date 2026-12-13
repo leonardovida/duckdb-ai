@@ -1,0 +1,120 @@
+.comparison {
+  display: grid;
+  grid-template-columns: 4fr 5fr;
+  column-gap: 7%;
+  align-items: center;
+  padding: 68px 0 64px;
+}
+.comparison p {
+  color: var(--secondary);
+  max-width: 46ch;
+}
+.comparison a {
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 0.22em;
+}
+.controls {
+  min-width: 0;
+}
+.controls label {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 650;
+}
+.controls label strong {
+  font-variant-numeric: tabular-nums;
+  color: var(--ifm-color-primary);
+}
+.controls input {
+  width: 100%;
+  margin: 4px 0 12px;
+  height: 28px;
+  cursor: pointer;
+  accent-color: var(--ifm-color-primary);
+}
+.controls table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.96rem;
+}
+.controls table tr,
+.controls table thead {
+  background: none;
+  border: 0;
+}
+.controls table td,
+.controls table th {
+  border: none;
+  padding: 9px 13px;
+  text-align: right;
+}
+.controls table th:first-child {
+  text-align: left;
+}
+.controls table thead th {
+  font-size: 0.84rem;
+  font-weight: 550;
+  color: var(--secondary);
+  border-bottom: 1px solid var(--line);
+}
+.controls table tbody th {
+  font-weight: 600;
+  background: transparent;
+}
+.controls table tr.winner {
+  background: var(--active);
+  color: var(--ifm-color-primary);
+}
+.comparison .verdict {
+  margin: 12px 0 0;
+  font-size: 0.94rem;
+  min-height: 3.3em;
+  color: var(--ink);
+  max-width: none;
+}
+.source {
+  grid-column: 1/-1;
+  margin-top: 20px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.source summary {
+  cursor: pointer;
+  font-weight: 600;
+  width: fit-content;
+}
+.source p {
+  margin: 14px 0;
+  max-width: 76ch;
+}
+@media (max-width: 800px) {
+  .comparison {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+    padding: 42px 0;
+  }
+  .source {
+    margin: 0;
+  }
+  .controls table td,
+  .controls table th {
+    padding: 8px 4px;
+  }
+  .controls table {
+    font-size: 0.88rem;
+  }
+  .controls table thead th {
+    font-size: 0.78rem;
+  }
+}
+
+@media (max-width: 760px) {
+  .source pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 0.79rem;
+  }
+}

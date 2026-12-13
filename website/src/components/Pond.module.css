@@ -1,0 +1,107 @@
+.scene {
+  --hill: #c1e4f2;
+  --trees: #91d4d8;
+  --water: #8ed3ec;
+  --shine: #daf6ff;
+  --ripple: #64b7d7;
+  --grass: #6bc69e;
+  --reed: #287c79;
+  --tip: #99654a;
+  --lily: #419a7d;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+:global([data-theme='dark']) .scene {
+  --hill: #213c5c;
+  --trees: #265269;
+  --water: #1d435f;
+  --shine: #376984;
+  --ripple: #142f49;
+  --grass: #367768;
+  --reed: #155451;
+  --tip: #c38367;
+  --lily: #265d55;
+}
+
+.scene svg {
+  display: block;
+  width: 100%;
+}
+.horizon {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  width: max-content;
+}
+.horizon svg {
+  width: max(1440px, 34vw);
+}
+.reeds,
+.farBank {
+  position: absolute;
+  bottom: -5px;
+  width: clamp(120px, 16vw, 260px);
+}
+.reeds {
+  left: 0;
+}
+.farBank {
+  right: 0;
+  transform: scaleX(-1);
+  width: clamp(90px, 13vw, 210px);
+}
+.duck {
+  position: absolute;
+  bottom: 14px;
+  left: max(23%, calc(50% - 320px));
+  width: 144px;
+}
+.duck img {
+  display: block;
+  margin: 0 auto -4px;
+  width: 62.5%;
+  height: auto;
+}
+.clouds {
+  position: absolute;
+  inset: 0;
+  background:
+    url('../../static/img/cloud.svg') no-repeat calc(50% - 170px) 13% / 112px auto,
+    url('../../static/img/cloud.svg') no-repeat calc(50% + 563px) 12% / 182px auto,
+    url('../../static/img/cloud.svg') no-repeat -58px 70% / 165px auto;
+}
+:global([data-theme='dark']) .clouds {
+  opacity: 0.08;
+}
+
+@media (max-width: 996px) {
+  .duck {
+    left: 26%;
+    width: 112px;
+    bottom: 10px;
+  }
+  .horizon svg {
+    width: 1080px;
+  }
+  .clouds {
+    background-position:
+      90% 4%,
+      -80px 38%,
+      115% 79%;
+  }
+}
+@media (max-width: 560px) {
+  .duck {
+    left: calc(50% - 56px);
+    width: 96px;
+  }
+  .clouds {
+    opacity: 0.65;
+    background-size: 64px, 134px, 80px;
+  }
+}

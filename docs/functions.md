@@ -8,16 +8,22 @@ keywords: ["DuckDB AI functions", "ai_complete", "ai_embed", "ai_classify", "LLM
 
 # SQL function reference
 
-This page documents the public SQL surface registered by the `ai`
-extension. The layout follows the DuckDB function reference style: a compact
-overview table first, then each function with description, example, and result
-shape.
+Use [Choose a function](choose-a-function.md) to start from a task,
+or jump straight to the [function index](#function-overview),
+[pipeline results](#pipeline-results), [named options](#named-options) or
+[settings and secrets](#session-and-database-settings). On the website,
+press **Ctrl K** or **⌘ K** to search by name.
 
-Table functions must be called from `FROM` or with `CALL`, for example:
+This page tracks `main`. [Check your installed API](installation.md#check-the-installed-api)
+before using newer features. In particular, `return_result` needs 0.10.0
+and [automatic evaluation](#evaluations-and-auto-routing), [trace review](#trace-import-and-review)
+and [OpenAI Batch](#asynchronous-openai-batches) need 0.11.0.
+
+Scalar functions go in the select list. Use table functions in `FROM`.
 
 ```sql
-SELECT *
-FROM ai_usage();
+SELECT ai_is_read_only_sql('SELECT 42') AS read_only;
+SELECT * FROM ai_usage();
 ```
 
 ## Inputs and types
@@ -47,93 +53,93 @@ FROM ai_usage();
 
 | Function | Type | Description |
 | --- | --- | --- |
-| `ai_complete(prompt[, model[, provider]])` | Scalar | Calls a completion model and returns text. |
-| `ai_decide(state, questions[, ...])` | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
-| `ai_jev(text, questions[, ...])` | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
-| `ai_provider_call(request_json, provider := ...)` | Scalar | Sends a native JSON body and returns full JSON or buffered SSE events. |
-| `ai_try_complete(prompt[, model[, provider]])` | Scalar | Calls a completion model and returns `STRUCT(response, error)` for row-level failure capture. |
-| `ai_complete_json(prompt[, model[, provider]])` | Scalar | Calls a completion model and validates the response as a JSON object or array. |
-| `ai_complete_record(prompt, response_schema[, model[, provider]])` | Table | Calls a completion model and projects a JSON object into typed columns from a JSON Schema. |
-| `ai_extract_record(text, response_schema[, model[, provider]])` | Scalar | Extracts one typed `STRUCT` per row from text using a JSON Schema. |
-| `ai_completion_request_json(prompt[, model[, provider]])` | Scalar | Returns the completion request JSON without making a network call. |
-| `ai_embed(text[, model[, provider]])` | Scalar | Calls an embedding model and returns `DOUBLE[]`. |
-| `ai_embedding_request_json(text[, model[, provider]])` | Scalar | Returns the embedding request JSON without making a network call. |
-| `ai_similarity(left_text, right_text[, model[, provider]])` | Scalar | Embeds two strings and returns cosine similarity. |
-| `ai_rerank(query, candidate[, model[, provider]])` | Scalar | Uses a completion model to score candidate relevance from `0` to `1`. |
-| `ai_score(input, criteria[, model[, provider]])` | Scalar | Scores how well input satisfies criteria from `0` to `1`. |
-| `ai_summarize(text[, model[, provider]])` | Scalar | Summarizes text with a completion model. |
-| `ai_sentiment(text[, model[, provider]])` | Scalar | Classifies text as positive, neutral, or negative. |
-| `ai_fix_grammar(text[, model[, provider]])` | Scalar | Rewrites text with corrected grammar, spelling, and punctuation. |
-| `ai_redact(text[, model[, provider]])` | Scalar | Masks direct personal data, credentials, secrets, and payment identifiers. |
-| `ai_translate(text, target_language[, model[, provider]])` | Scalar | Translates text to the target language. |
-| `ai_classify(text, labels[, model[, provider]])` | Scalar | Chooses one label from a comma-separated `VARCHAR` or `VARCHAR[]` label list. |
-| `ai_classify_labels(text, labels[, model[, provider]])` | Scalar | Chooses zero or more labels from a comma-separated `VARCHAR` or `VARCHAR[]` label list. |
-| `ai_classify_result(text, labels[, ...])` | Scalar | Returns multi-label classification as `STRUCT(value, error, metadata)`. |
-| `ai_classify_optimized(text, artifact[, ...])` | Scalar | Uses a local centroid classifier and falls back to an LLM below the configured confidence margin. |
-| `ai_extract(text, instruction[, model[, provider]])` | Scalar | Extracts requested information from text. |
-| `ai_filter(text, predicate[, model[, provider]])` | Scalar | Evaluates a natural-language predicate and returns `BOOLEAN`. |
-| `ai_agg(text, instruction[, model[, provider]])` | Aggregate | Runs one completion over grouped text values and an instruction. |
-| `ai_summarize_agg(text[, model[, provider]])` | Aggregate | Summarizes grouped text values. |
-| `ai_build_classifier(text, labels[, ...])` | Aggregate | Builds an experimental persisted classifier artifact for cost-optimized single-label classification. |
-| `ai_generate_chunks(text[, ...])` | Table | Splits text into deterministic Unicode-aware fixed or recursive chunks. |
-| `ai_prep_search(text[, ...])` | Table | Produces retrieval and context-enriched embedding chunks for RAG. |
-| `ai_parse_document(content, mime_type, parser_profile[, ...])` | Table | Calls a normalized remote document parser without bundling PDF/OCR dependencies. |
-| `ai_sql(question[, schema_context[, model[, provider]]])` | Scalar | Generates one read-only DuckDB `SELECT` statement. |
-| `ai_query_data(question[, schema_context[, model[, provider]]])` | Table | Generates one read-only `SELECT` at bind time and executes it as a subquery. |
-| `ai_schema_prompt([include_tables])` | Table | Returns deterministic local catalog context for prompting SQL models. |
-| `ai_explain_sql(sql[, ...])` | Table | Explains one read-only DuckDB `SELECT` statement. |
-| `ai_fix_sql(sql[, ...])` | Table | Rewrites a broken query as one corrected read-only DuckDB `SELECT`, or rewrites one line with `mode := 'line'`. |
-| `ai_is_read_only_sql(sql[, check_binding])` | Scalar | Returns whether SQL is one parser-valid read-only `SELECT`; optionally also checks it binds against the catalog. |
-| `ai_validate_read_only_sql(sql[, check_binding])` | Scalar | Returns normalized SQL or raises if it is not one read-only `SELECT`; optionally also checks it binds against the catalog. |
-| `ai_count_tokens(text[, model[, provider]])` | Scalar | Returns a local approximate token count. |
-| `ai_recommended_batch_size(input_tokens_per_row, max_output_tokens_per_row, token_limit_per_minute[, request_limit_per_minute[, safety_factor]])` | Scalar | Returns a conservative row batch size for rate-limited AI jobs. |
-| `ai_provider_base_url(provider)` | Scalar | Returns the default base URL for a supported provider. |
-| `ai_provider_protocol(provider)` | Scalar | Returns the internal provider protocol. |
-| `ai_usage()` | Table | Returns recent per-database AI usage events. |
-| `ai_usage_summary()` | Table | Returns query-level calls, batches, retries, cache hits, cost, and dropped-event counters. |
-| `ai_usage_totals()` | Table | Returns lifetime provider counters independent of event-buffer eviction. |
-| `ai_budget()` | Table | Inspect the shared USD limit, outstanding reservations and estimated spend. |
-| `ai_cache_stats()` | Table | Inspect response cache reuse, size and evictions. |
-| `ai_decision_plan(state, questions[, ...])` | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
-| `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])` | Scalar | Estimate the USD cost of a single request using catalog rates. |
-| `ai_trace_read(path, tenant[, include_content])` | Table macro | Read normalized trace exports. |
-| `PRAGMA ai_trace_ingest` | Pragma | Insert new spans and reject conflicting copies. |
-| `ai_trace_summary(table_name, tenant[, ...])` | Table macro | Summarize span errors, outcomes, latency and usage. |
-| `ai_trace_questions(table_name, tenant, workflow[, ...])` | Table macro | Sample common, failed or uniformly hashed questions. |
-| `PRAGMA ai_init_trace_review` | Pragma | Create a review queue. |
-| `ai_trace_drafts(table_name, tenant, workflow, provider, model, instructions, revision[, ...])` | Table macro | Generate missing reference answers for review. |
-| `ai_trace_cases(tenant, workflow, revision)` | Table macro | Materialize approved examples. |
-| `ai_eval(table_name[, ...])` | Table | Compare models, qualify a winner and reuse saved trials. |
-| `ai_auto(eval_name, input[, run_id])` | Macro | Apply the latest qualified route or pin a specific run. |
-| `ai_eval_score(actual, expected[, ...])` | Scalar | Run one local deterministic check. |
-| `ai_eval_judge(input, actual, expected, rubric, provider, model)` | Macro | Ask an explicit judge for a verdict and reason. |
-| `ai_eval_history(eval_name)` | Table macro | Read past leaderboards and policies. |
-| `ai_eval_details(eval_name)` | Table macro | Inspect saved predictions, errors and grades. |
-| `ai_eval_slices(eval_name)` | Table macro | Check results by segment and split. |
-| `ai_eval_report(observation_table)` | Table macro | Score observed outcomes from any workflow. |
-| `ai_select_model(prediction_table[, ...])` | Table macro | Select a model, batch size and threshold using saved predictions and cost. |
-| `ai_evaluate_binary(label, probability[, threshold])` | Aggregate | Measure coverage, accuracy and calibration for a binary decision. |
-| `ai_query_cache_stats()` | Table | Returns generated SQL cache size, bounds, hits, misses, and evictions. |
-| `ai_clear_usage()` | Table | Clears the per-database usage event buffer and lifetime counters. |
-| `ai_clear_cache()` | Table | Clears per-database in-memory response and generated-SQL caches. |
-| `PRAGMA ai_init_registry` | Pragma | Create prompt and evaluation tables in the current database. |
-| `ai_prompts()` | Table macro | List saved prompt versions and their cache namespaces. |
-| `ai_prompt(name, revision, input)` | Macro | Render a pinned prompt with literal input text. |
-| `ai_prompt_eval(name, revision)` | Table macro | Prepare an evaluation dataset without inference. |
-| `ai_secrets()` | Table | Lists configured `duckdb_ai` secrets with credentials redacted. |
-| `ai_models()` | Table | Lists safe external-model metadata and validation status. |
-| `PRAGMA ai_batch_init` | Pragma | Create a persistent job table for OpenAI Batch. |
-| `ai_batch_submit(job_key[, ...])` | Table | Upload and submit a staged job. |
-| `ai_batch_status()` | Table macro | Inspect checkpoints offline. |
-| `ai_batch_resume(job_key[, ...])` | Table | Poll once and import terminal results. |
-| `ai_batch_results(job_key)` | Table macro | Read typed saved results by source ID. |
-| `ai_batch_retry(job_key)` | Table macro | Prepare failed inputs for a new job. |
-| `ai_provision_endpoint(profile[, ...])` | Table | Dry-runs or explicitly submits guarded asynchronous endpoint provisioning. |
-| `ai_endpoint_status(operation_id)` | Table | Returns the current normalized endpoint operation status. |
-| `ai_deprovision_endpoint(profile)` | Table | Explicitly submits asynchronous endpoint deprovisioning. |
-| `ai_model_catalog()` | Table | Lists built-in models by provider and task, including defaults and known prices. |
-| `ai_decision_request_json(state, questions[, ...])` | Scalar | Previews a single decision request locally. |
-| `ai_model_prices()` | Table | Returns the built-in provider/model pricing catalog. |
+| [`ai_complete(prompt[, model[, provider]])`](#ai_completeprompt-model-provider) | Scalar | Calls a completion model and returns text. |
+| [`ai_decide(state, questions[, ...])`](#ai_decidestate-questions-) | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
+| [`ai_jev(text, questions[, ...])`](#ai_jevtext-questions-) | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
+| [`ai_provider_call(request_json, provider := ...)`](#native-provider-json) | Scalar | Sends a native JSON body and returns full JSON or buffered SSE events. |
+| [`ai_try_complete(prompt[, model[, provider]])`](#ai_try_completeprompt-model-provider) | Scalar | Calls a completion model and returns `STRUCT(response, error)` for row-level failure capture. |
+| [`ai_complete_json(prompt[, model[, provider]])`](#ai_complete_jsonprompt-model-provider) | Scalar | Calls a completion model and validates the response as a JSON object or array. |
+| [`ai_complete_record(prompt, response_schema[, model[, provider]])`](#ai_complete_recordprompt-response_schema-model-provider) | Table | Calls a completion model and projects a JSON object into typed columns from a JSON Schema. |
+| [`ai_extract_record(text, response_schema[, model[, provider]])`](#ai_extract_recordtext-response_schema-model-provider) | Scalar | Extracts one typed `STRUCT` per row from text using a JSON Schema. |
+| [`ai_completion_request_json(prompt[, model[, provider]])`](#ai_completion_request_jsonprompt-model-provider) | Scalar | Returns the completion request JSON without making a network call. |
+| [`ai_embed(text[, model[, provider]])`](#ai_embedtext-model-provider) | Scalar | Calls an embedding model and returns `DOUBLE[]`. |
+| [`ai_embedding_request_json(text[, model[, provider]])`](#ai_embedding_request_jsontext-model-provider) | Scalar | Returns the embedding request JSON without making a network call. |
+| [`ai_similarity(left_text, right_text[, model[, provider]])`](#ai_similarityleft_text-right_text-model-provider) | Scalar | Embeds two strings and returns cosine similarity. |
+| [`ai_rerank(query, candidate[, model[, provider]])`](#ai_rerankquery-candidate-model-provider) | Scalar | Uses a completion model to score candidate relevance from `0` to `1`. |
+| [`ai_score(input, criteria[, model[, provider]])`](#ai_scoreinput-criteria-model-provider) | Scalar | Scores how well input satisfies criteria from `0` to `1`. |
+| [`ai_summarize(text[, model[, provider]])`](#ai_summarizetext-model-provider) | Scalar | Summarizes text with a completion model. |
+| [`ai_sentiment(text[, model[, provider]])`](#ai_sentimenttext-model-provider) | Scalar | Classifies text as positive, neutral, or negative. |
+| [`ai_fix_grammar(text[, model[, provider]])`](#ai_fix_grammartext-model-provider) | Scalar | Rewrites text with corrected grammar, spelling, and punctuation. |
+| [`ai_redact(text[, model[, provider]])`](#ai_redacttext-model-provider) | Scalar | Masks direct personal data, credentials, secrets, and payment identifiers. |
+| [`ai_translate(text, target_language[, model[, provider]])`](#ai_translatetext-target_language-model-provider) | Scalar | Translates text to the target language. |
+| [`ai_classify(text, labels[, model[, provider]])`](#ai_classifytext-labels-model-provider) | Scalar | Chooses one label from a comma-separated `VARCHAR` or `VARCHAR[]` label list. |
+| [`ai_classify_labels(text, labels[, model[, provider]])`](#ai_classify_labelstext-labels-model-provider) | Scalar | Chooses zero or more labels from a comma-separated `VARCHAR` or `VARCHAR[]` label list. |
+| [`ai_classify_result(text, labels[, ...])`](#ai_classify_resulttext-labels-model-provider) | Scalar | Returns multi-label classification as `STRUCT(value, error, metadata)`. |
+| [`ai_classify_optimized(text, artifact[, ...])`](#ai_classify_optimizedtext-artifact-) | Scalar | Uses a local centroid classifier and falls back to an LLM below the configured confidence margin. |
+| [`ai_extract(text, instruction[, model[, provider]])`](#ai_extracttext-instruction-model-provider) | Scalar | Extracts requested information from text. |
+| [`ai_filter(text, predicate[, model[, provider]])`](#ai_filtertext-predicate-model-provider) | Scalar | Evaluates a natural-language predicate and returns `BOOLEAN`. |
+| [`ai_agg(text, instruction[, model[, provider]])`](#ai_aggtext-instruction-model-provider) | Aggregate | Runs one completion over grouped text values and an instruction. |
+| [`ai_summarize_agg(text[, model[, provider]])`](#ai_summarize_aggtext-model-provider) | Aggregate | Summarizes grouped text values. |
+| [`ai_build_classifier(text, labels[, ...])`](#ai_build_classifiertext-labels-) | Aggregate | Builds an experimental persisted classifier artifact for cost-optimized single-label classification. |
+| [`ai_generate_chunks(text[, ...])`](#ai_generate_chunksinput-) | Table | Splits text into deterministic Unicode-aware fixed or recursive chunks. |
+| [`ai_prep_search(text[, ...])`](#ai_prep_searchinput-) | Table | Produces retrieval and context-enriched embedding chunks for RAG. |
+| [`ai_parse_document(content, mime_type, parser_profile[, ...])`](#ai_parse_documentcontent-mime_type-parser_profile-) | Table | Calls a normalized remote document parser without bundling PDF/OCR dependencies. |
+| [`ai_sql(question[, schema_context[, model[, provider]]])`](#ai_sqlquestion-schema_context-model-provider) | Scalar | Generates one read-only DuckDB `SELECT` statement. |
+| [`ai_query_data(question[, schema_context[, model[, provider]]])`](#ai_query_dataquestion-schema_context-model-provider) | Table | Generates one read-only `SELECT` at bind time and executes it as a subquery. |
+| [`ai_schema_prompt([include_tables])`](#ai_schema_promptinclude_tables) | Table | Returns deterministic local catalog context for prompting SQL models. |
+| [`ai_explain_sql(sql[, ...])`](#ai_explain_sqlsql-) | Table | Explains one read-only DuckDB `SELECT` statement. |
+| [`ai_fix_sql(sql[, ...])`](#ai_fix_sqlsql-) | Table | Rewrites a broken query as one corrected read-only DuckDB `SELECT`, or rewrites one line with `mode := 'line'`. |
+| [`ai_is_read_only_sql(sql[, check_binding])`](#ai_is_read_only_sqlsql-check_binding) | Scalar | Returns whether SQL is one parser-valid read-only `SELECT`; optionally also checks it binds against the catalog. |
+| [`ai_validate_read_only_sql(sql[, check_binding])`](#ai_validate_read_only_sqlsql-check_binding) | Scalar | Returns normalized SQL or raises if it is not one read-only `SELECT`; optionally also checks it binds against the catalog. |
+| [`ai_count_tokens(text[, model[, provider]])`](#ai_count_tokenstext-model-provider) | Scalar | Returns a local approximate token count. |
+| [`ai_recommended_batch_size(input_tokens_per_row, max_output_tokens_per_row, token_limit_per_minute[, request_limit_per_minute[, safety_factor]])`](#ai_recommended_batch_sizeinput_tokens_per_row-max_output_tokens_per_row-token_limit_per_minute-request_limit_per_minute-safety_factor) | Scalar | Returns a conservative row batch size for rate-limited AI jobs. |
+| [`ai_provider_base_url(provider)`](#ai_provider_base_urlprovider) | Scalar | Returns the default base URL for a supported provider. |
+| [`ai_provider_protocol(provider)`](#ai_provider_protocolprovider) | Scalar | Returns the internal provider protocol. |
+| [`ai_usage()`](#ai_usage) | Table | Returns recent per-database AI usage events. |
+| [`ai_usage_summary()`](#ai_usage_summary) | Table | Returns query-level calls, batches, retries, cache hits, cost, and dropped-event counters. |
+| [`ai_usage_totals()`](#ai_usage_totals) | Table | Returns lifetime provider counters independent of event-buffer eviction. |
+| [`ai_budget()`](#ai_budget) | Table | Inspect the shared USD limit, outstanding reservations and estimated spend. |
+| [`ai_cache_stats()`](#ai_cache_stats) | Table | Inspect response cache reuse, size and evictions. |
+| [`ai_decision_plan(state, questions[, ...])`](#ai_decision_planstate-questions-) | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
+| [`ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])`](#ai_estimate_costprovider-model-task-input_tokens-output_tokens-cache_reads-cache_writes) | Scalar | Estimate the USD cost of a single request using catalog rates. |
+| [`ai_trace_read(path, tenant[, include_content])`](#ai_trace_readpath-tenant-include_content) | Table macro | Read normalized trace exports. |
+| [`PRAGMA ai_trace_ingest`](#pragma-ai_trace_ingest) | Pragma | Insert new spans and reject conflicting copies. |
+| [`ai_trace_summary(table_name, tenant[, ...])`](#ai_trace_summarytable_name-tenant-since_ns-until_ns) | Table macro | Summarize span errors, outcomes, latency and usage. |
+| [`ai_trace_questions(table_name, tenant, workflow[, ...])`](#ai_trace_questionstable_name-tenant-workflow-) | Table macro | Sample common, failed or uniformly hashed questions. |
+| [`PRAGMA ai_init_trace_review`](#pragma-ai_init_trace_review) | Pragma | Create a review queue. |
+| [`ai_trace_drafts(table_name, tenant, workflow, provider, model, instructions, revision[, ...])`](#ai_trace_draftstable_name-tenant-workflow-provider-model-instructions-revision-) | Table macro | Generate missing reference answers for review. |
+| [`ai_trace_cases(tenant, workflow, revision)`](#ai_trace_casestenant-workflow-revision) | Table macro | Materialize approved examples. |
+| [`ai_eval(table_name[, ...])`](#ai_evaltable_name-) | Table | Compare models, qualify a winner and reuse saved trials. |
+| [`ai_auto(eval_name, input[, run_id])`](#ai_autoeval_name-input-run_id) | Macro | Apply the latest qualified route or pin a specific run. |
+| [`ai_eval_score(actual, expected[, ...])`](#ai_eval_scoreactual-expected-grader-tolerance) | Scalar | Run one local deterministic check. |
+| [`ai_eval_judge(input, actual, expected, rubric, provider, model)`](#ai_eval_judgeinput-actual-expected-rubric-provider-model) | Macro | Ask an explicit judge for a verdict and reason. |
+| [`ai_eval_history(eval_name)`](#ai_eval_historyeval_name) | Table macro | Read past leaderboards and policies. |
+| [`ai_eval_details(eval_name)`](#ai_eval_detailseval_name) | Table macro | Inspect saved predictions, errors and grades. |
+| [`ai_eval_slices(eval_name)`](#ai_eval_sliceseval_name) | Table macro | Check results by segment and split. |
+| [`ai_eval_report(observation_table)`](#ai_eval_reportobservation_table) | Table macro | Score observed outcomes from any workflow. |
+| [`ai_select_model(prediction_table[, ...])`](#ai_select_modelprediction_table-) | Table macro | Select a model, batch size and threshold using saved predictions and cost. |
+| [`ai_evaluate_binary(label, probability[, threshold])`](#ai_evaluate_binarylabel-probability-threshold) | Aggregate | Measure coverage, accuracy and calibration for a binary decision. |
+| [`ai_query_cache_stats()`](#ai_query_cache_stats) | Table | Returns generated SQL cache size, bounds, hits, misses, and evictions. |
+| [`ai_clear_usage()`](#ai_clear_usage) | Table | Clears the per-database usage event buffer and lifetime counters. |
+| [`ai_clear_cache()`](#ai_clear_cache) | Table | Clears per-database in-memory response and generated-SQL caches. |
+| [`PRAGMA ai_init_registry`](#pragma-ai_init_registry) | Pragma | Create prompt and evaluation tables in the current database. |
+| [`ai_prompts()`](#ai_prompts) | Table macro | List saved prompt versions and their cache namespaces. |
+| [`ai_prompt(name, revision, input)`](#ai_promptname-revision-input) | Macro | Render a pinned prompt with literal input text. |
+| [`ai_prompt_eval(name, revision)`](#ai_prompt_evalname-revision) | Table macro | Prepare an evaluation dataset without inference. |
+| [`ai_secrets()`](#ai_secrets) | Table | Lists configured `duckdb_ai` secrets with credentials redacted. |
+| [`ai_models()`](#create-external-model-and-ai_models) | Table | Lists safe external-model metadata and validation status. |
+| [`PRAGMA ai_batch_init`](#pragma-ai_batch_init) | Pragma | Create a persistent job table for OpenAI Batch. |
+| [`ai_batch_submit(job_key[, ...])`](#ai_batch_submitjob_key-secret--) | Table | Upload and submit a staged job. |
+| [`ai_batch_status()`](#ai_batch_status) | Table macro | Inspect checkpoints offline. |
+| [`ai_batch_resume(job_key[, ...])`](#ai_batch_resumejob_key-secret---remote_id--) | Table | Poll once and import terminal results. |
+| [`ai_batch_results(job_key)`](#ai_batch_resultsjob_key) | Table macro | Read typed saved results by source ID. |
+| [`ai_batch_retry(job_key)`](#ai_batch_retryjob_key) | Table macro | Prepare failed inputs for a new job. |
+| [`ai_provision_endpoint(profile[, ...])`](#endpoint-control-plane-functions) | Table | Dry-runs or explicitly submits guarded asynchronous endpoint provisioning. |
+| [`ai_endpoint_status(operation_id)`](#endpoint-control-plane-functions) | Table | Returns the current normalized endpoint operation status. |
+| [`ai_deprovision_endpoint(profile)`](#endpoint-control-plane-functions) | Table | Explicitly submits asynchronous endpoint deprovisioning. |
+| [`ai_model_catalog()`](#ai_model_catalog) | Table | Lists built-in models by provider and task, including defaults and known prices. |
+| [`ai_decision_request_json(state, questions[, ...])`](#ai_decision_request_jsonstate-questions-) | Scalar | Previews a single decision request locally. |
+| [`ai_model_prices()`](#ai_model_prices) | Table | Returns the built-in provider/model pricing catalog. |
 
 ## Pipeline results
 
@@ -2508,7 +2514,10 @@ Supported provider names and aliases are:
 Most multi-word aliases also accept a hyphen in place of the underscore, for
 example `aws-bedrock` or `together-ai`. Names are case-insensitive.
 
-Session defaults can be configured with DuckDB settings:
+### Session and database settings
+
+Use session settings for repeated calls in one connection. For example,
+these defaults send calls to OpenAI and enable the local response cache.
 
 ```sql
 SET duckdb_ai_provider = 'openai';
@@ -2520,10 +2529,14 @@ SET duckdb_ai_allowed_hosts = 'api.openai.com,collector.example';
 SET duckdb_ai_cache = true;
 ```
 
-Every setting below is a session default. The matching named option on a call
-overrides it. A numeric value of `-1`, or an empty or `NULL` value, means the
-extension default applies. To list the settings in your installed version, run
-`SELECT name, input_type, description FROM duckdb_settings() WHERE starts_with(name, 'duckdb_ai');`.
+A matching named option on a call overrides its session default. The
+[shared spending budget](#ai_budget) applies across connections in the
+database instance. Inspect your installed settings and defaults locally.
+
+```sql
+SELECT name, input_type, description FROM duckdb_settings()
+WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
+```
 
 | Setting | Type | Description |
 | --- | --- | --- |
@@ -2575,7 +2588,9 @@ highest precedence:
 | `duckdb_ai_sql_assistant_model` | `ai_sql`, `ai_query_data`, `ai_explain_sql`, `ai_fix_sql` |
 | `duckdb_ai_embedding_model` | `ai_embed`, `ai_embedding_request_json`, `ai_similarity`, `ai_build_classifier`, `ai_classify_optimized` |
 
-Provider and model resolution order is:
+### How provider and model settings combine
+
+The first matching value wins.
 
 1. Per-call `provider := ...` and `model := ...`
 2. External model selected through `profile := ...`
@@ -2599,13 +2614,16 @@ Runtime defaults when nothing is set: a 120-second total timeout per request
 (`DUCKDB_AI_TIMEOUT_SECONDS` overrides it), no retries, and up to
 min(CPU threads, 8) concurrent requests per execution chunk.
 
-Credentials should use environment variables or DuckDB secrets:
+### Named secrets
+
+Provide `OPENAI_API_KEY` to the process before starting DuckDB. This example
+keeps the provider and model in a named secret. The final query sends a
+prompt to OpenAI and can incur charges.
 
 ```sql
 CREATE OR REPLACE SECRET openai_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'openai',
-    API_KEY '...',
     MODEL 'gpt-5.6-luna'
 );
 

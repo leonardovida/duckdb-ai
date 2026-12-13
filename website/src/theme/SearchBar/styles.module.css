@@ -1,0 +1,143 @@
+.trigger {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 9px 6px 12px;
+  border: 1px solid var(--line);
+  background: var(--surface-subtle);
+  color: var(--secondary);
+  border-radius: 8px;
+  cursor: pointer;
+  font: 500 0.9rem var(--ifm-font-family-base);
+}
+.trigger:hover {
+  border-color: var(--ifm-color-primary);
+}
+.trigger kbd,
+.bar button {
+  background: var(--surface);
+  color: var(--secondary);
+  padding: 2px 6px;
+  font: 550 0.76rem var(--ifm-font-family-base);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  box-shadow: none;
+}
+.trigger kbd {
+  margin-left: 26px;
+}
+.dialog {
+  background: var(--surface);
+  color: var(--ink);
+  width: min(94vw, 630px);
+  margin: 11vh auto 0;
+  padding: 0;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  box-shadow: 0 28px 80px rgb(5 26 49 / 32%);
+}
+.dialog::backdrop {
+  background: rgb(6 23 43 / 50%);
+}
+.bar {
+  display: flex;
+  padding: 16px;
+  gap: 12px;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
+.bar:focus-within {
+  border-color: var(--ifm-color-primary);
+}
+.bar button {
+  cursor: pointer;
+  min-height: 32px;
+}
+.bar input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  color: var(--ink);
+  border: 0;
+  font: 500 1.05rem var(--ifm-font-family-base);
+  outline: none;
+}
+.bar input::placeholder {
+  color: var(--secondary);
+}
+.results {
+  max-height: 55vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 7px;
+}
+.results a {
+  display: flex;
+  flex-direction: column;
+  padding: 9px 12px;
+  color: var(--ink);
+  border-radius: 7px;
+}
+.results a:hover {
+  background: var(--surface-subtle);
+  text-decoration: none;
+}
+.results a[aria-selected='true'] {
+  background: var(--active);
+  color: var(--ifm-color-primary);
+}
+.results span {
+  font-weight: 650;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.results small {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+  font-size: 0.82rem;
+}
+.hint {
+  color: var(--secondary);
+  font-size: 0.86rem;
+  padding: 12px 19px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 1120px) {
+  .trigger kbd {
+    display: none;
+  }
+}
+@media (max-width: 996px) {
+  .trigger {
+    padding: 10px;
+    background: none;
+    border: 0;
+  }
+  .trigger svg {
+    width: 21px;
+    height: 21px;
+  }
+  .trigger span {
+    display: none;
+  }
+}
+@media (max-width: 560px) {
+  .dialog {
+    margin-top: 3vh;
+  }
+  .results {
+    max-height: 48dvh;
+  }
+  .bar {
+    padding: 12px;
+    gap: 8px;
+  }
+  .bar input::placeholder {
+    font-size: 0.88rem;
+  }
+}

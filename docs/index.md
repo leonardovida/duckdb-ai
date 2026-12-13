@@ -1,111 +1,132 @@
 ---
-sidebar_position: 1
 slug: /
-title: "LLMs, embeddings and text-to-SQL in DuckDB SQL"
-sidebar_label: Overview
-description: "Call LLMs from DuckDB SQL with the ai extension: classify, summarize and extract typed data, generate embeddings for semantic search, and ask questions in natural language, with Ollama, OpenAI, Claude, Gemini and 30+ providers."
-keywords: ["DuckDB AI", "DuckDB LLM", "LLM in SQL", "DuckDB extension", "DuckDB embeddings", "DuckDB Ollama", "DuckDB OpenAI", "text-to-SQL", "AI SQL functions"]
+title: "Get started with DuckDB AI"
+sidebar_label: "Get started"
+description: "Install the ai extension, inspect a model request locally, classify support tickets and check usage in DuckDB SQL."
 ---
 
-# DuckDB AI: LLMs and embeddings in SQL
+# Get started with DuckDB AI
 
-duckdb-ai is a DuckDB extension that calls large language models from SQL.
-Use it to summarize, classify and filter rows, extract typed fields with a
-JSON Schema, generate embeddings for semantic search and RAG, and turn
-natural-language questions into read-only SQL. It works with local models
-(Ollama, llama.cpp, any OpenAI-compatible server) and hosted providers such as
-OpenAI, Anthropic Claude, Google Gemini, Azure OpenAI, Amazon Bedrock,
-Databricks and Snowflake Cortex.
-
-| What | Name |
-| --- | --- |
-| Extension (`INSTALL` / `LOAD`) | `ai` |
-| SQL functions | `ai_*` |
-| Settings | `duckdb_ai_*` |
-| Secret type | `TYPE duckdb_ai` |
+In this walkthrough you'll split a support ticket, inspect the exact text
+a provider would receive, then classify two tickets with a local model.
+**The first two steps need only DuckDB.** You can stop there without an API
+key or a model server.
 
 ## Install
 
-The extension is published as a
-[DuckDB community extension](https://duckdb.org/community_extensions/extensions/ai):
+Open the [DuckDB CLI](https://duckdb.org/install/) for DuckDB 2.0. Install
+the community package once and load it in your session. For Python or a
+specific release, see [installation and upgrades](installation.md).
 
 ```sql
 INSTALL ai FROM community;
 LOAD ai;
+
+SELECT version() AS duckdb, extension_version AS ai, loaded
+FROM duckdb_extensions() WHERE extension_name = 'ai';
 ```
 
-Releases from 0.9.0 target DuckDB 2.0. The 0.8.x releases are the DuckDB 1.5.6
-line.
-
-These docs describe the source on `main`. The community package can lag behind
-it, so check what your installed version provides:
-
-```sql
-SELECT function_name
-FROM duckdb_functions()
-WHERE starts_with(function_name, 'ai_')
-ORDER BY function_name;
-```
+Look for one row with `loaded = true`. The two version numbers refer to
+different things. `duckdb` is the database engine and `ai` is this extension.
 
 ## Preview a request without a model
 
-After loading `ai`, try this query before setting up a provider. It splits a
-ticket at the sentence boundary and shows the JSON for each individual input.
-It runs locally without an API key or a running model.
+First, split a ticket at a sentence boundary. Then build an embedding
+request for each part. Both functions run locally. Only the installation
+step above needs to download a package.
 
 ```sql
-SELECT chunk_index, chunk,
-       ai_embedding_request_json(chunk, provider := 'ollama',
+SELECT chunk_index, trim(chunk) AS sentence,
+       ai_embedding_request_json(trim(chunk), provider := 'ollama',
                                  model := 'nomic-embed-text') AS request_body
 FROM ai_generate_chunks('My invoice was wrong. Please refund it.',
                         chunk_size := 24, overlap_percent := 0)
 ORDER BY chunk_index;
 ```
 
-You should see two rows. The first request body is
-`{"model":"nomic-embed-text","input":"My invoice was wrong."}`.
-When you switch to `ai_embed`, the extension can send several inputs in one
-request.
+| chunk_index | sentence | request_body |
+| ---: | --- | --- |
+| 0 | My invoice was wrong. | `{"model":"nomic-embed-text","input":"My invoice was wrong."}` |
+| 1 | Please refund it. | `{"model":"nomic-embed-text","input":"Please refund it."}` |
+
+The preview shows the request shape. To generate actual vectors later,
+use [`ai_embed`](functions.md#embedding-functions) with an installed embedding
+model. A single embedding request can include several inputs.
 
 ## First query
 
-With [Ollama](https://ollama.com/download) running locally and a model pulled
-(`ollama pull qwen3.8:27b`), no API key is needed:
+For this step, start [Ollama](https://ollama.com/download) on your machine.
+If you use the command line, run `ollama serve` in a separate terminal and
+leave it running. Download the chat model in another terminal.
+
+```sh
+ollama pull llama3.2
+```
+
+Back in DuckDB, set the provider and model for this session, then classify
+two synthetic messages. This step **calls Ollama**.
 
 ```sql
 SET duckdb_ai_provider = 'ollama';
-SET duckdb_ai_model = 'qwen3.8:27b';
+SET duckdb_ai_model = 'llama3.2';
 
-SELECT ai_complete('Describe DuckDB in one sentence.');
+CREATE TEMP TABLE demo_tickets AS
+SELECT * FROM (VALUES
+    (1, 'I was charged twice.'),
+    (2, 'I cannot sign in.')
+) t(id, message);
 
-SELECT ticket,
-       ai_classify(ticket, ['billing', 'performance', 'other']) AS category
-FROM (VALUES ('I was charged twice.'), ('My query got slow.')) AS t(ticket);
+CREATE TEMP TABLE demo_routes AS
+SELECT id, message, ai_classify(message, ['billing', 'support']) AS team
+FROM demo_tickets;
+
+SELECT * FROM demo_routes ORDER BY id;
 ```
 
-Without a model setting, `provider := 'ollama'` uses `llama3.2`, so pull that
-model or set one as shown. For `ai_decide`, also run `ollama pull nimble`
-(Ollama 0.35 or later).
+An example result is shown below. The model chooses a label for each row.
 
-To use a hosted provider, put its API key in an environment variable and
-follow the [provider guides](provider-guides.md).
+| id | message | team |
+| ---: | --- | --- |
+| 1 | I was charged twice. | billing |
+| 2 | I cannot sign in. | support |
 
-## Find your way around
+The temporary table keeps the results until you close the connection.
+Filter it, join it or inspect usage without repeating inference.
 
-| If you want to | Read |
+```sql
+SELECT team, count(*) AS tickets FROM demo_routes GROUP BY team ORDER BY team;
+SELECT function_name, provider, model, elapsed_ms
+FROM ai_usage() WHERE function_name = 'ai_classify';
+```
+
+If the server refuses a connection, check that Ollama is running and
+`ollama list` shows `llama3.2`. For a hosted endpoint, start a clean session
+and follow the [provider guide](provider-guides.md). Hosted requests can
+send your input off the machine and incur charges.
+
+## Check which examples you can run
+
+These docs track the source on `main`. GitHub releases can reach the
+[community catalog](https://duckdb.org/community_extensions/extensions/ai)
+later. Check the actual functions in your session before starting a job.
+
+```sql
+SELECT DISTINCT function_name FROM duckdb_functions()
+WHERE function_name IN ('ai_classify', 'ai_decide', 'ai_model_catalog',
+                        'ai_eval', 'ai_auto', 'ai_trace_questions')
+ORDER BY function_name;
+```
+
+| Goal | Start here |
 | --- | --- |
-| Look up a function, option or setting | [SQL function reference](functions.md) |
-| Configure a local or hosted model | [Provider guides](provider-guides.md) |
-| Copy a working workflow | [Cookbooks](cookbooks/index.md) |
-| Get typed answers with confidence from a decision model | [`ai_decide`](functions.md#ai_decidestate-questions-) and [typed decisions](cookbooks/jev-decisions.md) |
-| Write SQL for this extension from an agent | [Agent guide](agent-guide.md) |
-| Choose a model using reviewed examples | [Automatic evals](cookbooks/automatic-evals.md) |
-| Evaluate saved agent outcomes | [Self-managed evaluations](evaluation-architecture.md) |
-| Run AI enrichment in production | [Best practices](best-practices.md) |
-| Understand retries, caching and concurrency | [Runtime behavior](runtime-behavior.md) |
-| Know what data leaves your machine | [Security and data flow](security-data-flow.md) |
-| Serve AI functions to remote DuckDB clients | [Run on a Quack server](quack-server.md) |
+| Work with your own data | [Try the cookbooks](cookbooks/index.md) |
+| Look up a function or its return type | [SQL reference](functions.md) |
+| Get a label and a confidence score | [Decision routing](cookbooks/decision-routing.md) |
+| Keep typed values and errors together | [Pipeline results](functions.md#pipeline-results), from 0.10.0 |
+| Choose a cheaper model on reviewed examples | [Automatic evals](cookbooks/automatic-evals.md), from 0.11.0 |
+| Create evals from agent traces | [Trace review](cookbooks/trace-evaluations.md), from 0.11.0 |
+| Resolve a missing function | [Upgrade or build a release](installation.md) |
 
-Agents and LLM tools can read the whole documentation set as plain text from
-[`llms.txt`](https://leonardovida.github.io/duckdb-ai/llms.txt) and
-[`llms-full.txt`](https://leonardovida.github.io/duckdb-ai/llms-full.txt).
+Use [the agent guide](agent-guide.md) when generating SQL with an assistant.
+[Security and data flow](security-data-flow.md) explains what providers can
+receive and which controls apply to a shared database.

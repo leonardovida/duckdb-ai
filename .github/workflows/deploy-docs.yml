@@ -7,11 +7,13 @@ on:
     paths:
       - 'docs/**'
       - 'website/**'
+      - 'extension_config.cmake'
       - '.github/workflows/deploy-docs.yml'
   pull_request:
     paths:
       - 'docs/**'
       - 'website/**'
+      - 'extension_config.cmake'
       - '.github/workflows/deploy-docs.yml'
   workflow_dispatch:
 
