@@ -7,6 +7,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+- Compare model prices and quality on saved binary predictions with `ai_select_model`.
+
 - Use Gemini Decision 1 with `ai_decide` and `ai_provider_call`. Decision
   requests no longer reserve a chat response in small context windows.
 - Limit each query's HTTP attempts with `duckdb_ai_max_requests_per_query`

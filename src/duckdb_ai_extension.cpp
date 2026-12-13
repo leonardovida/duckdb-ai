@@ -4,6 +4,7 @@
 #include "duckdb_ai_provider.hpp"
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_metrics.hpp"
+#include "duckdb_ai_selection.hpp"
 #include "yyjson.hpp"
 #include "fmt/format.h"
 
@@ -10742,6 +10743,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ai_count_tokens.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 	RegisterDocumentedFunction(loader, std::move(ai_count_tokens));
 
+	duckdb_ai::RegisterModelSelection(loader);
 	AggregateFunctionSet metrics("ai_evaluate_binary");
 	metrics.AddFunction(duckdb_ai::BinaryMetricsOperation::Function(false));
 	metrics.AddFunction(duckdb_ai::BinaryMetricsOperation::Function(true));
