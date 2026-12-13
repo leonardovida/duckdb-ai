@@ -233,6 +233,14 @@ SELECT * FROM (VALUES
 ) AS t(ticket_id, body);
 ```
 
+### Version prompts and evaluation data
+
+Use [`PRAGMA ai_init_registry`](docs/functions.md#pragma-ai_init_registry)
+to create prompt and sample tables in DuckDB. Render a revision with
+`ai_prompt('triage', 'v1', body)` or prepare its labeled evaluation rows
+with `ai_prompt_eval('triage', 'v1')`. Loading the extension alone creates
+no tables.
+
 ### Enrich rows
 
 Each function runs once per row:

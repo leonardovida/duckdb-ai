@@ -1,0 +1,77 @@
+# name: test/sql/prompt_registry.test
+# description: Prompt, model and evaluation versions in ordinary DuckDB transactions
+# group: [sql]
+
+require ai
+
+query I
+SELECT count(*) FROM duckdb_tables() WHERE table_name LIKE 'ai_prompt_versions';
+----
+0
+
+statement ok
+PRAGMA ai_init_registry;
+
+statement ok
+INSERT INTO ai_prompt_versions (prompt_name, revision, template, provider, model, model_revision, dataset, dataset_revision)
+VALUES ('triage','v1','Review {{input}}','openai','gpt-6-luna','r1','tickets','d1'),
+       ('triage','v2','New {{input}}','openai','gpt-6-luna','r2','tickets','d2');
+
+statement ok
+INSERT INTO ai_evaluation_samples VALUES ('tickets','d1','1','money back','refund'),
+                                         ('tickets','d2','1','late','other');
+
+statement ok
+PRAGMA ai_init_registry;
+
+query II
+SELECT count(DISTINCT cache_namespace), min(length(cache_namespace)) FROM ai_prompts();
+----
+2	64
+
+query TTT
+SELECT prompt, expected, model_revision FROM ai_prompt_eval('triage','v1');
+----
+Review money back	refund	r1
+
+query TTT
+SELECT prompt, expected, model_revision FROM ai_prompt_eval('triage','v2');
+----
+New late	other	r2
+
+query T
+SELECT ai_prompt(prompt_name, revision, template)
+FROM (VALUES ('triage','v1','{{input}}'),('triage','v2','B''s'),('triage','v1',NULL)) t(prompt_name, revision, template);
+----
+Review {{input}}
+New B's
+NULL
+
+statement error
+SELECT ai_prompt('triage','missing','text');
+----
+Unknown prompt revision
+
+statement error
+INSERT INTO ai_prompt_versions SELECT * FROM ai_prompt_versions LIMIT 1;
+----
+Duplicate key
+
+statement error
+INSERT INTO ai_prompt_versions VALUES ('new','v3','no placeholder','p','m','rev','x','y',now());
+----
+CHECK constraint
+
+statement ok
+BEGIN;
+
+statement ok
+DELETE FROM ai_prompt_versions;
+
+statement ok
+ROLLBACK;
+
+query II
+SELECT count(*), (SELECT count(*) FROM ai_usage()) FROM ai_prompts();
+----
+2	0
