@@ -3,6 +3,7 @@
 | duckdb_ai_aggregate_model                | Default model for ai_agg and ai_summarize_agg                                                                               | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_allowed_hosts                  | Comma-separated hosts that provider and log requests may reach; empty allows all hosts                                      | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_base_url                       | Provider endpoint override, for example a gateway or self-hosted server URL                                                 | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_budget_usd                     | Shared USD budget for priced model requests in this database instance (-1 disables)                                         | DOUBLE     | GLOBAL | []      | -1.0        |
 | duckdb_ai_cache                          | Reuse successful responses for identical requests, in memory for this DuckDB instance                                       | BOOLEAN    | GLOBAL | []      | NULL        |
 | duckdb_ai_cache_max_entries              | Maximum number of cached responses (0 to 1000000); 0 stores nothing, -1 uses the default                                    | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_cache_ttl_seconds              | Maximum age of cached responses in seconds (0 to 31536000); 0 never expires, -1 uses the default                            | BIGINT     | GLOBAL | []      | -1          |

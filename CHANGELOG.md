@@ -9,6 +9,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 - Use Gemini Decision 1 with `ai_decide` and `ai_provider_call`. Decision
   requests no longer reserve a chat response in small context windows.
+- Reserve an estimated USD amount before each priced provider attempt across
+  connections. Inspect outstanding reservations and overruns with `ai_budget()`.
 - Limit each query's HTTP attempts with `duckdb_ai_max_requests_per_query`
   or stop new calls during an outage with `duckdb_ai_stop_after_failures`.
 - Plan decisions without network calls with `ai_decision_plan`, price requests

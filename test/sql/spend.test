@@ -1,0 +1,36 @@
+# name: test/sql/spend.test
+# description: Global cost limit settings and offline ledger
+# group: [sql]
+
+require ai
+
+query IIII
+SELECT limit_usd, reserved_usd, remaining_usd, rejected FROM ai_budget();
+----
+NULL	0.0	NULL	0
+
+statement error
+SET SESSION duckdb_ai_budget_usd = 1;
+----
+only be set globally
+
+statement error
+SET duckdb_ai_budget_usd = -0.5;
+----
+must be nonnegative
+
+statement error
+SET duckdb_ai_budget_usd = 'NaN';
+----
+must be nonnegative
+
+statement ok
+SET duckdb_ai_budget_usd = 0.1;
+
+query IIII
+SELECT limit_usd, remaining_usd, overrun_usd, in_flight FROM ai_budget();
+----
+0.1	0.1	0.0	0
+
+statement ok
+RESET duckdb_ai_budget_usd;

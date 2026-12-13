@@ -313,6 +313,10 @@ HTTP attempts per statement, including retries. Set
 Both [query limits](docs/runtime-behavior.md#limit-requests-per-query) are
 optional and apply across providers.
 
+To share a spending limit across connections, set
+`SET GLOBAL duckdb_ai_budget_usd = 5` and inspect [`ai_budget()`](docs/functions.md#ai_budget).
+Reservations use estimated tokens. Actual charges can exceed the estimate.
+
 ### Extract typed fields
 
 `ai_extract_record` returns a `STRUCT` whose fields come from a JSON Schema, so

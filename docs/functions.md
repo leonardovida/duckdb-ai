@@ -92,6 +92,7 @@ FROM ai_usage();
 | `ai_usage()` | Table | Returns recent per-database AI usage events. |
 | `ai_usage_summary()` | Table | Returns query-level calls, batches, retries, cache hits, cost, and dropped-event counters. |
 | `ai_usage_totals()` | Table | Returns lifetime provider counters independent of event-buffer eviction. |
+| `ai_budget()` | Table | Inspect the shared USD limit, outstanding reservations and estimated spend. |
 | `ai_cache_stats()` | Table | Inspect response cache reuse, size and evictions. |
 | `ai_decision_plan(state, questions[, ...])` | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
 | `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])` | Scalar | Estimate the USD cost of a single request using catalog rates. |
@@ -1467,6 +1468,41 @@ they are partial when `unknown_token_events > 0`, and are not a billing total.
 These counters survive event eviction but not database shutdown. Persist snapshots
 for jobs that need totals after reopening, as in the resumable enrichment example.
 
+#### `ai_budget()`
+
+Set a shared spending limit for the running DuckDB database. Each new
+synchronous model HTTP attempt reserves an estimate before dispatch, across
+connections and workers. A cache hit or a waiter on an identical request
+needs no reservation. Set the limit before starting work.
+
+```sql
+SET GLOBAL duckdb_ai_budget_usd = 5.00;
+SELECT * FROM ai_budget();
+```
+
+Returns one row with `limit_usd`, `reserved_usd`, `reported_usd`,
+`estimated_usd`, `remaining_usd` and `overrun_usd` as DOUBLE and
+`in_flight`, `unconfirmed`, `rejected` as UBIGINT. Reported spend uses
+provider token counts at catalog rates. A missing usage report, failed
+transport or failed HTTP response keeps the estimate as unconfirmed.
+Each retry and split reserves again. The estimate uses the input estimate
+plus the output limit (default 512 for text, zero for typed decisions and
+embeddings). A larger reported charge can exceed the limit. Use the
+provider's billing controls for a hard cap.
+
+While enabled, unpriced routes and arbitrary `ai_provider_call` requests
+fail before dispatch. Manual price overrides affect usage reporting only.
+The budget excludes usage logs and control-plane operations. A rejection
+follows the model function's normal error policy. Use `return_result := true`
+to retain partial results.
+
+Zero blocks new model requests. `RESET GLOBAL duckdb_ai_budget_usd` disables
+accounting and sets the limit, balance and overrun columns to NULL.
+Raising the limit, resetting it or clearing usage leaves previous totals
+intact. The ledger only tracks attempts made while enabled and lasts until
+the database instance closes. Configuration changes require trusted SQL
+clients or a locked configuration.
+
 #### `ai_cache_stats()`
 
 Inspect the database's in-memory response cache without exposing its
@@ -1839,6 +1875,7 @@ extension default applies. To list the settings in your installed version, run
 | `duckdb_ai_connect_timeout_seconds` | `BIGINT` | Connection timeout from 1 to 31536000 seconds. |
 | `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. |
 | `duckdb_ai_retry_backoff_ms` | `BIGINT` | Base retry backoff from 0 to 60000 milliseconds. |
+| `duckdb_ai_budget_usd` | `DOUBLE` | Shared database spending limit for priced requests. `-1` disables it and `0` blocks new calls. See [ai_budget](#ai_budget). |
 | `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |
 | `duckdb_ai_stop_after_failures` | `BIGINT` | Stop new calls after consecutive terminal network, authentication, rate limit or server failures in one query. `0` disables this. See [query limits](runtime-behavior.md#limit-requests-per-query). |
 | `duckdb_ai_max_concurrent_requests` | `BIGINT` | Concurrent provider requests from 0 to 64. `0` removes the explicit cap; each chunk then uses up to min(CPU threads, 8) workers. |
