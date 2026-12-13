@@ -26,6 +26,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'cookbooks/support-ticket-data',
         'cookbooks/chain-ai-steps',
+        'cookbooks/automatic-evals',
         'cookbooks/evaluate-before-batch',
         'cookbooks/batch-planning',
         'cookbooks/production-batch-enrichment',
@@ -47,6 +48,7 @@ const sidebars: SidebarsConfig = {
     'provider-guides',
     'best-practices',
     'runtime-behavior',
+    'evaluation-architecture',
     'security-data-flow',
     'quack-server',
   ],

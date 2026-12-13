@@ -23,6 +23,9 @@ Each page lists its provider, model and credential prerequisites at the top.
 
 ## Production workflows
 
+- [Choose a model with your own evals](automatic-evals.md) to compare
+  candidates, qualify a route and run only changed cases.
+
 - [Plan, run and evaluate decision batches](batch-planning.md) to compare
   request counts, cost estimates and quality before scaling up.
 

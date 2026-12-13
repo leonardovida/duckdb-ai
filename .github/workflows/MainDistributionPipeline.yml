@@ -32,6 +32,7 @@ on:
       - 'docs/functions.md'
       - 'docs/cookbooks/chain-ai-steps.md'
       - 'docs/cookbooks/batch-planning.md'
+      - 'docs/cookbooks/automatic-evals.md'
   push:
     branches:
       - main
@@ -54,6 +55,7 @@ on:
       - 'docs/functions.md'
       - 'docs/cookbooks/chain-ai-steps.md'
       - 'docs/cookbooks/batch-planning.md'
+      - 'docs/cookbooks/automatic-evals.md'
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:

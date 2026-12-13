@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 from batch_cache_smoke import run as batch_cache
+from evals_smoke import run as evals
 from repository_regression_smoke import run as regressions
 from repository_pass2_smoke import run as pass2
 from response_lookup_smoke import run as response_lookups
@@ -46,6 +47,7 @@ def main():
         wrapper.write_text("#!/bin/sh\nexec " + " ".join(shlex.quote(value) for value in command) + ' "$@"\n')
         wrapper.chmod(0o700)
         batch_cache(wrapper)
+        evals(wrapper)
         regressions(wrapper)
         pass2(wrapper)
         response_lookups(wrapper)

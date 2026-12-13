@@ -7,6 +7,11 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+- Compare models on reviewed cases with `ai_eval` and route through `ai_auto`.
+  Reuse predictions across changes, qualify the finalist on a holdout and
+  inspect failures by run, slice and trial. Grade stored agent outcomes
+  locally or request a separate model judgment.
+
 - Stage, submit and resume asynchronous OpenAI chat and embedding jobs.
   Save typed results by input ID and retry only failed rows.
 

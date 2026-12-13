@@ -96,6 +96,14 @@ FROM ai_usage();
 | `ai_cache_stats()` | Table | Inspect response cache reuse, size and evictions. |
 | `ai_decision_plan(state, questions[, ...])` | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
 | `ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])` | Scalar | Estimate the USD cost of a single request using catalog rates. |
+| `ai_eval(table_name[, ...])` | Table | Compare models, qualify a winner and reuse saved trials. |
+| `ai_auto(eval_name, input)` | Macro | Apply the qualified prompt and model to new rows. |
+| `ai_eval_score(actual, expected[, ...])` | Scalar | Run one local deterministic check. |
+| `ai_eval_judge(input, actual, expected, rubric, provider, model)` | Macro | Ask an explicit judge for a verdict and reason. |
+| `ai_eval_history(eval_name)` | Table macro | Read past leaderboards and policies. |
+| `ai_eval_details(eval_name)` | Table macro | Inspect saved predictions, errors and grades. |
+| `ai_eval_slices(eval_name)` | Table macro | Check results by segment and split. |
+| `ai_eval_report(observation_table)` | Table macro | Score observed outcomes from any workflow. |
 | `ai_select_model(prediction_table[, ...])` | Table macro | Select a model, batch size and threshold using saved predictions and cost. |
 | `ai_evaluate_binary(label, probability[, threshold])` | Aggregate | Measure coverage, accuracy and calibration for a binary decision. |
 | `ai_query_cache_stats()` | Table | Returns generated SQL cache size, bounds, hits, misses, and evictions. |
@@ -288,6 +296,9 @@ The preview checks the request shape, not whether an account has access.
 
 #### `ai_decide(state, questions[, ...])`
 
+For a single yes/no question, [auto routing](#evaluations-and-auto-routing)
+can select a qualified decision model and return its probability.
+
 Description: Answers named, typed questions about each row with a decision
 model and returns a typed `STRUCT`. Decision models return probabilities over
 answers you define instead of generating text, so the result needs no parsing.
@@ -461,6 +472,9 @@ STRUCT(team VARCHAR, team_confidence DOUBLE,
 ```
 
 #### `ai_complete(prompt[, model[, provider]])`
+
+Use [automatic model selection](#evaluations-and-auto-routing) with
+`model := 'auto', eval := 'triage'` to apply the tested template and model.
 
 Description: Calls a configured completion provider and returns the completion
 text as `VARCHAR`.
@@ -1472,6 +1486,216 @@ SELECT ai_recommended_batch_size(100, 200, 200000, 500);
 ```
 
 Result: `BIGINT`
+
+## Evaluations and auto routing
+
+Start with [the runnable evaluation cookbook](cookbooks/automatic-evals.md).
+The [evaluation architecture](evaluation-architecture.md) explains the
+tables, transaction boundaries and refresh behavior.
+Use `ai_eval` to qualify a model on reviewed examples. Use `ai_eval_report`
+to compare outcomes you already collected from models, agents or other
+systems. The report never dispatches candidate calls.
+
+#### `ai_eval(table_name[, ...])`
+
+Compare candidates on development cases, then test only the cheapest
+eligible candidate on a separate holdout. The table name is also the use
+case name. Supply a constant, unqualified table name in the current
+database's `main` schema. Use a committed DuckDB table, up to 10,000 rows.
+Keep external data in your lake and copy a representative sample locally.
+
+```sql
+CREATE TABLE triage AS
+SELECT ticket_id AS case_id, body AS input, reviewed_label AS expected
+FROM reviewed_tickets;
+
+SELECT provider, model, dev_pending, holdout_pending, max_new_calls, reason
+FROM ai_eval('triage', provider := 'openai',
+             prompt := 'Reply billing, support or other. Text: {{input}}',
+             grader := 'normalized', dry_run := true);
+```
+
+Remove `dry_run := true` to run and save the comparison. Subsequent
+`SELECT * FROM ai_eval('triage')` calls use the saved configuration.
+Options you pass override saved values. A new candidate list resets any
+manual prices. Supply prices again if needed.
+
+| Input column | Meaning |
+| --- | --- |
+| `input`, `expected` | Required nonblank input and reviewed answer. Inputs use VARCHAR. Nested references use JSON. Inputs must be unique. For decisions use BOOLEAN or lowercase `true` and `false`. |
+| `case_id` | Unique nonblank stable identifier. Defaults to a hash of the input. |
+| `group_id` | Keep related examples together. Defaults to the case ID. A group cannot span splits. |
+| `split` | `dev`, `holdout` or `auto` (default). The automatic split uses a deterministic hash of the group ID, approximately half each. |
+| `slice` | Optional segment such as language, intent or region. Defaults to `all`. |
+| `critical` | BOOLEAN, default false. Any unsuccessful trial on a critical case disqualifies the candidate. |
+| `label_source` | `human` (default) or `verified` for usable examples. `model` and `pending` are excluded before evaluation and may have missing expected answers. |
+
+| Option | Default and behavior |
+| --- | --- |
+| `provider` | Choose a built-in completion shortlist for one provider. OpenAI compares `gpt-6-luna` and `gpt-6.1-terra`, Anthropic compares `claude-haiku-5-5` and `claude-sonnet-5-5`, Gemini compares `gemini-3.8-flash` and `gemini-4-neon`. Check availability in your account. |
+| `models` | Alternative to `provider`. List 1 to 32 distinct `provider/model` strings. Specify one of these two options on the first run. Each candidate gets the development inputs. |
+| `task`, `prompt` | `completion` defaults to the literal template `{{input}}`. For `decision`, supply a single yes/no question without a placeholder and an explicit `models` list. All trials use independent requests. |
+| `grader`, `tolerance` | Local [scoring](#ai_eval_scoreactual-expected-grader-tolerance) defaults to `exact` for completion and requires `boolean` for decisions. Only numeric grading accepts a tolerance. |
+| `threshold` | Decision probability at or above which the prediction is true, default 0.5. Regrading uses saved probabilities. |
+| `trials` | 1 to 20, default 1. Increasing the count adds only missing trials. Each new trial bypasses local response caching. |
+| `min_cases` | Minimum in each split, default 10. |
+| `min_accuracy` | Default 0.9. Minimum fraction of cases passing **every** trial in each split. Boolean grading also requires both classes and this minimum on each class. |
+| `min_slice_accuracy` | Minimum fraction passing every trial in each observed slice, default 0. |
+| `min_lower_bound` | Default 0.7. Minimum lower endpoint of a two-sided 95% Wilson interval on the holdout. A group counts as one success only if all its cases pass every trial. |
+| `cost_per_1000` | Optional MAP from canonical candidate ID to measured USD per thousand calls. Zero must be explicit for free routes. Otherwise use reported tokens at catalog rates. A missing price or missing usage without an override disqualifies a candidate. Overrides never relax `duckdb_ai_budget_usd`. |
+| `max_calls` | Default 1000. Reject before dispatch if the sum of new development calls and the largest candidate's pending holdout exceeds this limit. Excludes HTTP retries and production calls. |
+| `revision` | Explicit policy or model revision, default `'1'`. Change it for a fresh set of trials, including after updates behind model aliases. |
+| `auto_refresh` | True by default. A changed dataset triggers incremental requalification on the next auto request. False requires an explicit `ai_eval` refresh before serving changed data. |
+| `dry_run` | False by default. True previews the candidates and pending counts without inference, table creation or policy changes. |
+
+The result has one row per candidate. Order by `selected DESC` or filter
+`WHERE selected`. Zero winners is a valid result. Treat it as a stopped
+deployment. The runner requires complete answers and known prices. Among
+eligible candidates it minimizes estimated development cost, then prefers
+more consistently correct cases and finally candidate list order.
+It never substitutes a runner-up after a failed holdout.
+
+| Columns | Meaning |
+| --- | --- |
+| `eval_name`, `run_id`, `provider`, `model`, `selected`, `reason` | Identity, winner flag and first rejection or planning reason. A dry run has no run ID. |
+| `dev_cases`, `holdout_cases`, `excluded_cases` | Count of cases in each split and excluded labels. |
+| `accuracy`, `coverage`, `pass_at_k`, `pass_all_k`, `worst_slice` | Development trial accuracy, answered fraction, any-trial and every-trial success rates and lowest slice reliability. Errors count against accuracy. |
+| `critical_failures`, `holdout_coverage`, `holdout_accuracy`, `holdout_lower_bound` | Critical cases missed across evaluated splits, holdout response rate, every-trial success and lower bound. Untested metrics are NULL. |
+| `pricing`, `cost_per_1000` | Price source and estimated development USD per thousand predictions. Reused answers retain their original token counts for ranking. |
+| `new_calls`, `reused` | New prediction attempts and reused answers. New attempts can be blocked locally. See `ai_usage_totals()` for actual HTTP attempts. |
+| `dev_pending`, `holdout_pending`, `max_new_calls` | Missing predictions before this run. The maximum is a single upper bound repeated on every row. |
+
+#### `ai_auto(eval_name, input)`
+
+Apply the selected prompt and model to new input. The first non-NULL input
+per statement checks for dataset changes. Use materialized results when
+referencing multiple fields.
+
+```sql
+CREATE TEMP TABLE routed AS
+SELECT ticket_id, ai_auto('triage', body) AS r FROM new_tickets;
+SELECT ticket_id, r.value, r.error, r.provider, r.model FROM routed;
+```
+
+Returns the usual `STRUCT(value VARCHAR, error VARCHAR, provider VARCHAR,
+model VARCHAR)`. Decisions yield `'true'` or `'false'`. NULL input skips
+routing. A missing or unqualified route raises a configuration error.
+There is no silent fallback to a different provider. A changed credential
+or endpoint requires explicit requalification.
+
+```sql
+SELECT ai_complete(body, model := 'auto', eval := 'triage') FROM new_tickets;
+
+SELECT ai_decide(body, {urgent: 'Urgent?'}, model := 'auto', eval := 'urgency')
+FROM new_tickets;
+```
+
+The first form returns VARCHAR unless `return_result := true`. The second
+requires a decision evaluation with that exact question and returns the
+usual named probability. Auto mode accepts result, error and local cache
+controls. Provider, prompt, packing and generation overrides are rejected.
+A provider's own model called `auto` keeps its existing behavior when
+`eval` is absent.
+
+#### `ai_eval_score(actual, expected[, grader[, tolerance]])`
+
+Grade one prediction locally. DuckDB numbers and booleans work directly.
+Nested values such as STRUCT and LIST use JSON. Returns BOOLEAN or NULL
+if any argument is NULL.
+
+```sql
+SELECT ai_eval_score('Billing ', 'billing', 'normalized') AS matched,
+       ai_eval_score(42.01, 42, 'numeric', 0.05) AS close_enough;
+```
+
+Both return true. `exact` compares bytes. `normalized` trims ASCII whitespace
+and folds ASCII case. `contains` searches for a nonempty substring. `regex`
+uses RE2 partial matching. `numeric` compares finite doubles with absolute
+tolerance, default zero. `json` compares objects without regard to key order,
+preserves array order and compares decimal values without rounding large
+integers to doubles. `boolean` compares lowercase tokens strictly. Malformed
+predictions fail their check. Invalid references and invalid options raise
+errors. JSON inputs with duplicate object keys are invalid.
+
+#### `ai_eval_judge(input, actual, expected, rubric, provider, model)`
+
+Ask an explicit judge to assess a saved answer against a reference.
+This sends the input, answer, reference and rubric to the named provider.
+The last three arguments must be constant. NULL input, answer or reference
+skips grading.
+
+```sql
+SELECT ai_eval_judge(question, reply, reference,
+  'Does the reply give the verified delivery date without inventing a tracking number?',
+  'openai', 'gpt-6-luna') AS judgment
+FROM reviewed_answers;
+```
+
+Returns a pipeline result with `value.verdict` (`pass`, `fail` or
+`abstain`), `value.reason`, `error`, `provider` and `model`. Materialize
+predictions before grading. Validate the judge against independent human
+reviews before using its scores. It cannot change the active route.
+
+#### `ai_eval_history(eval_name)`
+
+Read the saved leaderboard, policy and workload fingerprints for every run.
+
+```sql
+SELECT completed_at, model, selected, reason, policy.revision
+FROM ai_eval_history('triage');
+```
+
+Returns the `ai_eval` columns plus `completed_at`, `dataset_hash`,
+`config_hash` and `policy`. The latest completed run determines the
+active route, including when it has no winner.
+
+#### `ai_eval_details(eval_name)`
+
+Read individual trials for diagnosis.
+
+```sql
+SELECT run_id, case_id, trial, model, expected, actual, error
+FROM ai_eval_details('triage') WHERE NOT passed;
+```
+
+Returns run, candidate, case, group and request identifiers, label source,
+split, slice, critical flag, expected and actual text, probability for
+decisions, trial number, pass flag, error, estimated cost, reuse flag,
+reported input and output tokens, elapsed milliseconds and run time.
+Missing token counts are stored as -1. Failed trials keep their original
+error after a later retry succeeds.
+
+#### `ai_eval_slices(eval_name)`
+
+Inspect performance within each segment and split.
+
+```sql
+SELECT model, slice, cases, coverage, pass_all_k, critical_failures
+FROM ai_eval_slices('triage') WHERE split = 'holdout';
+```
+
+Returns one row per run, provider, model, split and slice with `cases`,
+`accuracy`, `coverage`, `pass_at_k`, `pass_all_k` and `critical_failures`.
+
+#### `ai_eval_report(observation_table)`
+
+Score already recorded outcomes from any model or workflow. Pass a local
+table or view with `candidate`, `case_id`, `trial` and nullable BOOLEAN
+`passed`. Trial IDs must be aligned across cases, such as 1, 2 and 3.
+Duplicate observations or NULL identifiers raise errors.
+
+```sql
+CREATE TEMP VIEW observed AS
+SELECT agent_version AS candidate, case_id, trial, booking_confirmed AS passed
+FROM booking_attempts;
+SELECT * FROM ai_eval_report('observed');
+```
+
+Returns one row per candidate with `cases`, `trials`, `coverage`,
+`accuracy`, `pass_at_k` and `pass_all_k`. The denominator uses the union
+of observed cases and trial IDs. Missing attempts and NULL results count
+against coverage and success. Include explicit NULL rows for cases absent
+from every candidate.
 
 ## Provider metadata functions
 
