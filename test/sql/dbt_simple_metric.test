@@ -1,0 +1,34 @@
+# name: test/sql/dbt_simple_metric.test
+# description: Accept dbt Core populated input measures only when they match the scoped measure
+# group: [sql]
+
+require ai
+
+statement ok
+CREATE TABLE sales(amount DOUBLE);
+
+query IIIII
+SELECT contains(summary,'metric: sales_total measure=revenue'),
+       contains(summary,'metric: bare_total measure=revenue'),
+       NOT contains(summary,'mismatch'),
+       NOT contains(summary,'other_measure'),
+       NOT contains(summary,'filtered_metric')
+FROM ai_schema_prompt(
+  include_tables := ['main.sales'],
+  dbt_manifest := '{
+    "semantic_models": [{"name":"orders","node_relation":{"schema_name":"main","alias":"sales"},
+                         "measures":[{"name":"revenue","agg":"sum","expr":"amount"}]}],
+    "metrics": [
+      {"name":"sales_total","type":"simple","type_params":{"measure":{"name":"revenue"},
+        "input_measures":[{"name":"revenue","filter":null,"alias":null}]}},
+      {"name":"bare_total","type":"simple","type_params":{"measure":{"name":"revenue"},"input_measures":[]}},
+      {"name":"mismatch","type":"simple","type_params":{"measure":{"name":"revenue"},
+        "input_measures":[{"name":"other_measure"}]}},
+      {"name":"other_measure","type":"simple","type_params":{"measure":{"name":"revenue"},
+        "input_measures":[{"name":"revenue"},{"name":"other_measure"}]}},
+      {"name":"filtered_metric","type":"simple","type_params":{"measure":{"name":"revenue"},
+        "input_measures":[{"name":"revenue","filter":"amount > 10"}]}}
+    ]}'
+);
+----
+true	true	true	true	true

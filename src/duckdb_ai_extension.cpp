@@ -5014,7 +5014,17 @@ std::string BuildDbtSemanticContext(const std::string &manifest_json, const vect
 			return field && !duckdb_yyjson::yyjson_is_null(field) &&
 			       !(duckdb_yyjson::yyjson_is_arr(field) && duckdb_yyjson::yyjson_arr_size(field) == 0);
 		};
-		if (present(params, "metrics") || present(params, "input_measures") || present(entry, "filter") ||
+		// dbt Core also emits the simple measure as its sole resolved input.
+		// Never introduce an additional dependency from outside the selected tables.
+		if (present(params, "input_measures")) {
+			auto inputs = duckdb_yyjson::yyjson_obj_get(params, "input_measures");
+			auto input = duckdb_yyjson::yyjson_arr_get_first(inputs);
+			if (duckdb_yyjson::yyjson_arr_size(inputs) != 1 || SemanticName(input, "name") != measure ||
+			    present(input, "filter")) {
+				continue;
+			}
+		}
+		if (present(params, "metrics") || present(entry, "filter") ||
 		    present(duckdb_yyjson::yyjson_obj_get(params, "measure"), "filter") || present(params, "expr") ||
 		    present(params, "numerator") || present(params, "denominator")) {
 			continue;
