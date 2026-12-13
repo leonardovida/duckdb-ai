@@ -7,6 +7,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+- Stage, submit and resume asynchronous OpenAI chat and embedding jobs.
+  Save typed results by input ID and retry only failed rows.
+
 - Compare model prices and quality on saved binary predictions with `ai_select_model`.
 
 - Use Gemini Decision 1 with `ai_decide` and `ai_provider_call`. Decision

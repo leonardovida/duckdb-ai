@@ -411,6 +411,12 @@ provider.
 
 ### Run large batch jobs
 
+For work that can finish after you disconnect, [stage an OpenAI Batch
+job](docs/functions.md#asynchronous-openai-batches) in a file-backed
+database. Submit once, inspect `ai_batch_status()` locally, then use
+`ai_batch_resume` to poll and import. `ai_batch_retry` prepares only failed
+inputs. The asynchronous API supports text completions and embeddings.
+
 For production runs, keep failures per row instead of failing the query, bound
 the request rate, and save results before you read them:
 

@@ -3516,7 +3516,7 @@ std::string TruncateErrorBody(const std::string &body) {
 HttpResponse HttpPost(const std::string &url, const std::string &payload, const std::vector<std::string> &headers,
                       long timeout_seconds, bool throw_http_errors = true, long retry_count = 0,
                       long retry_backoff_ms = 1000, ClientContext *client_context = nullptr,
-                      long connect_timeout_seconds = 0) {
+                      long connect_timeout_seconds = 0, bool get_request = false) {
 	EnsureCurlGlobalInit();
 	// Resolve this before the header list exists: it throws on a malformed environment value.
 	if (connect_timeout_seconds <= 0) {
@@ -3542,13 +3542,17 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		}
 
 		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-		curl_easy_setopt(curl, CURLOPT_POST, 1L);
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
-		if (payload.size() > static_cast<size_t>(std::numeric_limits<curl_off_t>::max())) {
-			curl_slist_free_all(header_list);
-			throw InvalidInputException("AI provider request payload is too large");
+		if (get_request) {
+			curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
+		} else {
+			curl_easy_setopt(curl, CURLOPT_POST, 1L);
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload.c_str());
+			if (payload.size() > static_cast<size_t>(std::numeric_limits<curl_off_t>::max())) {
+				curl_slist_free_all(header_list);
+				throw InvalidInputException("AI provider request payload is too large");
+			}
+			curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.size()));
 		}
-		curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(payload.size()));
 		curl_easy_setopt(curl, CURLOPT_HTTPHEADER, header_list);
 		curl_easy_setopt(curl, CURLOPT_SHARE, SharedCurlHandle());
 		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteCallback);
@@ -7361,6 +7365,190 @@ void RecordEmbeddingCacheHit(const std::string &input, int64_t dimensions, const
 		cache_options.parent_operation_id = cache_options.query_id;
 	}
 	RecordEmbeddingUsageEvent(config, input, result, cache_options, MaxValue<int64_t>(0, dimensions));
+}
+
+namespace {
+
+void CheckRemoteID(const std::string &id) {
+	if (id.empty() || id.size() > 256 ||
+	    id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
+		throw InvalidInputException("Expected a valid provider batch or file ID");
+	}
+}
+
+//! Use the normal credential-origin and egress checks. Never follow a URL from a job response.
+std::string BatchRequest(const CompletionOptions &options, const std::string &path, const std::string &body = "",
+                         const std::string &multipart = "") {
+	auto config = ResolveProvider(options);
+	if (config.provider != "openai" || config.base_url.find_first_of("?#") != std::string::npos) {
+		throw InvalidInputException("Batch jobs require the OpenAI API base URL");
+	}
+	auto url = config.base_url + path;
+	EnforceAllowedHost(url, options);
+	auto headers = RequestHeaders(config, url, options);
+	if (!multipart.empty()) {
+		headers[0] = "Content-Type: multipart/form-data; boundary=" + multipart;
+	}
+	if (!body.empty() && BudgetLimit(options.client_context) >= 0) {
+		throw InvalidInputException("Asynchronous submission is disabled under duckdb_ai_budget_usd");
+	}
+	auto limits = QueryRequestLimits::Get(options.client_context);
+	ProviderRequestGuard guard(options, 0, limits.get());
+	auto timeout = TimeoutSeconds(options);
+	{
+		auto &state = RuntimeState(options);
+		std::lock_guard<std::mutex> lock(state.usage_mutex);
+		state.usage_totals.request_attempts++;
+	}
+	auto response = HttpPost(url, body, headers, timeout, false, 0, 0, options.client_context,
+	                         ConnectTimeoutSeconds(options, timeout), body.empty());
+	if (response.status < 200 || response.status >= 300) {
+		throw IOException("%s", ProviderErrorDetail(config, response));
+	}
+	return response.body;
+}
+
+YyjsonDocPtr ReadBatchObject(const std::string &body) {
+	std::string error;
+	auto doc = ReadYyjsonDocument(body, error);
+	if (!doc || !duckdb_yyjson::yyjson_is_obj(duckdb_yyjson::yyjson_doc_get_root(doc.get()))) {
+		throw IOException("Invalid batch response object");
+	}
+	return doc;
+}
+
+} // namespace
+
+std::string UploadBatch(const CompletionOptions &options, const std::string &jsonl) {
+	// All user text has already been JSON escaped. It cannot introduce CRLF delimiters.
+	const std::string boundary = "DuckDB-AI-Batch-JSONL";
+	auto body = "--" + boundary + "\r\nContent-Disposition: form-data; name=\"purpose\"\r\n\r\nbatch\r\n--" + boundary +
+	            "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"batch.jsonl\"\r\nContent-Type: "
+	            "application/jsonl\r\n\r\n" +
+	            jsonl + "\r\n--" + boundary + "--\r\n";
+	auto doc = ReadBatchObject(BatchRequest(options, "/files", body, boundary));
+	std::string id;
+	YyjsonDirectString(duckdb_yyjson::yyjson_doc_get_root(doc.get()), "id", id);
+	CheckRemoteID(id);
+	return id;
+}
+
+std::string FindBatch(const CompletionOptions &options, const std::string &file_id) {
+	// Recovery after an ambiguous create. Only accept one match on the recent page.
+	// Never guess from model, timestamps or ordering, and never retry creation here.
+	CheckRemoteID(file_id);
+	auto doc = ReadBatchObject(BatchRequest(options, "/batches?limit=100"));
+	auto data = YyjsonObjectGet(duckdb_yyjson::yyjson_doc_get_root(doc.get()), "data");
+	size_t index, count;
+	duckdb_yyjson::yyjson_val *item;
+	std::string match;
+	yyjson_arr_foreach(data, index, count, item) {
+		std::string input_file;
+		if (YyjsonDirectString(item, "input_file_id", input_file) && input_file == file_id) {
+			if (!match.empty()) {
+				throw IOException(
+				    "Multiple jobs use this input file. Specify remote_id after checking provider status");
+			}
+			YyjsonDirectString(item, "id", match);
+			CheckRemoteID(match);
+		}
+	}
+	if (match.empty()) {
+		throw IOException("No recent batch matches this input file. Check provider status before supplying remote_id");
+	}
+	return match;
+}
+
+BatchState OpenBatch(const CompletionOptions &options, const std::string &file_id, bool embedding,
+                     const std::string &id) {
+	CheckRemoteID(file_id);
+	std::string endpoint = embedding ? "/v1/embeddings" : "/v1/chat/completions";
+	std::string response;
+	if (id.empty()) {
+		response = BatchRequest(options, "/batches",
+		                        "{\"input_file_id\":\"" + file_id + "\",\"endpoint\":\"" + endpoint +
+		                            "\",\"completion_window\":\"24h\"}");
+	} else {
+		CheckRemoteID(id);
+		response = BatchRequest(options, "/batches/" + id);
+	}
+	auto doc = ReadBatchObject(response);
+	auto root = duckdb_yyjson::yyjson_doc_get_root(doc.get());
+	BatchState batch;
+	std::string remote_file, remote_endpoint;
+	YyjsonDirectString(root, "id", batch.id);
+	CheckRemoteID(batch.id);
+	if ((!id.empty() && id != batch.id) || !YyjsonDirectString(root, "status", batch.status) || batch.status.empty() ||
+	    !YyjsonDirectString(root, "input_file_id", remote_file) || remote_file != file_id ||
+	    !YyjsonDirectString(root, "endpoint", remote_endpoint) || remote_endpoint != endpoint) {
+		throw IOException("Batch does not match the saved job, input file or endpoint");
+	}
+	auto read_file = [&](const char *name, std::string &target) {
+		auto value = YyjsonObjectGet(root, name);
+		if (value && !duckdb_yyjson::yyjson_is_null(value)) {
+			YyjsonDirectString(root, name, target);
+			CheckRemoteID(target);
+		}
+	};
+	read_file("output_file_id", batch.output_file);
+	read_file("error_file_id", batch.error_file);
+	return batch;
+}
+
+std::vector<BatchAnswer> DownloadBatch(const CompletionOptions &options, const BatchState &batch, bool embedding) {
+	auto config = ResolveProvider(options);
+	std::vector<BatchAnswer> answers;
+	for (auto file : {&batch.output_file, &batch.error_file}) {
+		if (file->empty()) {
+			continue;
+		}
+		CheckRemoteID(*file);
+		std::istringstream lines(BatchRequest(options, "/files/" + *file + "/content"));
+		std::string line;
+		while (std::getline(lines, line)) {
+			ThrowIfClientInterrupted(options.client_context);
+			if (line.empty() || line == "\r") {
+				continue;
+			}
+			auto doc = ReadBatchObject(line);
+			auto root = duckdb_yyjson::yyjson_doc_get_root(doc.get());
+			BatchAnswer answer;
+			if (!YyjsonDirectString(root, "custom_id", answer.id) || answer.id.empty()) {
+				throw IOException("Batch result has no custom_id");
+			}
+			auto response = YyjsonObjectGet(root, "response");
+			auto body = YyjsonObjectGet(response, "body");
+			auto error = YyjsonObjectGet(root, "error");
+			auto status = YyjsonIntegerOrMissing(response, "status_code");
+			if ((error && !duckdb_yyjson::yyjson_is_null(error)) || status < 200 || status >= 300) {
+				if (!YyjsonDirectString(error, "message", answer.error)) {
+					YyjsonDirectString(YyjsonObjectGet(body, "error"), "message", answer.error);
+				}
+				answer.error = answer.error.empty() ? "Batch item failed" : ErrorBodySnippet(config, answer.error);
+			} else if (!duckdb_yyjson::yyjson_is_obj(body)) {
+				throw IOException("Batch result has no response body");
+			} else {
+				if (embedding) {
+					auto vectors = ParseEmbeddingArrays(config, body, 1);
+					if (vectors.size() != 1 || vectors.front().empty()) {
+						throw IOException("Invalid batch embedding");
+					}
+					answer.embedding = std::move(vectors.front());
+				} else {
+					auto choice = YyjsonArrayGet(YyjsonObjectGet(body, "choices"), 0);
+					std::string finish;
+					YyjsonDirectString(choice, "finish_reason", finish);
+					if ((!finish.empty() && finish != "stop") ||
+					    !YyjsonDirectString(YyjsonObjectGet(choice, "message"), "content", answer.value) ||
+					    answer.value.empty()) {
+						answer.error = "Missing or incomplete batch completion";
+					}
+				}
+			}
+			answers.push_back(std::move(answer));
+		}
+	}
+	return answers;
 }
 
 std::string ControlPlaneRequest(const std::string &path, const std::string &payload, const CompletionOptions &options) {
