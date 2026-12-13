@@ -317,6 +317,27 @@ std::string ControlPlaneRequest(const std::string &path, const std::string &payl
 int64_t EffectiveMaxConcurrentRequests(const CompletionOptions &options);
 //! Initialize provider runtime dependencies such as libcurl.
 void InitializeProviderRuntime();
+
+//! OpenAI Batch operations never retry a submission. Remote IDs are opaque path segments.
+struct BatchState {
+	std::string id;
+	std::string status;
+	std::string output_file;
+	std::string error_file;
+};
+
+struct BatchAnswer {
+	std::string id;
+	std::string value;
+	std::vector<double> embedding;
+	std::string error;
+};
+
+std::string UploadBatch(const CompletionOptions &options, const std::string &jsonl);
+BatchState OpenBatch(const CompletionOptions &options, const std::string &file_id, bool embedding,
+                     const std::string &id);
+std::vector<BatchAnswer> DownloadBatch(const CompletionOptions &options, const BatchState &batch, bool embedding);
+
 //! Attach per-database provider runtime state before provider calls run on worker threads.
 void AttachProviderRuntimeState(CompletionOptions &options, ClientContext &context);
 //! Return a snapshot of the bounded in-process usage buffer.

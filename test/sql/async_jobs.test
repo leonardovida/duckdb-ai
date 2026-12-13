@@ -1,0 +1,66 @@
+# name: test/sql/async_jobs.test
+# description: Stage OpenAI jobs without touching a provider
+# group: [sql]
+
+require ai
+
+statement ok
+SET allow_persistent_secrets = false;
+
+statement ok
+SET enable_external_access = false;
+
+statement ok
+PRAGMA ai_batch_init;
+
+statement ok
+INSERT INTO main.ai_batch_jobs (job_key, model, task, inputs)
+SELECT 'nightly', 'gpt-6-luna', 'completion',
+       list(struct_pack(custom_id := i::VARCHAR, input := 'Brief ' || i) ORDER BY i)
+FROM range(10) t(i);
+
+statement ok
+PRAGMA ai_batch_init;
+
+query TII
+SELECT status, submitted_rows, imported FROM ai_batch_status() WHERE job_key='nightly';
+----
+staged	10	false
+
+query III
+SELECT (SELECT count(*) FROM ai_batch_results('nightly')),
+       (SELECT count(*) FROM ai_batch_retry('nightly')),
+       (SELECT request_attempts FROM ai_usage_totals());
+----
+0	0	0
+
+statement error
+INSERT INTO main.ai_batch_jobs SELECT * FROM main.ai_batch_jobs;
+----
+Duplicate key
+
+statement error
+INSERT INTO main.ai_batch_jobs (job_key,model,task,inputs) VALUES ('empty','m','embedding',[]);
+----
+CHECK constraint
+
+statement error
+INSERT INTO main.ai_batch_jobs (job_key,model,task,inputs)
+VALUES ('wrong','m','decision',[{custom_id:'1',input:'text'}]);
+----
+CHECK constraint
+
+statement error
+SELECT * FROM ai_batch_resume('nightly');
+----
+No submitted batch ID
+
+statement error
+SELECT * FROM ai_batch_submit('nightly', secret:='does_not_exist');
+----
+was not found
+
+query I
+SELECT request_attempts FROM ai_usage_totals();
+----
+0

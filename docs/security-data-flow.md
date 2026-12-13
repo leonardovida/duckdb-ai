@@ -85,6 +85,7 @@ For a shared server, such as one serving remote clients over Quack, see
 | `ai_complete`, `ai_try_complete`, `ai_complete_json`, `ai_rerank`, task wrappers, aggregates, and SQL assistant functions | Prompt text, configured system prompt, model name, response-format hints, and provider options needed by the selected provider API. |
 | `ai_complete_record`, `ai_extract_record`, `ai_complete_json` | Prompt or row text plus the supplied JSON Schema. |
 | `ai_decide`, `ai_jev`, and `ai_classify`/`ai_filter` with `typesafe` | Row text in `input`, `state` or the question record, plus labels, descriptions and instructions. TypeSafe batches up to 32 rows per request. Other providers receive one row by default. With `pack_rows := true`, every question shares the input records. Never pack across tenants or security boundaries. |
+| `ai_batch_submit`, `ai_batch_resume` | Submission uploads text and custom IDs, then creates a remote job. Resume sends saved job and file IDs to the configured OpenAI origin. The local job table retains plaintext inputs and results. The provider also retains files according to its own policy. |
 | `ai_provider_call` | The full request body you supply. |
 | `ai_embed`, `ai_similarity`, and optimized classification | Input text to embed and model name. Inputs with the same options are packed by count, estimated tokens, and bytes. `ai_similarity` uses a bounded query-local cache to send each distinct value once across vector chunks. |
 | `ai_redact` with `openai_privacy_filter` | Raw input text and model name to `POST /redact`. |

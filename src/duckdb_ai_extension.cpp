@@ -3,6 +3,7 @@
 #include "ai_extension.hpp"
 #include "duckdb_ai_provider.hpp"
 #include "duckdb_ai_registry.hpp"
+#include "duckdb_ai_jobs.hpp"
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_metrics.hpp"
 #include "duckdb_ai_selection.hpp"
@@ -8273,6 +8274,67 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	}
 }
 
+struct BatchJobBindData : public FunctionData {
+	string key;
+	string secret;
+	string remote_id;
+	bool submit = false;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<BatchJobBindData>(*this);
+	}
+	bool Equals(const FunctionData &other_p) const override {
+		auto &other = other_p.Cast<BatchJobBindData>();
+		return key == other.key && secret == other.secret && remote_id == other.remote_id && submit == other.submit;
+	}
+};
+
+template <bool SUBMIT>
+unique_ptr<FunctionData> BatchJobBind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                      vector<Identifier> &names) {
+	auto data = make_uniq<BatchJobBindData>();
+	data->submit = SUBMIT;
+	data->key = RequiredTableStringInput(input, 0, "job_key", SUBMIT ? "ai_batch_submit" : "ai_batch_resume");
+	for (auto &pair : input.named_parameters) {
+		if (pair.second.IsNull() || StringValue::Get(pair.second).empty()) {
+			throw BinderException("Batch options require nonempty strings");
+		}
+		auto &target = LowerAscii(pair.first) == "secret" ? data->secret : data->remote_id;
+		target = StringValue::Get(pair.second);
+	}
+	AddTableColumns(types, names,
+	                {{"job_key", LogicalType::VARCHAR},
+	                 {"batch_id", LogicalType::VARCHAR},
+	                 {"status", LogicalType::VARCHAR},
+	                 {"imported", LogicalType::BOOLEAN}});
+	return std::move(data);
+}
+
+void BatchJobFunction(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
+	auto &scan = input.global_state->Cast<AiClearUsageScanData>();
+	if (scan.emitted) {
+		return;
+	}
+	scan.emitted = true;
+	auto &data = input.bind_data->Cast<BatchJobBindData>();
+	duckdb_ai::CompletionOptions options;
+	ApplySettings(context, options);
+	options.provider = "openai";
+	options.explicit_provider = true;
+	options.explicit_model = true;
+	options.base_url.clear();
+	options.secret_name = data.secret;
+	duckdb_ai::AttachProviderRuntimeState(options, context);
+	ApplyAiProviderSecret(context, options);
+	duckdb_ai::BatchCheckpoint job(context, data.key);
+	job.Execute(options, data.submit, data.remote_id);
+	output.data[0].SetValue(0, Value(data.key));
+	output.data[1].SetValue(0, Value(job.batch_id));
+	output.data[2].SetValue(0, Value(job.status));
+	output.data[3].SetValue(0, Value::BOOLEAN(job.imported));
+	output.SetChildCardinality(1);
+}
+
 void ControlPlaneFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
 	auto &state = data_p.global_state->Cast<AiClearUsageScanData>();
 	if (state.emitted) {
@@ -10089,6 +10151,10 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
      "SELECT * FROM ai_models();"},
     {"ai_model_prices", "Table function: the built-in per-model token prices used for cost estimates.",
      "SELECT * FROM ai_model_prices() WHERE provider = 'openai';"},
+    {"ai_batch_submit", "Uploads a staged OpenAI Batch job and checkpoints its remote ID.",
+     "SELECT * FROM ai_batch_submit('nightly');"},
+    {"ai_batch_resume", "Polls a saved batch once and imports available terminal results by custom ID.",
+     "SELECT * FROM ai_batch_resume('nightly');"},
     {"ai_provision_endpoint",
      "Table function: dry-runs provisioning of a model serving endpoint, or submits it with dry_run := false.",
      "SELECT * FROM ai_provision_endpoint('support_model');"},
@@ -10846,6 +10912,17 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterDocumentedFunction(
 	    loader, TableFunction("ai_model_catalog", {}, AiModelCatalogFunction, AiModelCatalogBind, AiModelCatalogInit));
 	RegisterDocumentedFunction(loader, TableFunction("ai_models", {}, AiModelsFunction, AiModelsBind, AiModelsInit));
+	duckdb_ai::RegisterJobStorage(loader);
+	for (auto submit : {true, false}) {
+		auto job = TableFunction(submit ? "ai_batch_submit" : "ai_batch_resume", {LogicalType::VARCHAR},
+		                         BatchJobFunction, submit ? BatchJobBind<true> : BatchJobBind<false>, AiClearUsageInit);
+		AddNamedParameter(job, "secret", LogicalType::VARCHAR);
+		if (!submit) {
+			AddNamedParameter(job, "remote_id", LogicalType::VARCHAR);
+		}
+		RegisterDocumentedFunction(loader, std::move(job));
+	}
+
 	auto ai_provision_endpoint = TableFunction("ai_provision_endpoint", {LogicalType::VARCHAR}, ControlPlaneFunction,
 	                                           ProvisionEndpointBind, AiClearUsageInit);
 	AddNamedParameter(ai_provision_endpoint, "dry_run", LogicalType::BOOLEAN);

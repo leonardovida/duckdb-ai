@@ -107,6 +107,12 @@ FROM ai_usage();
 | `ai_prompt_eval(name, revision)` | Table macro | Prepare an evaluation dataset without inference. |
 | `ai_secrets()` | Table | Lists configured `duckdb_ai` secrets with credentials redacted. |
 | `ai_models()` | Table | Lists safe external-model metadata and validation status. |
+| `PRAGMA ai_batch_init` | Pragma | Create a persistent job table for OpenAI Batch. |
+| `ai_batch_submit(job_key[, ...])` | Table | Upload and submit a staged job. |
+| `ai_batch_status()` | Table macro | Inspect checkpoints offline. |
+| `ai_batch_resume(job_key[, ...])` | Table | Poll once and import terminal results. |
+| `ai_batch_results(job_key)` | Table macro | Read typed saved results by source ID. |
+| `ai_batch_retry(job_key)` | Table macro | Prepare failed inputs for a new job. |
 | `ai_provision_endpoint(profile[, ...])` | Table | Dry-runs or explicitly submits guarded asynchronous endpoint provisioning. |
 | `ai_endpoint_status(operation_id)` | Table | Returns the current normalized endpoint operation status. |
 | `ai_deprovision_endpoint(profile)` | Table | Explicitly submits asynchronous endpoint deprovisioning. |
@@ -1825,6 +1831,120 @@ FROM ai_model_prices();
 Result columns: `provider`, `model`, `operation`,
 `input_token_price_per_million`, `output_token_price_per_million`,
 `source_url`, `source_note`, `last_reviewed`
+
+## Asynchronous OpenAI batches
+
+Use a **file-backed DuckDB database** for jobs you want to resume in a new
+process. Staging and inspection are local. Submission uploads a JSONL file
+and starts a potentially billable [OpenAI Batch job](https://developers.openai.com/api/docs/guides/batch/).
+Use a Batch-compatible chat or embedding model. This API has a 24-hour
+completion window and can deliver partial results. The extension supports
+one text input per request. Typed decisions use [synchronous packing](#ai_decidestate-questions-).
+
+#### `PRAGMA ai_batch_init`
+
+Create `main.ai_batch_jobs` in the current database if absent. Returns no
+rows. Use ordinary SQL to stage a bounded list of inputs with unique,
+nonempty VARCHAR IDs. Make a separate job per model and task. Allowed
+tasks are `completion` and `embedding`.
+
+```sql
+PRAGMA ai_batch_init;
+INSERT INTO main.ai_batch_jobs (job_key, model, task, inputs)
+SELECT 'nightly', 'gpt-6-luna', 'completion',
+       list(struct_pack(custom_id := ticket_id::VARCHAR,
+                        input := 'Summarize: ' || body) ORDER BY ticket_id)
+FROM (SELECT ticket_id, body FROM tickets
+      WHERE body IS NOT NULL ORDER BY ticket_id LIMIT 1000)
+HAVING count(*) > 0;
+```
+
+Staged inputs and imported results are plaintext. Keep job keys unique
+and restrict access to this table. Never put secrets in row IDs or prompts.
+The provider limit is 50,000 requests and 200 MB per input file. Leave
+room for the result file, especially for large embedding vectors. Each
+download respects `DUCKDB_AI_MAX_RESPONSE_BYTES` (64 MiB by default).
+The job and its results must fit in memory. Split large runs into multiple
+bounded jobs.
+
+#### `ai_batch_submit(job_key[, secret := ...])`
+
+Use an OpenAI secret or the process's `OPENAI_API_KEY`. Run submission and
+resume in autocommit mode against a trusted database. Each operation commits
+checkpoints on a separate connection so closing the client cannot roll back
+a saved remote ID. The caller's later SQL errors cannot undo those writes.
+A competing submission can upload a spare file. Only the winner of the
+checkpoint update creates a remote job.
+
+```sql
+SELECT * FROM ai_batch_submit('nightly');
+```
+
+Returns one row with `job_key VARCHAR`, `batch_id VARCHAR`, `status VARCHAR`
+and `imported BOOLEAN`. A second submission of a known job returns its
+checkpoint. Submission needs two HTTP attempts. An enabled
+`duckdb_ai_budget_usd` blocks it, since the provider processes and bills the
+job independently. Transport attempts count toward the query limit.
+Remote tokens and charges are outside the synchronous usage ledger.
+
+#### `ai_batch_status()`
+
+Inspect saved state locally, without polling.
+
+```sql
+SELECT job_key, batch_id, status, submitted_rows, imported, failed_rows
+FROM ai_batch_status();
+```
+
+One row per job also includes `model`, `task`, `input_file_id`,
+`config_hash` and `updated_at`. The hash covers the model, task and ordered
+inputs. Counts describe staged rows and imported failures. Failed rows are
+unknown until import.
+
+#### `ai_batch_resume(job_key[, secret := ...][, remote_id := ...])`
+
+Poll once, using the same account and API base URL as the submitter. Run
+again later if the provider is still processing. Completed, failed,
+expired or cancelled jobs import available output and error files together.
+A repeated resume after import reads the checkpoint without another poll.
+
+```sql
+SELECT * FROM ai_batch_resume('nightly');
+```
+
+Returns the same four columns as submission. If a submission response was
+lost, the checkpoint can show `submitting` with an input file ID and no
+batch ID. Find the matching job in the provider account and pass
+`remote_id := 'batch_...'`. The file ID and endpoint must match.
+The extension never retries creation automatically. If you have confirmed
+that no remote job exists, stage a new key. Check provider file retention
+and remove unused uploads according to your data policy.
+
+#### `ai_batch_results(job_key)`
+
+Read the imported rows, joined by ID regardless of file order.
+
+```sql
+SELECT custom_id, value, embedding, error FROM ai_batch_results('nightly')
+ORDER BY custom_id;
+```
+
+Returns `job_key`, `batch_id`, `custom_id`, `value`, `embedding`, `error`,
+`provider` and `model`. All are VARCHAR except `embedding DOUBLE[]`.
+Failures have NULL values. Missing IDs get an error. Duplicate or unexpected
+IDs abort the import and leave the job available for another resume.
+
+#### `ai_batch_retry(job_key)`
+
+Prepare only the failed or missing inputs. This returns one row with
+`model VARCHAR`, `task VARCHAR` and `inputs STRUCT(custom_id VARCHAR, input VARCHAR)[]`,
+or no rows if there is nothing to retry. The following statement stages
+work locally. Submit the new key separately after checking the errors.
+
+```sql
+INSERT INTO main.ai_batch_jobs (job_key, model, task, inputs)
+SELECT 'nightly-retry-1', * FROM ai_batch_retry('nightly');
+```
 
 ## Named options
 
