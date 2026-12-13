@@ -446,7 +446,10 @@ struct PromptSchemaOptions {
 	vector<std::string> include_tables;
 	vector<std::string> exclude_tables;
 	int64_t sample_rows = 0;
+	std::string dbt_manifest_json;
 };
+
+void ApplyDbtManifestOption(PromptSchemaOptions &options, const Value &value, const std::string &function_name);
 
 struct PromptSchemaBindData : public FunctionData {
 	explicit PromptSchemaBindData(PromptSchemaOptions options_p) : options(std::move(options_p)) {
@@ -462,7 +465,8 @@ struct PromptSchemaBindData : public FunctionData {
 		auto &other = other_p.Cast<PromptSchemaBindData>();
 		return options.include_tables == other.options.include_tables &&
 		       options.exclude_tables == other.options.exclude_tables &&
-		       options.sample_rows == other.options.sample_rows;
+		       options.sample_rows == other.options.sample_rows &&
+		       options.dbt_manifest_json == other.options.dbt_manifest_json;
 	}
 };
 
@@ -805,6 +809,7 @@ struct AiPromptSqlBindData : public FunctionData {
 		       schema_options.include_tables == other.schema_options.include_tables &&
 		       schema_options.exclude_tables == other.schema_options.exclude_tables &&
 		       schema_options.sample_rows == other.schema_options.sample_rows &&
+		       schema_options.dbt_manifest_json == other.schema_options.dbt_manifest_json &&
 		       has_schema_context_arg == other.has_schema_context_arg &&
 		       schema_context_index == other.schema_context_index && has_model_arg == other.has_model_arg &&
 		       model_index == other.model_index && has_provider_arg == other.has_provider_arg &&
@@ -3929,12 +3934,21 @@ unique_ptr<FunctionData> AiPromptSqlBind(ClientContext &context, BoundScalarFunc
 			bind_data->schema_options.sample_rows = ReadSampleRowsValue(value, FunctionName(bound_function));
 			continue;
 		}
+		if (alias == "dbt_manifest" || alias == "dbt_manifest_json") {
+			auto value = EvaluateConstantOption(context, *arguments[i], alias, LogicalType::ANY);
+			ApplyDbtManifestOption(bind_data->schema_options, value, FunctionName(bound_function));
+			continue;
+		}
 		if (alias == "fix_attempts") {
 			auto value = EvaluateConstantOption(context, *arguments[i], alias, LogicalType::BIGINT);
 			bind_data->fix_attempts = ReadFixAttemptsValue(value, FunctionName(bound_function));
 			continue;
 		}
 		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
+	}
+	if (!bind_data->schema_options.dbt_manifest_json.empty() &&
+	    (!bind_data->schema_context.empty() || bind_data->has_schema_context_arg)) {
+		throw BinderException("Choose dbt_manifest with include_tables or a custom schema_context");
 	}
 	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::VARCHAR));
 	return std::move(bind_data);
@@ -4871,6 +4885,165 @@ bool MatchesAnyTableSpec(const SchemaTableInfo &table, const vector<TableSpec> &
 	return false;
 }
 
+//! Only identifiers and supported semantic metadata are rendered. Never include
+//! a description, raw SQL expression, or project configuration in the prompt.
+std::string SemanticName(duckdb_yyjson::yyjson_val *object, const char *field) {
+	auto value = SqlJsonString(object, field);
+	if (value.size() > 256 ||
+	    value.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_") !=
+	        std::string::npos) {
+		return "";
+	}
+	return value;
+}
+
+vector<duckdb_yyjson::yyjson_val *> JsonSectionValues(duckdb_yyjson::yyjson_val *section) {
+	vector<duckdb_yyjson::yyjson_val *> values;
+	if (!section) {
+		return values;
+	}
+	if (duckdb_yyjson::yyjson_is_arr(section)) {
+		duckdb_yyjson::yyjson_val *value;
+		size_t index, max;
+		yyjson_arr_foreach(section, index, max, value) {
+			if (duckdb_yyjson::yyjson_is_obj(value)) {
+				values.push_back(value);
+			}
+		}
+	} else if (duckdb_yyjson::yyjson_is_obj(section)) {
+		duckdb_yyjson::yyjson_val *key, *value;
+		size_t index, max;
+		yyjson_obj_foreach(section, index, max, key, value) {
+			if (duckdb_yyjson::yyjson_is_obj(value)) {
+				values.push_back(value);
+			}
+		}
+	}
+	return values;
+}
+
+std::string BuildDbtSemanticContext(const std::string &manifest_json, const vector<SchemaTableInfo> &tables) {
+	auto doc = ParseSqlJson(manifest_json);
+	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+	if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
+		throw BinderException("dbt_manifest must be a valid JSON object");
+	}
+	std::set<std::string> allowed_measures;
+	std::set<std::string> outside_measures;
+	vector<std::string> models;
+	auto entries = [](duckdb_yyjson::yyjson_val *object, const char *key) {
+		return JsonSectionValues(duckdb_yyjson::yyjson_obj_get(object, key));
+	};
+	for (auto entry : entries(root, "semantic_models")) {
+		auto relation = duckdb_yyjson::yyjson_obj_get(entry, "node_relation");
+		auto schema = LowerAscii(SqlJsonString(relation, "schema_name"));
+		auto alias = LowerAscii(SqlJsonString(relation, "alias"));
+		auto database = LowerAscii(SqlJsonString(relation, "database"));
+		// Compare separate components to resolved catalog entries. Suffix matching can
+		// select unrelated tables in attached catalogs or identically named schemas.
+		const SchemaTableInfo *target = nullptr;
+		for (auto &table : tables) {
+			if (table.schema_path.size() > 1 || schema != LowerAscii(table.schema) ||
+			    alias != LowerAscii(table.table) || (!database.empty() && database != LowerAscii(table.catalog))) {
+				continue;
+			}
+			if (target) {
+				throw BinderException("Ambiguous dbt relation. Qualify include_tables with a database and schema");
+			}
+			target = &table;
+		}
+		auto name = SemanticName(entry, "name");
+		if (!target || name.empty()) {
+			for (auto item : entries(entry, "measures")) {
+				outside_measures.insert(SemanticName(item, "name"));
+			}
+			continue;
+		}
+		std::string model = "- model: " + name + " table: " + QualifiedTableName(*target) + "\n";
+		auto append = [&](const char *section, const char *label, bool measure) {
+			vector<std::string> fields;
+			for (auto item : entries(entry, section)) {
+				auto field = SemanticName(item, "name");
+				if (field.empty()) {
+					continue;
+				}
+				if (measure) {
+					allowed_measures.insert(field);
+				}
+				auto kind = SemanticName(item, measure ? "agg" : "type");
+				auto expr = SemanticName(item, "expr");
+				if (!kind.empty()) {
+					field += " [" + kind + "]";
+				}
+				for (auto &column : target->columns) {
+					if (!expr.empty() && LowerAscii(column.name) == LowerAscii(expr)) {
+						field += " column=" + QuoteSqlIdentifier(column.name);
+						break;
+					}
+				}
+				fields.push_back(std::move(field));
+			}
+			if (!fields.empty()) {
+				std::sort(fields.begin(), fields.end());
+				model += "  " + std::string(label) + ": " + StringUtil::Join(fields, ", ") + "\n";
+			}
+		};
+		append("entities", "join_keys", false);
+		append("dimensions", "dimensions", false);
+		append("measures", "measures", true);
+		models.push_back(std::move(model));
+	}
+	if (models.empty()) {
+		throw BinderException("dbt_manifest has no semantic model for the explicitly allowed tables");
+	}
+	vector<std::string> metrics;
+	for (auto entry : entries(root, "metrics")) {
+		auto params = duckdb_yyjson::yyjson_obj_get(entry, "type_params");
+		auto name = SemanticName(entry, "name");
+		auto kind = SemanticName(entry, "type");
+		if (!params || !duckdb_yyjson::yyjson_is_obj(params) || name.empty() || (!kind.empty() && kind != "simple")) {
+			continue;
+		}
+		auto measure = SemanticName(duckdb_yyjson::yyjson_obj_get(params, "measure"), "name");
+		if (measure.empty() || !allowed_measures.count(measure) || outside_measures.count(measure)) {
+			continue;
+		}
+		// Exclude composite metrics and filters that cannot be represented faithfully.
+		auto present = [](duckdb_yyjson::yyjson_val *obj, const char *key) {
+			auto field = duckdb_yyjson::yyjson_obj_get(obj, key);
+			return field && !duckdb_yyjson::yyjson_is_null(field) &&
+			       !(duckdb_yyjson::yyjson_is_arr(field) && duckdb_yyjson::yyjson_arr_size(field) == 0);
+		};
+		if (present(params, "metrics") || present(params, "input_measures") || present(entry, "filter") ||
+		    present(duckdb_yyjson::yyjson_obj_get(params, "measure"), "filter") || present(params, "expr") ||
+		    present(params, "numerator") || present(params, "denominator")) {
+			continue;
+		}
+		metrics.push_back("- metric: " + name + " measure=" + measure + "\n");
+	}
+	std::sort(models.begin(), models.end());
+	std::sort(metrics.begin(), metrics.end());
+	return "dbt semantic context\n" + StringUtil::Join(models, "") + StringUtil::Join(metrics, "");
+}
+
+std::string ManifestJsonFromValue(const Value &value_p, const std::string &function_name) {
+	if (value_p.IsNull()) {
+		throw BinderException("%s option \"dbt_manifest\" must not be NULL", function_name);
+	}
+	std::string manifest = IsNestedValue(value_p) ? DuckValueToJson(value_p) : ValueToOptionalString(value_p);
+	if (manifest.empty()) {
+		throw BinderException("%s option \"dbt_manifest\" must not be empty", function_name);
+	}
+	return manifest;
+}
+
+void ApplyDbtManifestOption(PromptSchemaOptions &options, const Value &value, const std::string &function_name) {
+	if (!options.dbt_manifest_json.empty()) {
+		throw BinderException("%s dbt_manifest cannot be supplied more than once", function_name);
+	}
+	options.dbt_manifest_json = ManifestJsonFromValue(value, function_name);
+}
+
 std::string TableCreateSql(TableCatalogEntry &table) {
 	auto table_info = table.GetInfo();
 	table_info->StripCatalogQualification();
@@ -5009,6 +5182,10 @@ std::string BuildTableSampleHint(const SchemaTableInfo &table, int64_t sample_ro
 
 std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaOptions &options,
                                      bool allow_actual_samples = false) {
+	auto semantic = !options.dbt_manifest_json.empty();
+	if (semantic && options.include_tables.empty()) {
+		throw BinderException("dbt_manifest requires explicit include_tables to limit semantic context");
+	}
 	auto include_specs = ParseTableSpecs(options.include_tables, "include_tables");
 	auto exclude_specs = ParseTableSpecs(options.exclude_tables, "exclude_tables");
 	auto current_database = DatabaseManager::GetDefaultDatabase(context).GetIdentifierName();
@@ -5039,7 +5216,9 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 				return;
 			}
 			info.comment = ValueToOptionalString(table.comment);
-			info.sql = TableCreateSql(table);
+			if (!semantic) {
+				info.sql = TableCreateSql(table);
+			}
 			info.estimated_rows = EstimatedRows(context, table);
 			info.columns = ExtractSchemaColumns(table);
 			TryCollectSampleRows(context, table, info, options.sample_rows, allow_actual_samples);
@@ -5059,16 +5238,27 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 
 	std::ostringstream out;
 	out.imbue(std::locale::classic());
+	if (semantic) {
+		for (auto &include : include_specs) {
+			auto matches = std::count_if(tables.begin(), tables.end(), [&](const SchemaTableInfo &table) {
+				return MatchesTableSpec(table, include);
+			});
+			if (matches > 1) {
+				throw BinderException("Ambiguous dbt relation. Qualify include_tables with a database and schema");
+			}
+		}
+		out << BuildDbtSemanticContext(options.dbt_manifest_json, tables);
+	}
 	out << "DuckDB schema context\n";
 	out << "Current database: " << QuoteSqlIdentifier(current_database) << "\n";
-	if (!options.include_tables.empty()) {
+	if (!semantic && !options.include_tables.empty()) {
 		out << "Included tables:";
 		for (auto &include_table : options.include_tables) {
 			out << " " << include_table;
 		}
 		out << "\n";
 	}
-	if (!options.exclude_tables.empty()) {
+	if (!semantic && !options.exclude_tables.empty()) {
 		out << "Excluded tables:";
 		for (auto &exclude_table : options.exclude_tables) {
 			out << " " << exclude_table;
@@ -5086,23 +5276,27 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 	out << "Tables:\n";
 	for (auto &table : tables) {
 		out << "- table: " << QualifiedTableName(table) << "\n";
-		if (!table.comment.empty()) {
+		if (!semantic && !table.comment.empty()) {
 			out << "  comment: " << table.comment << "\n";
 		}
 		if (table.estimated_rows >= 0) {
 			out << "  estimated_rows: " << table.estimated_rows << "\n";
 		}
-		out << "  create_sql: " << table.sql << "\n";
+		// A dbt manifest path supplies semantic metadata, so keep the provider request free of
+		// catalog DDL and manifest SQL. The table name and typed columns remain available.
+		if (!semantic) {
+			out << "  create_sql: " << table.sql << "\n";
+		}
 		out << "  columns:\n";
 		for (auto &column : table.columns) {
 			out << "  - " << QuoteSqlIdentifier(column.name) << " " << column.type;
 			if (!column.nullable) {
 				out << " NOT NULL";
 			}
-			if (!column.default_value.empty()) {
+			if (!semantic && !column.default_value.empty()) {
 				out << " DEFAULT " << column.default_value;
 			}
-			if (!column.comment.empty()) {
+			if (!semantic && !column.comment.empty()) {
 				out << " -- " << column.comment;
 			}
 			out << "\n";
@@ -5117,7 +5311,9 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 				out << "\n";
 			}
 		} else {
-			out << BuildTableSampleHint(table, options.sample_rows);
+			if (!semantic) {
+				out << BuildTableSampleHint(table, options.sample_rows);
+			}
 			if (!table.sample_error.empty()) {
 				out << "  sample_error: " << NormalizeSampleValue(table.sample_error) << "\n";
 			}
@@ -6364,6 +6560,10 @@ void ApplyPromptQueryValueOption(duckdb_ai::CompletionOptions &options, std::str
 		schema_options.sample_rows = ReadSampleRowsValue(value, "ai_query_data");
 		return;
 	}
+	if (name == "dbt_manifest" || name == "dbt_manifest_json") {
+		ApplyDbtManifestOption(schema_options, value, "ai_query_data");
+		return;
+	}
 	if (!ApplyCompletionValueOption(options, "ai_query_data", name, value_p, true, false)) {
 		throw BinderException("Unsupported ai_query_data option \"%s\"", name);
 	}
@@ -6507,6 +6707,9 @@ unique_ptr<TableRef> PromptQueryBindReplace(ClientContext &context, TableFunctio
 	for (auto &named_parameter : input.named_parameters) {
 		ApplyPromptQueryValueOption(options, schema_context, schema_options, fix_attempts,
 		                            LowerAscii(named_parameter.first), named_parameter.second);
+	}
+	if (!schema_options.dbt_manifest_json.empty() && !schema_context.empty()) {
+		throw BinderException("Choose dbt_manifest with include_tables or a custom schema_context");
 	}
 	if (schema_context.empty()) {
 		schema_context = BuildPromptSchemaContext(context, schema_options);
@@ -6716,6 +6919,10 @@ PromptSchemaOptions PromptSchemaOptionsFromInput(TableFunctionBindInput &input) 
 		}
 		if (name == "sample_rows") {
 			options.sample_rows = ReadSampleRowsValue(named_parameter.second, "ai_schema_prompt");
+			continue;
+		}
+		if (name == "dbt_manifest" || name == "dbt_manifest_json") {
+			ApplyDbtManifestOption(options, named_parameter.second, "ai_schema_prompt");
 			continue;
 		}
 		throw BinderException("Unsupported ai_schema_prompt option \"%s\"", name);
@@ -10440,6 +10647,8 @@ void AddPromptSchemaNamedParameters(TableFunction &function) {
 	AddNamedParameter(function, "include_tables", LogicalType::ANY);
 	AddNamedParameter(function, "exclude_tables", LogicalType::ANY);
 	AddNamedParameter(function, "sample_rows", LogicalType::BIGINT);
+	AddNamedParameter(function, "dbt_manifest", LogicalType::ANY);
+	AddNamedParameter(function, "dbt_manifest_json", LogicalType::ANY);
 }
 
 void AddAiRecordNamedParameters(TableFunction &function) {
@@ -10521,6 +10730,8 @@ void RegisterPromptQueryFunction(ExtensionLoader &loader, const std::string &nam
 		TableFunction function(arguments, nullptr, nullptr);
 		function.bind_replace = PromptQueryBindReplace;
 		AddPromptQueryNamedParameters(function);
+		AddNamedParameter(function, "dbt_manifest", LogicalType::ANY);
+		AddNamedParameter(function, "dbt_manifest_json", LogicalType::ANY);
 		ai_query_data.AddFunction(std::move(function));
 	}
 	RegisterDocumentedFunction(loader, std::move(ai_query_data));
