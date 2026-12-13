@@ -86,31 +86,26 @@ from all four tables together. Drop or redact the source separately. Avoid
 putting private text in identifiers. `ai_clear_cache()` does not erase
 durable evaluation data.
 
-## Boundary for a future trace pipeline
+## From spans to reviewed cases
 
-Trace collection, sampling and a managed service are separate from this
-implementation. An external collector could write to DuckLake, Iceberg or
-another store. Keep that choice out of model routing.
+The [trace cookbook](cookbooks/trace-evaluations.md) uses three storage
+boundaries. This keeps local use simple and lets a team scale each step
+independently.
 
-1. Store a stable trace and span identity, timestamps, workflow revision,
-   tenant, model, cost, outcome and redacted input reference. Enforce
-   retention, authorization and redaction before any model can receive text.
-2. Deduplicate retries by logical request identity. Sample common requests
-   by frequency and retain rare failures, hard negatives and risky actions
-   in separate slices. Keep an unbiased sample to estimate production rates.
-3. Produce draft references with a pinned, stronger model where useful.
-   Keep the reference model revision, rubric and reviewer identity. Use
-   `label_source = 'model'` until a reviewer or independent system verifies
-   the answer. Never promote the reference model solely by agreement with itself.
-4. Materialize approved cases into the local evaluation database. Carry
-   `case_id` and a conversation-level `group_id` forward. Freeze a holdout
-   before comparing versions. Run the application separately for each
-   candidate, including its tools and retrieval settings, in isolated state.
-5. Present a view of outcomes to `ai_eval_report`. Keep the original trace
-   ID and per-criterion failures for review. A scheduler can run the same SQL
-   a user runs locally. A managed service can add identity, scheduling,
-   notifications and approval workflows without owning the scoring format.
+1. An existing collector writes closed exports. A standalone Python adapter
+   converts allowlisted fields to JSONL. The operator controls the tenant
+   and content opt-in. The extension imports the normalized rows into
+   local DuckDB, DuckLake or an attached writable Iceberg catalog.
+2. SQL samples common or failed questions and deterministic slices of
+   distinct inputs. An explicit reference-model query prepares missing
+   drafts. The DuckDB review queue keeps the original prediction and
+   the independent reviewer decision separate.
+3. Approved cases become a committed local table. The evaluator reuses
+   its existing trial store and quality gates. Whole-agent outcomes still
+   come from an external harness and can use the same SQL reporting layer.
 
-A separate extension becomes worthwhile if trace capture needs its own
-network listener, background workers, dependencies or release cadence.
-The interface between that component and the evaluator can remain SQL.
+Run the SQL with your own scheduler. A managed service can enforce identity,
+job leases, retention, review permissions and deployment approvals over
+these same tables. Keep network listeners and background workers outside
+the database. The extension requires no hosted account. A separate
+collector package can evolve independently of SQL grading and routing.

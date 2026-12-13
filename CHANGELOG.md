@@ -7,6 +7,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+- Import normalized spans from OpenTelemetry exports and sample questions
+  by frequency, failures or stable hash. Prepare reference drafts for
+  review before using approved answers in an evaluation.
+
 - Compare models on reviewed cases with `ai_eval` and route through `ai_auto`.
   Reuse predictions across changes, qualify the finalist on a holdout and
   inspect failures by run, slice and trial. Grade stored agent outcomes

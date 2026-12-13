@@ -26,6 +26,7 @@ const sidebars: SidebarsConfig = {
       items: [
         'cookbooks/support-ticket-data',
         'cookbooks/chain-ai-steps',
+        'cookbooks/trace-evaluations',
         'cookbooks/automatic-evals',
         'cookbooks/evaluate-before-batch',
         'cookbooks/batch-planning',

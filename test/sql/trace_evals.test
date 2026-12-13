@@ -1,0 +1,99 @@
+# name: test/sql/trace_evals.test
+# description: Trace isolation, sampling, review and coverage without an external provider
+# group: [sql]
+
+require ai
+
+statement ok
+CREATE TABLE observations AS SELECT * FROM (VALUES
+ ('a','t1','1',1,1000001,'help','first','repeat','ok',true,1,NULL),
+ ('a','t1','2',2,1000002,'help','second','repeat','error',NULL,2,4),
+ ('a','t2','3',3,1000003,'help','third','repeat','ok',false,2,3),
+ ('a','t3','1',4,1000004,'help',NULL,'rare','ok',NULL,NULL,NULL),
+ ('a','t4','1',5,1000005,'help',NULL,NULL,'ok',NULL,NULL,NULL),
+ ('b','t1','9',6,1000006,'help',NULL,'other tenant','ok',true,1,1),
+ ('a','t1','9',6,1000006,'sales',NULL,'other workflow','ok',true,1,1)
+) t(tenant,trace_id,span_id,start_ns,end_ns,workflow,conversation_hash,input,status,passed,input_tokens,output_tokens);
+
+statement ok
+CREATE VIEW events AS SELECT *, 'v1' AS revision, 'openai' AS provider, 'mock' AS model FROM observations;
+
+query TIIITT
+SELECT input,frequency,failures,labeled,group_id,span_id FROM ai_trace_questions('events','a','help');
+----
+repeat	2	2	2	third	3
+rare	1	0	0	trace:t3	1
+
+query TI
+SELECT input,frequency FROM ai_trace_questions('events','a','help',strategy:='failures',since_ns:=2,until_ns:=3);
+----
+repeat	1
+
+query II
+SELECT count(*), count(DISTINCT case_id) FROM (
+    SELECT * FROM ai_trace_questions('events','a','help',strategy:='uniform',sample_size:=1)
+    UNION ALL SELECT * FROM ai_trace_questions('events','a','help',strategy:='uniform',sample_size:=1)
+);
+----
+2	1
+
+query IIIIRRIII
+SELECT spans,traces,errors,labeled,pass_rate,p95_ms,input_tokens,output_tokens,unmetered
+FROM ai_trace_summary('events','a') WHERE workflow='help';
+----
+5	4	1	2	0.5	1.0	5	7	3
+
+query I
+SELECT count(*) FROM ai_trace_summary('events','a',since_ns:=10,until_ns:=10);
+----
+0
+
+statement error
+SELECT * FROM ai_trace_questions('events','a','help',strategy:='popular');
+----
+common, failures or uniform
+
+statement error
+SELECT * FROM ai_trace_questions('events','a','help',sample_size:=0);
+----
+size 1 to 10000
+
+statement error
+PRAGMA ai_trace_ingest('bad/name','tenant','file.jsonl');
+----
+simple identifiers
+
+statement ok
+PRAGMA ai_init_trace_review;
+
+statement ok
+PRAGMA ai_init_trace_review;
+
+statement ok
+INSERT INTO ai_trace_reviews (draft_id,tenant,workflow,case_id,group_id,trace_id,span_id,input,frequency,failures,
+                              provider,model,reference_revision,instructions,draft)
+VALUES ('d1','a','help','c1','g1','t1','1','repeat',1,0,'local','model','v1','Classify','wrong'),
+       ('d2','b','help','c1','g1','t1','1','other tenant',1,0,'local','model','v1','Classify','private');
+
+query I
+SELECT count(*) FROM ai_trace_cases('a','help','v1');
+----
+0
+
+statement error
+UPDATE ai_trace_reviews SET expected=draft WHERE draft_id='d1';
+----
+CHECK constraint
+
+statement ok
+UPDATE ai_trace_reviews SET reviewer='test', reviewed_at=current_timestamp, expected='correct';
+
+query TTT
+SELECT input,expected,label_source FROM ai_trace_cases('a','help','v1');
+----
+repeat	correct	verified
+
+query I
+SELECT count(*) FROM ai_trace_cases('a','help','v2');
+----
+0
