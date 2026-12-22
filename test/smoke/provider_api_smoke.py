@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Credential-free native API round trips, including tool state and SSE."""
 import json
+import os
 import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -98,7 +99,11 @@ def run(duckdb_path):
                 api := '{api}', base_url := '{endpoint}' {extra}) AS response;
         """
         result = subprocess.run(
-            [str(duckdb_path), "-json", "-bail", "-c", sql], text=True, capture_output=True, timeout=20
+            [str(duckdb_path), "-json", "-bail", "-c", sql],
+            text=True,
+            capture_output=True,
+            timeout=20,
+            env={**os.environ, "DUCKDB_AI_ALLOWED_HOSTS": "127.0.0.1"},
         )
         if fail:
             assert result.returncode != 0, result.stdout

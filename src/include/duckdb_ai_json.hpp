@@ -1,6 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <sstream>
 #include <string>
 
 namespace duckdb {
@@ -52,5 +56,26 @@ inline std::string EscapeJsonString(const std::string &input, bool short_backspa
 }
 
 } // namespace detail
+
+//! Escape text for a provider payload or usage log.
+inline std::string JsonEscape(const std::string &input) {
+	return detail::EscapeJsonString(input, true);
+}
+
+//! Locale-independent JSON number for display. std::to_string would round small values and follow LC_NUMERIC.
+inline std::string JsonDouble(double input) {
+	std::ostringstream out;
+	out.imbue(std::locale::classic());
+	out << std::setprecision(15) << input;
+	return out.str();
+}
+
+//! Like JsonDouble, with enough digits to read back the same value.
+inline std::string JsonDoubleExact(double input) {
+	std::ostringstream out;
+	out.imbue(std::locale::classic());
+	out << std::setprecision(std::numeric_limits<double>::max_digits10) << input;
+	return out.str();
+}
 } // namespace duckdb_ai
 } // namespace duckdb

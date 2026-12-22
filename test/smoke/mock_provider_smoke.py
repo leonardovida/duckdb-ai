@@ -2922,18 +2922,6 @@ def assert_control_plane(output: str):
 
 
 def main():
-    from provider_api_smoke import run as run_provider_api_smoke
-    from jev_provider_smoke import run as run_jev_provider_smoke
-    from jev_typed_smoke import run as run_jev_typed_smoke
-    from repository_regression_smoke import run as run_repository_regression_smoke
-    from repository_pass2_smoke import run as run_repository_pass2_smoke
-    from volatile_offset_smoke import run as run_volatile_offset_smoke
-    from response_lookup_smoke import run as run_response_lookup_smoke
-    from json_escaping_smoke import run as run_json_escaping_smoke
-    from schema_reference_smoke import run as run_schema_reference_smoke
-    from token_budget_smoke import run as run_token_budget_smoke
-    from transport_retry_smoke import run as run_transport_retry_smoke
-
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--duckdb",
@@ -2983,11 +2971,6 @@ def main():
         assert_adaptive_batches(adaptive_batch_output)
         MockProviderHandler.reset()
         run_duckdb_embedding_validation(args.duckdb)
-        run_response_lookup_smoke(args.duckdb)
-        run_json_escaping_smoke(args.duckdb)
-        run_schema_reference_smoke(args.duckdb)
-        run_transport_retry_smoke(args.duckdb)
-        run_token_budget_smoke(args.duckdb)
         usage_distribution_output = run_duckdb_embedding_usage_distribution(args.duckdb, f"http://127.0.0.1:{port}")
         assert_embedding_usage_distribution(usage_distribution_output)
         MockProviderHandler.reset()
@@ -3068,12 +3051,6 @@ def main():
         server.shutdown()
         thread.join(timeout=5)
 
-    run_provider_api_smoke(args.duckdb)
-    run_jev_provider_smoke(args.duckdb)
-    run_jev_typed_smoke(args.duckdb)
-    run_repository_regression_smoke(args.duckdb)
-    run_repository_pass2_smoke(args.duckdb)
-    run_volatile_offset_smoke(args.duckdb)
     print("mock provider smoke passed")
 
 

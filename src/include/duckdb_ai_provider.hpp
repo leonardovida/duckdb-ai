@@ -1,6 +1,9 @@
 #pragma once
 
+#include "duckdb/common/typedefs.hpp"
+
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <string>
 #include <vector>
@@ -256,10 +259,24 @@ struct ModelIdentity {
 };
 ModelIdentity DescribeModel(const CompletionOptions &options);
 
+//! The outcome of resolving a call without making it. Holds the source of the key, never the key.
+struct ProviderCheck {
+	std::string provider;
+	std::string model;
+	std::string base_url;
+	//! secret, environment, missing or not needed.
+	std::string api_key;
+	//! What would stop the call before it is sent, or empty. An unreachable server is not detected.
+	std::string problem;
+};
+ProviderCheck CheckProvider(const CompletionOptions &options);
+
 //! Snapshot non-secret environment defaults into options once for a query bind.
 void SnapshotEnvironmentOptions(CompletionOptions &options);
 //! Normalize provider aliases such as claude -> anthropic and local -> openai_compatible.
 std::string NormalizeProviderName(const std::string &provider);
+//! The message a person should read. DuckDB exceptions serialize to JSON in what(), so use this for stored errors.
+std::string ErrorMessage(const std::exception &ex);
 //! False when JSON text nests deeper than the extension parses safely.
 bool JsonNestingWithinLimit(const std::string &input);
 //! Number of Unicode characters in UTF-8 text, as reported in ai_usage() character counts.

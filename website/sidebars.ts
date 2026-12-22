@@ -6,6 +6,7 @@ const sidebars: SidebarsConfig = {
     'installation',
     'choose-a-function',
     'provider-guides',
+    'troubleshooting',
     'functions',
     {
       type: 'category',

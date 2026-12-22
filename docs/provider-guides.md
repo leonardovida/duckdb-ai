@@ -390,7 +390,9 @@ SELECT ai_embed(
 ```
 
 If Ollama runs on a non-default host, set `OLLAMA_HOST` before starting DuckDB or
-add `BASE_URL 'http://host:11434'` to the secret.
+add `BASE_URL 'http://host:11434'` to the secret. `OLLAMA_HOST` accepts the
+same forms as Ollama itself, such as `192.168.1.5`, `localhost:11500` or
+`0.0.0.0`. A missing port means 11434.
 
 Without a model setting, `provider := 'ollama'` uses `llama3.2`, so pull that
 model or set one as shown. For `ai_decide`, also run `ollama pull nimble`

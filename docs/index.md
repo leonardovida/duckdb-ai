@@ -99,8 +99,10 @@ SELECT function_name, provider, model, elapsed_ms
 FROM ai_usage() WHERE function_name = 'ai_classify';
 ```
 
-If the server refuses a connection, check that Ollama is running and
-`ollama list` shows `llama3.2`. For a hosted endpoint, start a clean session
+If the call fails, `SELECT * FROM ai_config();` shows the provider, model and
+URL in use and anything that is missing. The error message says how to
+continue, and [troubleshooting](troubleshooting.md) covers the common cases.
+For a hosted endpoint, start a clean session
 and follow the [provider guide](provider-guides.md). Hosted requests can
 send your input off the machine and incur charges.
 

@@ -81,6 +81,10 @@ The [provider matrix](docs/provider-guides.md#provider-matrix) covers Anthropic,
 Gemini, Bedrock, OpenRouter, local gateways and other endpoints.
 [Preview requests](docs/index.md#preview-a-request-without-a-model) before sending real data.
 
+**Not working?** `SELECT * FROM ai_config();` shows which provider, model and
+key source each kind of call uses and what is missing, without calling a
+provider (from 0.12.0). See [troubleshooting](docs/troubleshooting.md) for common errors.
+
 ## Choose a workflow
 
 | I want to… | Start with | What I get |

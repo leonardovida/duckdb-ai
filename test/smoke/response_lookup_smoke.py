@@ -56,9 +56,6 @@ def run(duckdb):
         assert len(requests) == 1, requests
         return json.loads(result.stdout)
 
-    def assert_io_error(error, message):
-        assert json.loads(error) == {"exception_type": "IO", "exception_message": message}, error
-
     checks = 0
     try:
         # All five diagnostic fields must keep independent depth-first lookup.
@@ -86,7 +83,7 @@ def run(duckdb):
             )
             expected = prefix + suffix
             assert len(rows) == 1 and rows[0]["response"] is None, rows
-            assert_io_error(rows[0]["error"], expected)
+            assert rows[0]["error"] == expected, rows[0]["error"]
             assert rows[0]["usage_error"] == expected, rows
             checks += 1
 

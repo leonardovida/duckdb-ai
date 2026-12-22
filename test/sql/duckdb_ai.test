@@ -1177,7 +1177,7 @@ SET duckdb_ai_cache_max_entries = 1000001;
 statement error
 SELECT ai_completion_request_json('hello', provider := 'openai');
 ----
-Binder Error: Setting duckdb_ai_cache_max_entries must be between 0 and 1000000, or -1 to disable
+Binder Error: Setting duckdb_ai_cache_max_entries must be between 0 and 1000000, or -1 to use the default
 
 statement ok
 RESET duckdb_ai_cache_max_entries;
@@ -1188,7 +1188,7 @@ SET duckdb_ai_connect_timeout_seconds = 0;
 statement error
 SELECT ai_completion_request_json('hello', provider := 'openai');
 ----
-Binder Error: Setting duckdb_ai_connect_timeout_seconds must be between 1 and 31536000, or -1 to disable
+Binder Error: Setting duckdb_ai_connect_timeout_seconds must be between 1 and 31536000, or -1 to use the default
 
 statement ok
 RESET duckdb_ai_connect_timeout_seconds;
@@ -1199,7 +1199,7 @@ SET duckdb_ai_max_concurrent_requests = 65;
 statement error
 SELECT ai_completion_request_json('hello', provider := 'openai');
 ----
-Binder Error: Setting duckdb_ai_max_concurrent_requests must be between 0 and 64, or -1 to disable
+Binder Error: Setting duckdb_ai_max_concurrent_requests must be between 0 and 64, or -1 to use the default
 
 statement ok
 RESET duckdb_ai_max_concurrent_requests;
@@ -1210,7 +1210,7 @@ SET duckdb_ai_min_request_interval_ms = 60001;
 statement error
 SELECT ai_completion_request_json('hello', provider := 'openai');
 ----
-Binder Error: Setting duckdb_ai_min_request_interval_ms must be between 0 and 60000, or -1 to disable
+Binder Error: Setting duckdb_ai_min_request_interval_ms must be between 0 and 60000, or -1 to use the default
 
 statement ok
 RESET duckdb_ai_min_request_interval_ms;
@@ -1221,7 +1221,7 @@ SET duckdb_ai_token_limit_per_minute = 10000000001;
 statement error
 SELECT ai_completion_request_json('hello', provider := 'openai');
 ----
-Binder Error: Setting duckdb_ai_token_limit_per_minute must be between 0 and 10000000000, or -1 to disable
+Binder Error: Setting duckdb_ai_token_limit_per_minute must be between 0 and 10000000000, or -1 to use the default
 
 statement ok
 RESET duckdb_ai_token_limit_per_minute;

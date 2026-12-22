@@ -28,6 +28,8 @@ DUCKDB="$DUCKDB_BIN -init /dev/null"
 OUT="$ROOT/build/community_docs"
 SNAPSHOT="$ROOT/test/community_docs_snapshot"
 MODE="${1:-generate}"
+# Under a coding agent the DuckDB 2.0 CLI switches to another output format.
+export DUCKDB_AGENT_MODE=0
 
 if [ ! -f "$EXT" ]; then
     echo "error: $EXT not found; run GEN=ninja make release first" >&2
@@ -35,6 +37,12 @@ if [ ! -f "$EXT" ]; then
 fi
 if ! command -v "$DUCKDB_BIN" >/dev/null; then
     echo "error: vanilla duckdb binary not found (set DUCKDB_BIN)" >&2
+    exit 1
+fi
+
+if ! $DUCKDB -unsigned -c "LOAD '$EXT';" >/dev/null; then
+    echo "error: $DUCKDB_BIN cannot load the built extension. Set DUCKDB_BIN to an official duckdb CLI of the" >&2
+    echo "version in the duckdb submodule: https://github.com/duckdb/duckdb/releases" >&2
     exit 1
 fi
 

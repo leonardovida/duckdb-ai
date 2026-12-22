@@ -9,7 +9,7 @@
 ```sh
 GEN=ninja make release
 GEN=ninja make test
-python3 test/smoke/mock_provider_smoke.py
+GEN=ninja make smoke
 ```
 
 ## Notes
