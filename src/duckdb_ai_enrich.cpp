@@ -430,8 +430,9 @@ private:
 	LogicalType value_type;
 	bool target_exists = false;
 
-	//! Guards db and everything below while lanes run.
-	std::mutex mutex;
+	//! Guards db and everything below while lanes run. Not named mutex: in a lambda, MSVC takes that for duckdb::mutex
+	//! and reads the lock as a function declaration.
+	std::mutex state_mutex;
 	std::condition_variable cv;
 	idx_t next_call = 0;
 	idx_t active_lanes = 0;
@@ -664,7 +665,7 @@ void Enrichment::Save() {
 bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 	vector<Value> inputs;
 	{
-		std::lock_guard<std::mutex> guard(mutex);
+		std::lock_guard<std::mutex> guard(state_mutex);
 		if (stopped || exception || next_call >= NumericCast<idx_t>(calls)) {
 			return false;
 		}
@@ -702,7 +703,7 @@ bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 			}
 		}
 	}
-	std::lock_guard<std::mutex> guard(mutex);
+	std::lock_guard<std::mutex> guard(state_mutex);
 	if (first_error.empty()) {
 		first_error = error;
 	}
@@ -793,7 +794,7 @@ void Enrichment::SendCalls() {
 	vector<std::thread> threads;
 	auto start = [&](const std::function<void(Connection &)> &work, Connection &connection) {
 		// Holding the lock keeps the new thread from finishing before it is counted.
-		std::lock_guard<std::mutex> guard(mutex);
+		std::lock_guard<std::mutex> guard(state_mutex);
 		threads.emplace_back([this, work, &connection]() {
 			std::exception_ptr error;
 			try {
@@ -801,7 +802,7 @@ void Enrichment::SendCalls() {
 			} catch (...) {
 				error = std::current_exception();
 			}
-			std::lock_guard<std::mutex> guard(mutex);
+			std::lock_guard<std::mutex> guard(state_mutex);
 			if (error && !exception) {
 				exception = error;
 			}
@@ -814,7 +815,7 @@ void Enrichment::SendCalls() {
 	auto wait = [&]() {
 		std::exception_ptr interrupted;
 		{
-			std::unique_lock<std::mutex> guard(mutex);
+			std::unique_lock<std::mutex> guard(state_mutex);
 			while (active_lanes) {
 				cv.wait_for(guard, std::chrono::milliseconds(50));
 				if (!interrupted) {
@@ -861,7 +862,7 @@ void Enrichment::SendCalls() {
 	} catch (...) {
 		// A thread could not start. Let the others finish before their data goes away.
 		{
-			std::lock_guard<std::mutex> guard(mutex);
+			std::lock_guard<std::mutex> guard(state_mutex);
 			stopped = true;
 		}
 		wait();
