@@ -888,8 +888,9 @@ vector<Value> Enrichment::Run() {
 	if (!request.dry_run) {
 		if (outdated) {
 			throw InvalidInputException(
-			    "ai_enrich: %lld rows in %s were saved with another prompt, model, endpoint or option. Pass refresh := true to "
-			    "send them again, or choose another target. Add dry_run := true to see the number of calls",
+			    "ai_enrich: %lld rows in %s were saved with another prompt, model, endpoint or option. Pass "
+			    "refresh := true to send them again, or choose another target. Add dry_run := true to see the number "
+			    "of calls",
 			    static_cast<long long>(outdated), request.target);
 		}
 		if (calls > request.max_calls) {
