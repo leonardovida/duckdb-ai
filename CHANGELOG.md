@@ -24,7 +24,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_enrich()` supports 20 tasks, from `classify` to `embed`: [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
   - `dry_run` reports the number of calls without sending anything, and `max_calls` stops a run that would exceed it.
   - Identical texts are sent once. Results are saved during the run, so an interrupted run continues where it stopped.
-  - A changed prompt, model or option requires `refresh := true`, so that saved rows are not sent again by accident.
+  - A changed prompt, model, endpoint or option requires `refresh := true`, so that saved rows are not sent again by accident.
 - HTTP 429 and 5xx responses and dropped connections are retried up to two times when `retry_count` is not set. Refused connections, timeouts, an exhausted OpenAI balance, `ai_provider_call`, endpoint provisioning and usage logs are not retried by default. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 - `ai_usage()` returns a `tags` column with the `log_tags` value of each call. `SET SESSION duckdb_ai_log_tags` applies to one connection. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 

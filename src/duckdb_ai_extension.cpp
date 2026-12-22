@@ -10591,6 +10591,8 @@ EnrichRoute ResolveEnrichRoute(ClientContext &context, const string &function,
 		// The length keeps neighboring values apart.
 		route.fingerprint += std::to_string(value.size()) + ":" + value;
 	};
+	// Servers can offer different models under one name.
+	add(route.check.base_url);
 	add(options.system_prompt);
 	add(options.response_format);
 	add(options.response_schema);

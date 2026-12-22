@@ -247,6 +247,19 @@ def incremental(session):
     for change in ("temperature := 0.5", "model := 'n'", "version := '2'", "system_prompt := 'x'"):
         row = session.rows(source + enrich(LABELS) + enrich(f"{LABELS}, {change}, dry_run := true"))[1]
         check(row, outdated=40, pending=0, calls=0)
+    # Another server can answer differently under the same model name.
+    rows = session.rows(
+        source
+        + enrich(LABELS)
+        + f"SET duckdb_ai_base_url='{mock.url}/';"
+        + enrich(LABELS + ", dry_run := true")
+        + f"SET duckdb_ai_base_url='{mock.url[:-3]}/other/v1';"
+        + enrich(LABELS + ", dry_run := true")
+        + enrich(LABELS + ", refresh := true")
+    )
+    check(rows[1], outdated=0, up_to_date=40)
+    check(rows[2], outdated=40, pending=0, calls=0)
+    check(rows[3], status="done", calls=10, reused=30, succeeded=40)
     mock.reset()
     rows = session.rows(
         source

@@ -234,7 +234,7 @@ becomes an option:
 | `task` | required | See the table above |
 | `target` | required | Table for the results. It is created on the first run |
 | `dry_run` | `false` | Report the work without doing it |
-| `refresh` | `false` | Send rows again whose prompt, model or options changed |
+| `refresh` | `false` | Send rows again whose prompt, model, endpoint or options changed |
 | `max_calls` | `10000` | Stop with an error before sending anything if the run needs more calls |
 | `max_rows` | all | Handle at most this many rows in this run. New rows go before failed ones |
 | `max_attempts` | `3` | Skip a row after it failed this often with the same text and options |
@@ -273,7 +273,8 @@ Good to know:
 
 - **Identical texts are sent once**, also when the answer was saved by an
   earlier run.
-- **A changed prompt, model or option is an error**, not a silent new bill.
+- **A changed prompt, model, endpoint or option is an error**, not a silent
+  new bill.
   Pass `refresh := true` to accept it. Timeouts, retries, tags and other
   transport options do not count as a change.
 - **Results are saved every few seconds** while the run continues. After a
