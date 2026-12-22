@@ -122,6 +122,7 @@ ORDER BY function_name;
 | Goal | Start here |
 | --- | --- |
 | Work with your own data | [Try the cookbooks](cookbooks/index.md) |
+| Build a pipeline, application or dashboard | [Choose your setup](choose-your-setup.md) |
 | Look up a function or its return type | [SQL reference](functions.md) |
 | Get a label and a confidence score | [Decision routing](cookbooks/decision-routing.md) |
 | Keep typed values and errors together | [Pipeline results](functions.md#pipeline-results), from 0.10.0 |

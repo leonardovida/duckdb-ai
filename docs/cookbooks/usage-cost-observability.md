@@ -47,7 +47,19 @@ SELECT ai_complete(
 );
 ```
 
-## Add job tags to outbound logs
+## Tag calls by customer or job
+
+Set `log_tags` so that `ai_usage()` can attribute each call. In an application,
+set it on the connection before each request. For a job, set it once.
+
+```sql
+SET SESSION duckdb_ai_log_tags = 'customer=42';
+```
+
+Tags are plain text and are copied to outbound logs. Use an internal ID rather
+than a name or an email address, and never a secret.
+
+## Send tags to outbound logs
 
 Outbound logs are optional. They omit prompt, input, and response text by
 default. Replace the endpoint below with your own collector: once it is set,
@@ -88,6 +100,10 @@ SELECT max(dropped_events) AS dropped_events
 FROM ai_usage_summary();
 ```
 
+From 0.13.0, `ai_usage()` has a `tags` column at the end. If your
+`ai_usage_events` table is older, add the column once with
+`ALTER TABLE ai_usage_events ADD COLUMN tags VARCHAR;`.
+
 If `dropped_events` is above 0, some events were evicted before the snapshot,
 so the totals below are low. Snapshot more often.
 
@@ -127,6 +143,18 @@ FROM ai_usage_events
 GROUP BY ALL
 ORDER BY estimated_cost_usd DESC NULLS LAST;
 ```
+
+Aggregate by customer or job:
+
+```sql
+SELECT tags, count(*) AS calls, sum(estimated_cost_usd) AS estimated_cost_usd
+FROM ai_usage_events
+GROUP BY tags
+ORDER BY estimated_cost_usd DESC NULLS LAST;
+```
+
+These are estimates. Reconcile them with the provider's bill before you charge
+a customer.
 
 Find calls that failed or retried:
 

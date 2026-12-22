@@ -5,6 +5,7 @@ const sidebars: SidebarsConfig = {
     'index',
     'installation',
     'choose-a-function',
+    'choose-your-setup',
     'provider-guides',
     'troubleshooting',
     'functions',

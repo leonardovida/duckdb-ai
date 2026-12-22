@@ -7,6 +7,27 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+### Highlights
+
+- Calls recover from brief provider failures by default, so one temporary HTTP 503 no longer stops a job.
+- `ai_usage()` attributes usage to an application, job or customer through `tags`.
+- A setup guide gives recommended settings and SQL for pipelines, applications, dashboards and hosted MotherDuck.
+
+### Upgrading from 0.12
+
+1. Set `duckdb_ai_retry_count = 0` where a failure must be reported immediately or a repeated request is not acceptable.
+2. Add the new column to tables that store `SELECT * FROM ai_usage()`, for example with `ALTER TABLE ai_usage_events ADD COLUMN tags VARCHAR;`.
+
+### Features
+
+- HTTP 429 and 5xx responses and dropped connections are retried up to two times when `retry_count` is not set. Refused connections, timeouts, an exhausted OpenAI balance, `ai_provider_call`, endpoint provisioning and usage logs are not retried by default.
+- `ai_usage()` returns a `tags` column with the `log_tags` value of each call. `SET SESSION duckdb_ai_log_tags` applies to one connection.
+
+### Compatibility
+
+- A failing call can take several seconds longer and can use up to three requests. A provider may charge for a failed request. An explicit `retry_count`, `duckdb_ai_retry_count` or `DUCKDB_AI_RETRY_COUNT` keeps its previous meaning.
+- `ai_usage()` has one additional column, in the last position. An `INSERT` from `SELECT *` into an existing table fails until the column is added.
+
 ## 0.12.0 - 2026-12-22
 
 ### Highlights

@@ -329,6 +329,7 @@ def run(duckdb, library=None):
             # Failed responses never enter the durable cache. Repeat only failed or newly reached trials.
             rows = query(
                 """
+                SET duckdb_ai_retry_count=0; -- the default would recover from the brief failure by itself
                 CREATE TABLE retry_cases AS SELECT * FROM (VALUES
                     ('retry accept','yes','dev'),('deny','no','dev'),('accept test','yes','holdout')
                 ) t(input,expected,split);

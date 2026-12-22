@@ -187,6 +187,8 @@ struct UsageEvent {
 	std::string status;
 	std::string error;
 	double estimated_cost_usd;
+	//! log_tags of the call, to attribute usage to an app, job or customer.
+	std::string tags;
 };
 
 //! Bounded-buffer statistics exposed through ai_usage_summary().

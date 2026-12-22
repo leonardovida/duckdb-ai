@@ -1087,13 +1087,32 @@ long ConnectTimeoutSeconds(const CompletionOptions &options, long timeout_second
 	return connect_timeout_seconds;
 }
 
-long RetryCount(const CompletionOptions &options) {
+//! Retries when retry_count is not set. Enough for a brief outage or rate limit, as in the provider SDKs.
+constexpr long DEFAULT_RETRY_COUNT = 2;
+
+struct RetryPolicy {
+	long count;
+	//! Not requested by the caller, so only failures that are likely to pass quickly are retried.
+	bool automatic;
+};
+
+RetryPolicy RetryPolicyFor(const CompletionOptions &options) {
 	if (options.has_retry_count) {
-		return static_cast<long>(options.retry_count);
+		return {static_cast<long>(options.retry_count), false};
 	}
 	int64_t retry_count = 0;
-	TryReadEnvInt64("DUCKDB_AI_RETRY_COUNT", retry_count, 0, 10);
-	return static_cast<long>(retry_count);
+	if (TryReadEnvInt64("DUCKDB_AI_RETRY_COUNT", retry_count, 0, 10)) {
+		return {static_cast<long>(retry_count), false};
+	}
+	// A native request can run provider-side tools, so repeating it must be the caller's choice.
+	return {options.function_name == "ai_provider_call" ? 0 : DEFAULT_RETRY_COUNT, true};
+}
+
+//! For requests that are repeated only when retry_count is set: creating an endpoint twice costs money, and a usage
+//! log collector that is down must not slow every call.
+long ExplicitRetryCount(const CompletionOptions &options) {
+	auto policy = RetryPolicyFor(options);
+	return policy.automatic ? 0 : policy.count;
 }
 
 long RetryBackoffMs(const CompletionOptions &options) {
@@ -1356,6 +1375,21 @@ private:
 
 bool IsRetryableHttpStatus(long status) {
 	return status == 429 || status >= 500;
+}
+
+//! The server accepted the connection and then dropped it, for example during a restart or on a stale keep-alive.
+//! A refused connection or an elapsed timeout is not included: waiting again rarely helps and delays the error.
+bool IsDroppedConnection(CURLcode code) {
+	return code == CURLE_SEND_ERROR || code == CURLE_RECV_ERROR || code == CURLE_GOT_NOTHING ||
+	       code == CURLE_PARTIAL_FILE || code == CURLE_HTTP2 || code == CURLE_HTTP2_STREAM;
+}
+
+bool ShouldRetryResponse(const RetryPolicy &policy, long attempt, const HttpResponse &response) {
+	if (attempt >= policy.count || !IsRetryableHttpStatus(response.status)) {
+		return false;
+	}
+	// OpenAI reports an exhausted balance as 429. It does not recover within a retry.
+	return !policy.automatic || response.body.find("insufficient_quota") == std::string::npos;
 }
 
 long RetryDelayMs(long base_backoff_ms, long attempt, long retry_after_ms) {
@@ -1696,12 +1730,12 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
                               const std::string &payload, const std::vector<std::string> &headers,
                               const CompletionOptions &options, int64_t estimated_tokens, int64_t &retries_out) {
 	auto limits = QueryRequestLimits::Get(options.client_context);
-	auto retry_count = RetryCount(options);
+	auto retry_policy = RetryPolicyFor(options);
 	auto retry_backoff_ms = RetryBackoffMs(options);
 	auto timeout_seconds = TimeoutSeconds(options);
 	auto connect_timeout_seconds = ConnectTimeoutSeconds(options, timeout_seconds);
 	int64_t total_elapsed_ms = 0;
-	for (long attempt = 0; attempt <= retry_count; attempt++) {
+	for (long attempt = 0; attempt <= retry_policy.count; attempt++) {
 		try {
 			HttpResponse response;
 			{
@@ -1720,7 +1754,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 				                    options.client_context, connect_timeout_seconds);
 				spend.Complete(config, response);
 				if (limits) {
-					if (attempt < retry_count && IsRetryableHttpStatus(response.status)) {
+					if (ShouldRetryResponse(retry_policy, attempt, response)) {
 						limits->Check();
 					} else {
 						limits->Finish(response.status);
@@ -1730,7 +1764,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 			total_elapsed_ms += response.elapsed_ms;
 			response.elapsed_ms = total_elapsed_ms;
 			response.retries = attempt;
-			if (attempt < retry_count && IsRetryableHttpStatus(response.status)) {
+			if (ShouldRetryResponse(retry_policy, attempt, response)) {
 				SleepBeforeRetry(RetryDelayMs(retry_backoff_ms, attempt, response.retry_after_ms),
 				                 options.client_context);
 				continue;
@@ -1741,11 +1775,12 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 		} catch (InvalidInputException &) {
 			throw;
 		} catch (std::exception &ex) {
-			if (attempt >= retry_count) {
+			auto transport = dynamic_cast<TransportException *>(&ex);
+			if (attempt >= retry_policy.count ||
+			    (retry_policy.automatic && !(transport && IsDroppedConnection(transport->code)))) {
 				if (limits) {
 					limits->Finish(0);
 				}
-				auto transport = dynamic_cast<TransportException *>(&ex);
 				if (transport) {
 					throw IOException("%s%s", ErrorMessage(ex), TransportHint(config, transport->code));
 				}
@@ -3316,6 +3351,10 @@ int64_t Utf8Length(const std::string &text) {
 	return count;
 }
 
+std::string LogTags(const CompletionOptions &options) {
+	return options.log_tags.empty() ? GetEnv("DUCKDB_AI_LOG_TAGS") : options.log_tags;
+}
+
 UsageEvent BaseProviderUsageEvent(const ProviderConfig &config, const CompletionOptions &options,
                                   const std::string &event_name, int64_t prompt_chars, int64_t input_chars) {
 	UsageEvent event {};
@@ -3339,6 +3378,7 @@ UsageEvent BaseProviderUsageEvent(const ProviderConfig &config, const Completion
 	event.cache_creation_prompt_tokens = -1;
 	event.elapsed_ms = -1;
 	event.estimated_cost_usd = -1;
+	event.tags = LogTags(options);
 	return event;
 }
 
@@ -3448,10 +3488,6 @@ bool ShouldPostLog(const CompletionOptions &options, const std::string &sample_k
 	return bucket < rate;
 }
 
-std::string LogTags(const CompletionOptions &options) {
-	return options.log_tags.empty() ? GetEnv("DUCKDB_AI_LOG_TAGS") : options.log_tags;
-}
-
 std::string LogFormat(const CompletionOptions &options) {
 	auto format = LowerAscii(options.log_format.empty() ? GetEnv("DUCKDB_AI_LOG_FORMAT") : options.log_format);
 	if (format.empty() || format == "generic" || format == "json" || format == "generic_json") {
@@ -3474,7 +3510,7 @@ void SubmitUsageLog(const CompletionOptions &options, const std::string &log_end
 		EnforceAllowedHost(log_endpoint, options);
 		if (log_strict) {
 			HttpPost(log_endpoint, payload, {"Content-Type: application/json"}, TimeoutSeconds(options), true,
-			         RetryCount(options), RetryBackoffMs(options), options.client_context);
+			         ExplicitRetryCount(options), RetryBackoffMs(options), options.client_context);
 			return;
 		}
 		UsageLogJob job;
@@ -3482,7 +3518,7 @@ void SubmitUsageLog(const CompletionOptions &options, const std::string &log_end
 		job.payload = std::move(payload);
 		job.headers = {"Content-Type: application/json"};
 		job.timeout_seconds = TimeoutSeconds(options);
-		job.retry_count = RetryCount(options);
+		job.retry_count = ExplicitRetryCount(options);
 		job.retry_backoff_ms = RetryBackoffMs(options);
 		EnqueueUsageLog(RuntimeState(options), std::move(job));
 	} catch (InterruptException &) {
@@ -4852,7 +4888,7 @@ std::string ControlPlaneRequest(const std::string &path, const std::string &payl
 	if (!token.empty()) {
 		headers.push_back("Authorization: Bearer " + token);
 	}
-	auto response = HttpPost(endpoint, payload, headers, TimeoutSeconds(options), false, RetryCount(options),
+	auto response = HttpPost(endpoint, payload, headers, TimeoutSeconds(options), false, ExplicitRetryCount(options),
 	                         RetryBackoffMs(options), options.client_context);
 	if (response.status < 200 || response.status >= 300) {
 		throw IOException("AI control plane returned HTTP %ld: %s", response.status,

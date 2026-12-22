@@ -16,7 +16,7 @@
 | duckdb_ai_log_include_text               | Include prompt and response text in usage logs (off by default)                                                             | BOOLEAN    | GLOBAL | []      | NULL        |
 | duckdb_ai_log_sample_rate                | Fraction of usage events sent to the log endpoint (0 to 1); -1 uses the default                                             | DOUBLE     | GLOBAL | []      | -1.0        |
 | duckdb_ai_log_strict                     | Fail the SQL query when a usage log cannot be delivered                                                                     | BOOLEAN    | GLOBAL | []      | NULL        |
-| duckdb_ai_log_tags                       | Tags added to every usage log, for example 'app=triage,env=prod'                                                            | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_log_tags                       | Tags for ai_usage() and usage logs, for example 'app=triage,customer=42'                                                    | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_max_concurrent_requests        | Maximum provider requests in flight at once (0 to 64); 0 removes the limit, -1 uses the default                             | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_max_requests_per_query         | Maximum model HTTP attempts per SQL query, including retries and splits (0 allows only reuse, -1 is unlimited)              | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_min_request_interval_ms        | Minimum milliseconds between the starts of provider requests (0 to 60000); -1 uses the default                              | BIGINT     | GLOBAL | []      | -1          |
@@ -28,7 +28,7 @@
 | duckdb_ai_response_format                | Default completion response format: text, json_object or json_schema                                                        | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_response_schema                | Default JSON Schema for structured completion responses                                                                     | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_retry_backoff_ms               | Base wait between retries in milliseconds (0 to 60000), with jitter; -1 uses the default                                    | BIGINT     | GLOBAL | []      | -1          |
-| duckdb_ai_retry_count                    | Retries after network errors and retryable statuses such as 429 and 5xx (0 to 10); -1 uses the default                      | BIGINT     | GLOBAL | []      | -1          |
+| duckdb_ai_retry_count                    | Retries after network errors and statuses such as 429 and 5xx (0 to 10); -1 retries brief failures twice                    | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_sql_assistant_model            | Default model for ai_sql, ai_query_data, ai_explain_sql and ai_fix_sql                                                      | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_stop_after_failures            | Stop new model calls after consecutive provider failures in a query (0 disables)                                            | BIGINT     | GLOBAL | []      | 0           |
 | duckdb_ai_task_model                     | Default model for text tasks such as ai_classify, ai_summarize, ai_translate and ai_filter                                  | VARCHAR    | GLOBAL | []      |             |

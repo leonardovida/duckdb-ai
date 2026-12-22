@@ -145,6 +145,10 @@ rate limits, caching, and cancellation.
 
 ## Avoid repeated or unbounded model calls
 
+Decide first whether the SQL is for a pipeline, an application or a dashboard.
+[Choose your setup](choose-your-setup.md) has tested SQL for each. Never put a
+model call in a view that a dashboard refreshes.
+
 - Model functions run once per input row. Bound the input in a subquery, for
   example `FROM (SELECT * FROM t ORDER BY id LIMIT 100)`. An outer `OFFSET` can
   still evaluate model calls for the rows it skips, so paginate inside the

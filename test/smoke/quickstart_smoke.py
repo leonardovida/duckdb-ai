@@ -112,6 +112,39 @@ def run(duckdb):
             assert [r["model"] for r in results] == ["llama3.2", "llama3.2", None]
             assert [r["probability"] for r in query((home / "decide.sql").read_text())[0]] == [0.98, 0.02]
             assert calls.count("/api/chat") == 8 and len(calls) == 11, calls
+
+            table, job, settings, request, view = blocks("docs/choose-your-setup.md")
+            source = """SET duckdb_ai_provider = 'ollama'; CREATE TABLE tickets AS SELECT * FROM (VALUES
+                (1, 'I was charged twice.'), (2, 'I cannot sign in.'), (3, NULL)) t(id, message);"""
+            labels = "SELECT id, team, error FROM ticket_labels ORDER BY id;"
+            change = "UPDATE tickets SET message = 'Charged again.' WHERE id = 2;"
+            calls.clear()
+            # Five runs: two new rows, nothing, one changed row, one failed row, nothing.
+            fail = "UPDATE ticket_labels SET error = 'busy' WHERE id = 1;"
+            first, changed, usage, dashboard = query(
+                source
+                + table
+                + job
+                + labels
+                + job
+                + change
+                + job
+                + fail
+                + job
+                + job
+                + labels
+                + "SELECT count(*) AS n, min(tags) AS tags FROM ai_usage();"
+                + view
+            )
+            assert first == [{"id": 1, "team": "billing", "error": None}, {"id": 2, "team": "support", "error": None}]
+            assert [r["team"] for r in changed] == ["billing", "billing"] and not any(r["error"] for r in changed)
+            assert usage == [{"n": 4, "tags": "job=ticket-labels"}] and len(calls) == 4, (usage, calls)
+            assert dashboard == [{"team": "billing", "tickets": 2}, {"team": "not labeled yet", "tickets": 1}]
+            answer = query("SET duckdb_ai_provider = 'ollama';" + settings + request)
+            assert answer == [[{"team": "billing", "error": None}]], answer
+            limited = settings.replace("= 20;", "= 0;")
+            blocked = query("SET duckdb_ai_provider = 'ollama';" + limited + request)[0][0]
+            assert blocked["team"] is None and "max_requests_per_query" in blocked["error"], blocked
         finally:
             server.shutdown()
             thread.join(timeout=5)

@@ -203,8 +203,25 @@ Provider HTTP calls use libcurl with interrupt-aware progress callbacks. When a
 DuckDB query is interrupted, in-flight provider calls abort and retry sleeps are
 also interruptible.
 
-Retries are disabled by default. When enabled with `retry_count` or
-`duckdb_ai_retry_count`, retryable HTTP failures use exponential backoff with
+By default, a call is retried up to two times after a failure that usually
+passes quickly:
+
+| Failure | Default | With `retry_count := n` |
+| --- | --- | --- |
+| HTTP 429 or 5xx | 2 retries | `n` retries |
+| Connection dropped during the request | 2 retries | `n` retries |
+| HTTP 429 for an exhausted OpenAI balance (`insufficient_quota`) | No retry | `n` retries |
+| Server refused the connection or was not found | No retry | `n` retries |
+| Timeout | No retry | `n` retries |
+| Other 4xx | No retry | No retry |
+
+`ai_provider_call`, endpoint provisioning and usage logs are never retried by
+default, because repeating them can repeat a side effect. Set `retry_count`,
+`duckdb_ai_retry_count` or `DUCKDB_AI_RETRY_COUNT` to choose a number, or `0`
+to turn retries off. A provider may bill a request that failed on its side, so
+a retry can cost more than one call. `ai_usage()` reports `retries` per call.
+
+Retries use exponential backoff that starts at about one second, with
 jitter. HTTP `Retry-After` headers on provider responses take precedence over
 the configured backoff. Every retry wait, including one requested by
 `Retry-After`, is capped at 60 seconds.

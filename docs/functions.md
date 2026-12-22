@@ -1907,10 +1907,22 @@ ORDER BY event_id DESC;
 Result columns: `event_id`, `created_at`, `event`, `function_name`, `query_id`,
 `operation_id`, `parent_operation_id`, `provider`, `protocol`, `model`, character counts, token counts,
 cached-token counts, elapsed time, retry count, HTTP status, cache hit flag,
-status, error, and estimated cost. Counts the provider did not report, and
+status, error, estimated cost, and `tags`. `tags` holds the `log_tags` of the
+call, or NULL. Counts the provider did not report, and
 `http_status` for events without an HTTP call, are `NULL`. Character counts
 are Unicode characters. A reply that fails validation still records its token
 counts, with `status = 'error'` and the reason in `error`.
+
+Cost per customer or job, when each call sets `log_tags`:
+
+```sql
+SELECT tags, count(*) AS calls, sum(total_tokens) AS tokens,
+       sum(estimated_cost_usd) AS estimated_usd
+FROM ai_usage() GROUP BY tags ORDER BY estimated_usd DESC NULLS LAST;
+```
+
+The buffer keeps 1,024 events, so save it regularly before relying on totals.
+See [usage and cost](cookbooks/usage-cost-observability.md).
 
 #### `ai_usage_summary()`
 
@@ -2436,7 +2448,7 @@ not from direct API key arguments.
 | `base_url` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider or gateway base URL override. |
 | `timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP timeout. Must be greater than 0. |
 | `connect_timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP connection timeout from 1 to 31536000 seconds. It must be less than or equal to the total timeout when a provider call runs. |
-| `retry_count` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Retry count from 0 to 10 for curl failures and retryable HTTP status codes. Retries honor `Retry-After` on 429/5xx responses when present. |
+| `retry_count` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Retry count from 0 to 10 for curl failures and retryable HTTP status codes. Retries honor `Retry-After` on 429/5xx responses when present. Without it, [brief failures are retried twice](runtime-behavior.md#cancellation-and-retries). |
 | `retry_backoff_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Base retry backoff from 0 to 60000 milliseconds; exponential jitter is added per retry. |
 | `max_concurrent_requests` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database request concurrency cap from 0 to 64. |
 | `min_request_interval_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database minimum interval between provider request starts. |
@@ -2455,7 +2467,7 @@ not from direct API key arguments.
 | `output_token_price_per_million` | `DOUBLE` | Completion, SQL assistant, aggregate | Manual output-token price for cost estimation. |
 | `use_builtin_model_prices` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Enables lookup from `ai_model_prices()` when manual prices are not supplied. |
 | `log_format` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | `generic`, `json`, `generic_json`, `otlp`, or `otlp_json`. |
-| `log_tags` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Comma-separated tags copied into usage log payloads. |
+| `log_tags` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Tags that identify the app, job or customer, for example `'customer=42'`. Shown in `ai_usage()` and copied into usage logs. Do not include secrets. |
 | `log_sample_rate` | `DOUBLE` | Completion, embedding, SQL assistant, aggregate | Stable sampling rate from 0 to 1. |
 | `log_include_text` | `BOOLEAN` | `ai_complete_record`; all families through `duckdb_ai_log_include_text` or `DUCKDB_AI_LOG_INCLUDE_TEXT` | Include prompt/output text in outbound usage logs. Defaults to false. |
 | `log_strict` | `BOOLEAN` | `ai_complete_record`; all families through `duckdb_ai_log_strict` or `DUCKDB_AI_LOG_STRICT` | Post outbound usage logs synchronously and fail the SQL query when logging fails. Without strict logging, outbound logs are queued asynchronously on a best-effort basis. |
@@ -2588,7 +2600,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_allowed_hosts` | `VARCHAR` | Comma-separated provider and logging host allowlist. Empty allows all hosts that the `DUCKDB_AI_ALLOWED_HOSTS` environment variable allows; it can narrow that variable but not widen it. |
 | `duckdb_ai_timeout_seconds` | `BIGINT` | HTTP timeout in seconds. `0` uses the extension default. |
 | `duckdb_ai_connect_timeout_seconds` | `BIGINT` | Connection timeout from 1 to 31536000 seconds. |
-| `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. |
+| `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. `-1`, the default, [retries brief failures twice](runtime-behavior.md#cancellation-and-retries). |
 | `duckdb_ai_retry_backoff_ms` | `BIGINT` | Base retry backoff from 0 to 60000 milliseconds. |
 | `duckdb_ai_budget_usd` | `DOUBLE` | Shared database spending limit for priced requests. `-1` disables it and `0` blocks new calls. See [ai_budget](#ai_budget). |
 | `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |
@@ -2608,7 +2620,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_use_builtin_model_prices` | `BOOLEAN` | Estimate cost from the built-in `ai_model_prices()` catalog. |
 | `duckdb_ai_log_endpoint` | `VARCHAR` | HTTP endpoint for privacy-minimized usage logs. |
 | `duckdb_ai_log_format` | `VARCHAR` | Usage log payload format: `generic_json` (aliases `generic`, `json`) or `otlp_json` (alias `otlp`). |
-| `duckdb_ai_log_tags` | `VARCHAR` | Tag string included in usage logs. |
+| `duckdb_ai_log_tags` | `VARCHAR` | Tags shown in `ai_usage()` and included in usage logs. Set it per connection with `SET SESSION`. |
 | `duckdb_ai_log_sample_rate` | `DOUBLE` | Usage log sampling rate from 0 to 1. |
 | `duckdb_ai_log_include_text` | `BOOLEAN` | Include prompt and response text in usage logs. |
 | `duckdb_ai_log_strict` | `BOOLEAN` | Fail the SQL query when usage log delivery fails. |
@@ -2655,7 +2667,8 @@ first. `ai_decide` and `ai_jev` resolve models differently; see
 [`ai_decide`](#ai_decidestate-questions-).
 
 Runtime defaults when nothing is set: a 120-second total timeout per request
-(`DUCKDB_AI_TIMEOUT_SECONDS` overrides it), no retries, and up to
+(`DUCKDB_AI_TIMEOUT_SECONDS` overrides it), two
+[retries of brief failures](runtime-behavior.md#cancellation-and-retries), and up to
 min(CPU threads, 8) concurrent requests per execution chunk.
 
 ### Named secrets

@@ -9478,7 +9478,9 @@ unique_ptr<FunctionData> AiUsageBind(ClientContext &, TableFunctionBindInput &, 
 	                 {"cache_hit", LogicalType::BOOLEAN},
 	                 {"status", LogicalType::VARCHAR},
 	                 {"error", LogicalType::VARCHAR},
-	                 {"estimated_cost_usd", LogicalType::DOUBLE}});
+	                 {"estimated_cost_usd", LogicalType::DOUBLE},
+	                 // Last, so that saved SELECT * snapshots only need one added column.
+	                 {"tags", LogicalType::VARCHAR}});
 	return nullptr;
 }
 
@@ -9536,6 +9538,7 @@ void AiUsageFunction(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 		} else {
 			output.data[col++].SetValue(count, Value());
 		}
+		output.data[col++].SetValue(count, event.tags.empty() ? Value() : Value(event.tags));
 		count++;
 	}
 	output.SetChildCardinality(count);
@@ -9936,10 +9939,10 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 	AddSetting(config, prefix + "_connect_timeout_seconds",
 	           "Connection timeout for each provider request in seconds (1 to 31536000); -1 uses the default",
 	           LogicalType::BIGINT, Value::BIGINT(-1));
-	AddSetting(config, prefix + "_retry_count",
-	           "Retries after network errors and retryable statuses such as 429 and 5xx (0 to 10); -1 uses the "
-	           "default",
-	           LogicalType::BIGINT, Value::BIGINT(-1));
+	AddSetting(
+	    config, prefix + "_retry_count",
+	    "Retries after network errors and statuses such as 429 and 5xx (0 to 10); -1 retries brief failures twice",
+	    LogicalType::BIGINT, Value::BIGINT(-1));
 	AddSetting(config, prefix + "_retry_backoff_ms",
 	           "Base wait between retries in milliseconds (0 to 60000), with jitter; -1 uses the default",
 	           LogicalType::BIGINT, Value::BIGINT(-1));
@@ -9967,7 +9970,7 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 	           LogicalType::VARCHAR, Value(""));
 	AddSetting(config, prefix + "_log_format", "Usage log payload format: generic_json or otlp_json",
 	           LogicalType::VARCHAR, Value(""));
-	AddSetting(config, prefix + "_log_tags", "Tags added to every usage log, for example 'app=triage,env=prod'",
+	AddSetting(config, prefix + "_log_tags", "Tags for ai_usage() and usage logs, for example 'app=triage,customer=42'",
 	           LogicalType::VARCHAR, Value(""));
 	AddSetting(config, prefix + "_log_sample_rate",
 	           "Fraction of usage events sent to the log endpoint (0 to 1); -1 uses the default", LogicalType::DOUBLE,

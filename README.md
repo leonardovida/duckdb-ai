@@ -87,6 +87,9 @@ provider (from 0.12.0). See [troubleshooting](docs/troubleshooting.md) for commo
 
 ## Choose a workflow
 
+Building a pipeline, an application or a dashboard? [Choose your setup](docs/choose-your-setup.md)
+has the recommended settings and SQL for each.
+
 | I want to… | Start with | What I get |
 | --- | --- | --- |
 | [Label, filter or summarize rows](docs/cookbooks/support-ticket-enrichment.md) | `ai_classify`, `ai_filter`, `ai_summarize` | A label, boolean or text |
