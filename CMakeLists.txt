@@ -19,8 +19,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 include_directories(src/include)
 
-set(EXTENSION_SOURCES src/duckdb_ai_extension.cpp src/duckdb_ai_provider.cpp
-                      src/duckdb_ai_evals.cpp)
+set(EXTENSION_SOURCES
+    src/duckdb_ai_extension.cpp
+    src/duckdb_ai_provider.cpp
+    src/duckdb_ai_provider_catalog.cpp
+    src/duckdb_ai_model_prices.cpp
+    src/duckdb_ai_json.cpp
+    src/duckdb_ai_evals.cpp
+    src/duckdb_ai_function_docs.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

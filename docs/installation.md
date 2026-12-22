@@ -64,6 +64,7 @@ ORDER BY function_name;
 | --- | --- |
 | [Typed pipeline results](functions.md#pipeline-results) and `ai_model_catalog()` | 0.10.0 |
 | [Automatic model selection](cookbooks/automatic-evals.md), [trace workflows](cookbooks/trace-evaluations.md) and [decision planning](cookbooks/batch-planning.md) | 0.11.0 |
+| [`ai_config()`](functions.md#ai_config) and suggestions in error messages | 0.12.0 |
 
 ## Upgrade the community package
 
@@ -89,9 +90,9 @@ development headers. This builds a separate DuckDB CLI with `ai` linked in.
 It leaves your system CLI and Python package unchanged.
 
 ```sh
-git clone --branch v0.11.0 --recurse-submodules \
-  https://github.com/leonardovida/duckdb-ai.git duckdb-ai-v0.11.0
-cd duckdb-ai-v0.11.0
+git clone --branch v0.12.0 --recurse-submodules \
+  https://github.com/leonardovida/duckdb-ai.git duckdb-ai-v0.12.0
+cd duckdb-ai-v0.12.0
 GEN=ninja make release
 ./build/release/duckdb
 ```
@@ -104,8 +105,8 @@ SELECT version() AS duckdb, extension_version AS ai
 FROM duckdb_extensions() WHERE extension_name = 'ai';
 ```
 
-The [v0.11.0 source](https://github.com/leonardovida/duckdb-ai/releases/tag/v0.11.0)
-pins DuckDB 2.0.0. Expect `v2.0.0` and `0.11.0`. Keep both submodules at
+The [v0.12.0 source](https://github.com/leonardovida/duckdb-ai/releases/tag/v0.12.0)
+pins DuckDB 2.0.0. Expect `v2.0.0` and `0.12.0`. Keep both submodules at
 the revisions recorded in the release. For development checks, see
 [Contributing](https://github.com/leonardovida/duckdb-ai/blob/main/CONTRIBUTING.md).
 
@@ -133,4 +134,4 @@ print(con.sql("SELECT extension_version FROM duckdb_extensions() WHERE extension
 | The CLI works but Python fails | Compare `SELECT version()` and `duckdb_extensions()` in both clients. They may use different engine versions, platforms or extension directories. |
 | A binary targets another version | Reinstall with the target client or rebuild against its exact DuckDB version. Avoid copying binaries between versions. |
 | An unsigned binary is rejected | Prefer the signed community package or use your own statically linked shell. Never disable checks for an unknown binary. |
-| The function loads but the model fails | Try a [local preview](index.md#preview-a-request-without-a-model), then check [provider setup](provider-guides.md) and `ai_usage()`. |
+| The function loads but the model fails | Try a [local preview](index.md#preview-a-request-without-a-model), then run `SELECT * FROM ai_config();` and see [troubleshooting](troubleshooting.md). |

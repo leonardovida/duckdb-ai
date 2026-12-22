@@ -18,11 +18,13 @@ deterministic in the default test suite.
 ## Project Layout
 
 - `src/` contains the C++ extension, SQL function registration, and provider
-  request handling.
+  request handling. [AGENTS.md](AGENTS.md#source-map) maps each kind of change
+  to a file.
 - `test/sql/` contains SQLLogicTest coverage for deterministic function
   behavior.
 - `test/smoke/` contains Python smoke tests against local mock providers.
-  `make smoke` runs the same set as CI.
+  `make smoke` runs the same set as CI, in parallel. Use
+  `make smoke SMOKE="quickstart spend"` to run some of them.
 - `docs/` contains source documentation for the extension.
 - `website/` contains the Docusaurus documentation site.
 - `duckdb/` and `extension-ci-tools/` are vendored extension build
@@ -118,7 +120,7 @@ python3 test/smoke/sanitizer_smoke.py --duckdb /path/to/vanilla-duckdb-v2.0.0 --
 ```
 
 The host must use DuckDB v2.0.0. Static DuckDB linkage is required for C++ RTTI;
-the two project-owned sources are instrumented while core/vendor code remains
+the project-owned sources are instrumented while core/vendor code remains
 uninstrumented. Restore `AI_ENABLE_SANITIZERS=OFF` and rebuild before publishing
 normal extension artifacts. CI performs this after the regular checks and also
 runs macOS/Windows builds through the upstream distribution tooling.

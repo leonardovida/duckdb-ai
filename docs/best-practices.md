@@ -91,8 +91,16 @@ Use provider-specific environment variables for local development:
 | `llamacpp` / `llama.cpp` | `LLAMACPP_API_KEY` | `LLAMACPP_BASE_URL` |
 
 `DUCKDB_AI_API_KEY`, `DUCKDB_AI_BASE_URL`, and `DUCKDB_AI_MODEL` are generic
-fallbacks. Use them only when one process talks to one provider; provider-
-specific variables are clearer in mixed-provider environments.
+fallbacks. A provider's own variable always wins over them. Use them only when
+one process talks to one provider; provider-specific variables are clearer in
+mixed-provider environments.
+
+For embeddings, `<PROVIDER>_EMBEDDING_MODEL` (for example
+`OPENAI_EMBEDDING_MODEL`) or `DUCKDB_AI_EMBEDDING_MODEL` sets the model without
+changing the chat model in `<PROVIDER>_MODEL`.
+
+Run `SELECT * FROM ai_config();` to see which provider, model, URL and key
+source each kind of call would use. It makes no request and never shows a key.
 
 ## Set defaults deliberately
 

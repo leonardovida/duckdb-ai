@@ -14,8 +14,7 @@ extension repository.
   ```sh
   GEN=ninja make release
   GEN=ninja make test
-  python3 test/smoke/mock_provider_smoke.py
-  python3 test/smoke/extension_upload_smoke.py
+  GEN=ninja make smoke
   GEN=ninja make format-check
   ```
 

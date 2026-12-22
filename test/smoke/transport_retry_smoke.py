@@ -249,10 +249,9 @@ def _assert_usage(row, expected_requests, expected_retries, expected_status, exp
 
 
 def _assert_complete_error(row, usage):
-    error = json.loads(row["error"])
-    assert error["exception_type"] == "IO", row
-    assert error["exception_message"] == usage["error"], row
-    return error["exception_message"]
+    # The SQL result and ai_usage() report the same readable text, not a serialized exception.
+    assert row["error"] == usage["error"], row
+    return row["error"]
 
 
 def _assert_no_response(row, kind):

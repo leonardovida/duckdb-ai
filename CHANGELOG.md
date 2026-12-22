@@ -7,6 +7,57 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+## 0.12.0 - 2026-12-22
+
+### Highlights
+
+- `ai_config()` shows the provider, model, endpoint and key source that each kind of call uses, and what is missing, without contacting a provider. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- Error messages state how to continue. They suggest the closest option or provider name, show how to supply a missing key, and explain connection failures. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+
+### Upgrading from 0.11
+
+This release is a minor version because it changes the behavior of some existing configurations and error values.
+
+1. Install the release with `FORCE INSTALL ai FROM community` after it reaches the community catalog, or build it from source.
+2. Review environments that set both a generic variable, such as `DUCKDB_AI_API_KEY`, and a provider variable, such as `HF_TOKEN`. The provider variable now always takes precedence.
+3. Review pipelines that parse the `error` field of `ai_try_complete` or `ai_classify_result` as JSON. The field now contains plain text.
+4. Run `SELECT * FROM ai_config();` to confirm the resulting configuration.
+
+The Compatibility section lists every behavior change.
+
+### Features
+
+- `ai_config()` accepts `provider`, `model`, `secret`, `profile` and `base_url` to check a specific call. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- `<PROVIDER>_EMBEDDING_MODEL` and `DUCKDB_AI_EMBEDDING_MODEL` set the embedding model separately from the chat model. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- `OLLAMA_HOST` accepts the same forms as Ollama, including a host without a scheme or port. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- Provider names accept hyphens in place of underscores, and the documented `deepinfra_ai` alias is available. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- Request preparation takes less time per row for completions, embeddings and cached calls. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+
+### Bug Fixes
+
+- A positional model or provider was ignored when `profile` was also set in `ai_complete_record`, `ai_query_data` and the aggregate functions. The explicit argument now takes precedence. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- `ai_try_complete` and `ai_classify_result` returned a serialized exception in `error`. They now return the message, as `return_result := true` does. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- `max_context_chars` counted bytes, so aggregates over non-ASCII text were split early or failed. It now counts Unicode characters, as documented. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- Usage logs reported `prompt_chars` in bytes. They now match `ai_usage()`. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- A NULL value for `label_descriptions`, `instructions` or `examples` raised an error. It is now treated as unset, like other options. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- A blocked host was not recorded in `ai_usage()` for embedding calls. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- An error could include an entire provider response of several megabytes. Long provider messages are now truncated. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+
+### Compatibility
+
+- Provider variables take precedence over generic `DUCKDB_AI_*` variables for every provider. Previously the generic value could override `HF_TOKEN`, `CLAUDE_API_KEY`, `DATABRICKS_TOKEN`, `SNOWFLAKE_PAT` and `SNOWFLAKE_TOKEN`. Remove the provider variable to keep using the generic one. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- The `error` field of `ai_try_complete` and `ai_classify_result` contains plain text. Update any query that extracts `exception_message` from it. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- Groups of non-ASCII text can hold more input per aggregate request, because `max_context_chars` counts characters. Lower the value to keep the previous request size. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- Settings such as `duckdb_ai_retry_count` and `duckdb_ai_log_sample_rate` reject values below -1. Previously such values were ignored. Use -1 to restore the default. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- `ai_provision_endpoint` rejects NULL options. Omit `dry_run` to keep the default of `true`. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+
+### Maintenance
+
+- The provider catalog, model prices, JSON handling and function descriptions have their own source files. `make smoke` runs its suites in parallel. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+- A troubleshooting guide lists common errors with their causes and fixes. `AGENTS.md` maps each kind of change to its source file. [#155](https://github.com/leonardovida/duckdb-ai/pull/155)
+
+**Full diff:** https://github.com/leonardovida/duckdb-ai/compare/v0.11.0...v0.12.0
+
 ## 0.11.0 - 2026-12-13
 
 ### Highlights

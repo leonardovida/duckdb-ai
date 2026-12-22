@@ -126,6 +126,7 @@ SELECT * FROM ai_usage();
 | [`ai_prompts()`](#ai_prompts) | Table macro | List saved prompt versions and their cache namespaces. |
 | [`ai_prompt(name, revision, input)`](#ai_promptname-revision-input) | Macro | Render a pinned prompt with literal input text. |
 | [`ai_prompt_eval(name, revision)`](#ai_prompt_evalname-revision) | Table macro | Prepare an evaluation dataset without inference. |
+| [`ai_config([...])`](#ai_config) | Table | Shows the provider, model, URL and key source each kind of call would use, and what is missing. |
 | [`ai_secrets()`](#ai_secrets) | Table | Lists configured `duckdb_ai` secrets with credentials redacted. |
 | [`ai_models()`](#create-external-model-and-ai_models) | Table | Lists safe external-model metadata and validation status. |
 | [`PRAGMA ai_batch_init`](#pragma-ai_batch_init) | Pragma | Create a persistent job table for OpenAI Batch. |
@@ -2124,6 +2125,42 @@ Returns `sample_id`, `input_text`, `expected`, `provider`, `model`,
 `cache_namespace` and `prompt` as VARCHAR. Missing revisions or empty
 datasets return no rows. Keep revision columns with the predictions.
 
+#### `ai_config([...])`
+
+Description: Shows which provider, model and endpoint each kind of call would
+use with the current settings, secrets and environment variables, and what
+would stop it. It makes no provider request and never returns a key. Run it
+first when a call fails or goes to an unexpected provider.
+
+Pass `provider`, `model`, `secret`, `profile` or `base_url` to check a call
+that uses those options.
+
+Example:
+
+```sql
+SELECT family, ready, provider, model, api_key FROM ai_config();
+
+SELECT problem FROM ai_config(provider := 'anthropic') WHERE family = 'completion';
+```
+
+With no configuration, every family uses a local Ollama server:
+
+| family | ready | provider | model | api_key |
+| --- | --- | --- | --- | --- |
+| completion | true | ollama | llama3.2 | not needed |
+| task | true | ollama | llama3.2 | not needed |
+| aggregate | true | ollama | llama3.2 | not needed |
+| sql_assistant | true | ollama | llama3.2 | not needed |
+| embedding | true | ollama | nomic-embed-text | not needed |
+| decision | true | ollama | nimble | not needed |
+
+Result columns: `family`, `example_function`, `ready`, `provider`, `model`,
+`base_url`, `api_key`, `problem`
+
+- `api_key` is `secret`, `environment`, `missing` or `not needed`.
+- `ready = true` means that nothing is missing in the configuration. It does
+  not prove that the server is running, the key is valid or the model exists.
+
 #### `ai_secrets()`
 
 Description: Lists configured `duckdb_ai` secrets with credential values
@@ -2446,7 +2483,7 @@ Aggregate functions also accept:
 | --- | --- | --- |
 | `instruction`, `task` | `VARCHAR` | Constant instruction for `ai_agg`. |
 | `separator` | `VARCHAR` | Separator inserted between grouped input values. |
-| `max_context_chars` | `BIGINT` | Maximum grouped text characters sent to the model. |
+| `max_context_chars` | `BIGINT` | Maximum grouped text sent to the model in one request, in Unicode characters. |
 | `overflow_policy` | `VARCHAR` | `hierarchical` (default) recursively reduces every input, while `error` rejects groups that exceed `max_context_chars`. |
 
 Classification functions also accept:
@@ -2600,8 +2637,15 @@ The first matching value wins.
    `secret := ...`, or found by provider scope). A secret only fills what the
    steps above left unset, but it always supplies the API key.
 5. Provider environment variables, such as `OPENAI_MODEL`, then
-   `DUCKDB_AI_MODEL`
+   `DUCKDB_AI_MODEL`. Embedding calls first try `OPENAI_EMBEDDING_MODEL` (the
+   provider name in capitals, then `_EMBEDDING_MODEL`) and
+   `DUCKDB_AI_EMBEDDING_MODEL`.
 6. Provider default model
+
+`SELECT * FROM ai_config();` shows the result of these rules for each kind of
+call. API keys and base URLs follow the same idea: a value in the call or
+secret wins, then the provider's own variables, then the generic
+`DUCKDB_AI_API_KEY` and `DUCKDB_AI_BASE_URL`.
 
 A secret for a different provider than the resolved one is skipped, or raises
 an error when it was named with `secret :=`. If session settings select Ollama

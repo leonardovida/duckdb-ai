@@ -5,25 +5,52 @@ source-backed, and validated against the local DuckDB extension tooling.
 
 ## Project Layout
 
-- `src/` contains the C++ extension implementation and public headers.
+- `src/` contains the C++ extension implementation and public headers. See the
+  source map below.
 - `test/sql/` contains deterministic SQLLogic coverage.
 - `test/smoke/` covers mock HTTP provider behavior without
-  external network calls.
+  external network calls. `run_all.py` runs the suites in parallel.
 - `docs/` is the Docusaurus docs source.
 - `website/` contains the Docusaurus site configuration and frontend.
 - `duckdb/` and `extension-ci-tools/` are submodules/vendor tooling; avoid
   editing them unless the task explicitly requires it.
 - `local-docs/` is an ignored local research corpus and should stay out of git.
 
+## Source Map
+
+| To change | Edit |
+| --- | --- |
+| SQL functions, binding, settings, secrets, jobs per row | `src/duckdb_ai_extension.cpp` |
+| Function descriptions and examples in `duckdb_functions()` | `src/duckdb_ai_function_docs.cpp` |
+| HTTP, retries, caching, usage events, request and response bodies | `src/duckdb_ai_provider.cpp` |
+| Provider names, aliases, environment variables, default URLs and models | `src/duckdb_ai_provider_catalog.cpp` |
+| Model prices and `ai_model_catalog()` | `src/duckdb_ai_model_prices.cpp` |
+| JSON parsing and JSON Schema validation | `src/duckdb_ai_json.cpp` |
+| `ai_eval`, `ai_auto` and graders | `src/duckdb_ai_evals.cpp` |
+| SQL macros and tables for prompts, traces, jobs and model selection | `src/include/duckdb_ai_{registry,traces,jobs,selection}.hpp` |
+
 ## Build And Test
 
-Use the repo Makefile from the root:
+Use the repo Makefile from the root. A fresh checkout or worktree first needs
+`git submodule update --init --recursive`.
 
 ```sh
 GEN=ninja make release
 GEN=ninja make test
 GEN=ninja make smoke
 ```
+
+For a fast loop after the first build:
+
+```sh
+cmake --build build/release                        # rebuild only what changed
+make smoke SMOKE="error_messages quickstart"       # run some suites
+python3 test/smoke/run_all.py --list               # suite names
+./build/release/duckdb -c "FROM ai_config()"       # ai is linked in, no INSTALL
+```
+
+The DuckDB 2.0 shell detects coding agents and changes its output format. Set
+`DUCKDB_AGENT_MODE=0` when a script parses the output.
 
 The formatter gate uses DuckDB's formatter. Since DuckDB 2.0 it installs its pinned
 tools (clang-format 11, black, cmake-format) into a virtualenv on first use:
@@ -33,7 +60,9 @@ GEN=ninja make format-check
 GEN=ninja make format-fix
 ```
 
-For docs changes, also run from `website/`:
+`cmake-format` 0.6 fails on Python 3.15. Use an older Python for that step.
+
+For docs changes, also run from `website/` (after `npm ci`):
 
 ```sh
 npm run typecheck
@@ -56,6 +85,32 @@ npm run build
 - If Linux container validation is needed on this machine, prefer a copy under
   `/Users/leov/Documents/...` and set `CMAKE_BUILD_PARALLEL_LEVEL=1` to avoid
   local Docker/Colima memory pressure.
+
+## Common Changes
+
+**Add a SQL function.** Register it in `LoadInternal`, add its description to
+`duckdb_ai_function_docs.cpp` (loading fails without one), document it in
+`docs/functions.md` (the `docs_coverage` smoke checks this), add SQL or smoke
+coverage, and refresh the snapshot with
+`scripts/preview_community_docs.sh --update`.
+
+**Add a named option.** Add it to `AiOptions()` and store it in
+`ApplyCompletionValueOption`. Binding, table functions and error messages read
+the same list. Document it under "Named options" in `docs/functions.md`.
+
+**Add a provider.** Add one row to the provider table in
+`duckdb_ai_provider_catalog.cpp`. Add it to `docs/provider-guides.md` and the
+credential table in `docs/best-practices.md`.
+
+**Run work per row.** Use `PrepareProviderJobs`. It handles NULL inputs,
+per-row models, secrets, `on_error` and cancellation.
+
+**Write an error.** Say what is wrong and what to do next, and name the option
+or variable. Report a caught exception with `duckdb_ai::ErrorMessage(ex)`,
+because `ex.what()` returns JSON.
+
+**Add a smoke suite.** Name it `test/smoke/<name>_smoke.py` and list it in
+`run_all.py`. It must set its own environment and pass when run alone.
 
 ## Documentation Guidance
 

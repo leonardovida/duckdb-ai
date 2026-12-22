@@ -2,6 +2,7 @@
 
 #include "ai_extension.hpp"
 #include "duckdb_ai_evals.hpp"
+#include "duckdb_ai_function_docs.hpp"
 #include "duckdb_ai_provider.hpp"
 #include "duckdb_ai_registry.hpp"
 #include "duckdb_ai_traces.hpp"
@@ -215,18 +216,7 @@ struct AiChunkBindData : public FunctionData {
 	vector<std::pair<idx_t, std::string>> row_options;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiChunkBindData>();
-		result->row_options = row_options;
-		result->source_id = source_id;
-		result->title = title;
-		result->metadata = metadata;
-		result->strategy = strategy;
-		result->chunk_size = chunk_size;
-		result->overlap_percent = overlap_percent;
-		result->prep_search = prep_search;
-		result->enrich = enrich;
-		result->options = options;
-		return std::move(result);
+		return make_uniq<AiChunkBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -271,17 +261,7 @@ struct ExternalModelBindData : public FunctionData {
 	bool replace = false;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<ExternalModelBindData>();
-		result->name = name;
-		result->provider = provider;
-		result->model = model;
-		result->location = location;
-		result->credential = credential;
-		result->model_type = model_type;
-		result->capabilities = capabilities;
-		result->options = options;
-		result->replace = replace;
-		return std::move(result);
+		return make_uniq<ExternalModelBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -306,13 +286,7 @@ struct ControlPlaneBindData : public FunctionData {
 	duckdb_ai::CompletionOptions options;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<ControlPlaneBindData>(operation);
-		result->argument = argument;
-		result->dry_run = dry_run;
-		result->has_max_hourly_cost = has_max_hourly_cost;
-		result->max_hourly_cost_usd = max_hourly_cost_usd;
-		result->options = options;
-		return std::move(result);
+		return make_uniq<ControlPlaneBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -331,13 +305,7 @@ struct DocumentParseBindData : public FunctionData {
 	duckdb_ai::CompletionOptions options;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<DocumentParseBindData>();
-		result->content = content;
-		result->mime_type = mime_type;
-		result->parser_profile = parser_profile;
-		result->pages = pages;
-		result->options = options;
-		return std::move(result);
+		return make_uniq<DocumentParseBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -376,14 +344,7 @@ struct ClassifierBuildBindData : public FunctionData {
 	double confidence_margin = 0.05;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<ClassifierBuildBindData>();
-		result->labels = labels;
-		result->label_options = label_options;
-		result->embedding_options = embedding_options;
-		result->sample_size = sample_size;
-		result->quality_threshold = quality_threshold;
-		result->confidence_margin = confidence_margin;
-		return std::move(result);
+		return make_uniq<ClassifierBuildBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -409,9 +370,7 @@ struct OptimizedClassifierBindData : public FunctionData {
 	duckdb_ai::CompletionOptions fallback_options;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<OptimizedClassifierBindData>();
-		result->fallback_options = fallback_options;
-		return std::move(result);
+		return make_uniq<OptimizedClassifierBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -521,13 +480,7 @@ struct PromptAssistantBindData : public FunctionData {
 	int64_t fix_attempts = 0;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<PromptAssistantBindData>(kind);
-		result->options = options;
-		result->sql = sql;
-		result->error_message = error_message;
-		result->schema_context = schema_context;
-		result->fix_attempts = fix_attempts;
-		return std::move(result);
+		return make_uniq<PromptAssistantBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -593,16 +546,7 @@ struct AiCompletionBindData : public FunctionData {
 	idx_t provider_index = 0;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiCompletionBindData>(request_json, validate_json_output);
-		result->options = options;
-		result->eval_name = eval_name;
-		result->eval_run = eval_run;
-		result->prompt_index = prompt_index;
-		result->has_model_arg = has_model_arg;
-		result->model_index = model_index;
-		result->has_provider_arg = has_provider_arg;
-		result->provider_index = provider_index;
-		return std::move(result);
+		return make_uniq<AiCompletionBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -646,12 +590,7 @@ struct AiRecordBindData : public FunctionData {
 	vector<AiRecordColumn> columns;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiRecordBindData>();
-		result->prompt = prompt;
-		result->response_schema = response_schema;
-		result->options = options;
-		result->columns = columns;
-		return std::move(result);
+		return make_uniq<AiRecordBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -678,15 +617,7 @@ struct AiExtractRecordBindData : public FunctionData {
 	idx_t provider_index = 0;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiExtractRecordBindData>();
-		result->response_schema = response_schema;
-		result->options = options;
-		result->columns = columns;
-		result->has_model_arg = has_model_arg;
-		result->model_index = model_index;
-		result->has_provider_arg = has_provider_arg;
-		result->provider_index = provider_index;
-		return std::move(result);
+		return make_uniq<AiExtractRecordBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -719,17 +650,7 @@ struct AiTaskBindData : public FunctionData {
 	std::string examples;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiTaskBindData>(task, required_args);
-		result->options = options;
-		result->has_model_arg = has_model_arg;
-		result->model_index = model_index;
-		result->has_provider_arg = has_provider_arg;
-		result->provider_index = provider_index;
-		result->parameter_is_label_list = parameter_is_label_list;
-		result->label_descriptions = label_descriptions;
-		result->instructions = instructions;
-		result->examples = examples;
-		return std::move(result);
+		return make_uniq<AiTaskBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -755,13 +676,7 @@ struct AiAggregateBindData : public FunctionData {
 	std::string overflow_policy = "hierarchical";
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiAggregateBindData>(kind);
-		result->options = options;
-		result->instruction = instruction;
-		result->separator = separator;
-		result->max_context_chars = max_context_chars;
-		result->overflow_policy = overflow_policy;
-		return std::move(result);
+		return make_uniq<AiAggregateBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -796,18 +711,7 @@ struct AiPromptSqlBindData : public FunctionData {
 	int64_t fix_attempts = 0;
 
 	unique_ptr<FunctionData> Copy() const override {
-		auto result = make_uniq<AiPromptSqlBindData>();
-		result->options = options;
-		result->schema_context = schema_context;
-		result->schema_options = schema_options;
-		result->has_schema_context_arg = has_schema_context_arg;
-		result->schema_context_index = schema_context_index;
-		result->has_model_arg = has_model_arg;
-		result->model_index = model_index;
-		result->has_provider_arg = has_provider_arg;
-		result->provider_index = provider_index;
-		result->fix_attempts = fix_attempts;
-		return std::move(result);
+		return make_uniq<AiPromptSqlBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
@@ -862,51 +766,111 @@ void ValidateResponseSchemaValue(const std::string &schema, const std::string &f
 	}
 }
 
-bool TryGetOptionType(const std::string &name, LogicalType &type) {
-	if (name == "model" || name == "provider" || name == "profile" || name == "secret" || name == "secret_name" ||
-	    name == "system_prompt" || name == "base_url" || name == "response_format" || name == "response_schema" ||
-	    name == "json_schema" || name == "allowed_hosts" || name == "log_format" || name == "log_tags" ||
-	    name == "on_error" || name == "cache_namespace" || name == "api" || name == "request_options") {
-		type = LogicalType::VARCHAR;
-		return true;
-	}
-	if (name == "temperature" || name == "log_sample_rate" || name == "input_token_price_per_million" ||
-	    name == "output_token_price_per_million") {
-		type = LogicalType::DOUBLE;
-		return true;
-	}
-	if (name == "max_tokens" || name == "retry_count" || name == "retry_backoff_ms" ||
-	    name == "max_concurrent_requests" || name == "min_request_interval_ms" || name == "token_limit_per_minute" ||
-	    name == "connect_timeout_seconds" || name == "cache_max_entries") {
-		type = LogicalType::BIGINT;
-		return true;
-	}
-	if (name == "timeout_seconds" || name == "cache_ttl_seconds") {
-		type = LogicalType::BIGINT;
-		return true;
-	}
-	if (name == "cache" || name == "prompt_cache" || name == "fail_on_error" || name == "use_builtin_model_prices") {
-		type = LogicalType::BOOLEAN;
-		return true;
-	}
-	return false;
+//! Every provider option that ai_* functions accept by name. Binding, the table-function signatures and the
+//! "Unsupported AI option" message all read this list, so an option added here is wired up everywhere except
+//! ApplyCompletionValueOption, which stores its value.
+struct AiOptionSpec {
+	const char *name;
+	LogicalTypeId type;
+	//! Also applies to embedding requests, which have no prompt, output or response format.
+	bool embedding;
+	//! Shapes the response, so functions with a fixed output format do not take it.
+	bool response = false;
+	//! Synonyms work but are left out of messages.
+	bool synonym = false;
+};
+
+const std::vector<AiOptionSpec> &AiOptions() {
+	static const std::vector<AiOptionSpec> options {
+	    {"model", LogicalTypeId::VARCHAR, true},
+	    {"provider", LogicalTypeId::VARCHAR, true},
+	    {"profile", LogicalTypeId::VARCHAR, true},
+	    {"secret", LogicalTypeId::VARCHAR, true},
+	    {"secret_name", LogicalTypeId::VARCHAR, true, false, true},
+	    {"base_url", LogicalTypeId::VARCHAR, true},
+	    {"system_prompt", LogicalTypeId::VARCHAR, false},
+	    {"temperature", LogicalTypeId::DOUBLE, false},
+	    {"max_tokens", LogicalTypeId::BIGINT, false},
+	    {"response_format", LogicalTypeId::VARCHAR, false, true},
+	    {"response_schema", LogicalTypeId::VARCHAR, false, true},
+	    {"json_schema", LogicalTypeId::VARCHAR, false, true, true},
+	    {"request_options", LogicalTypeId::VARCHAR, false},
+	    {"api", LogicalTypeId::VARCHAR, false},
+	    {"on_error", LogicalTypeId::VARCHAR, true},
+	    {"fail_on_error", LogicalTypeId::BOOLEAN, true},
+	    {"timeout_seconds", LogicalTypeId::BIGINT, true},
+	    {"connect_timeout_seconds", LogicalTypeId::BIGINT, true},
+	    {"retry_count", LogicalTypeId::BIGINT, true},
+	    {"retry_backoff_ms", LogicalTypeId::BIGINT, true},
+	    {"max_concurrent_requests", LogicalTypeId::BIGINT, true},
+	    {"min_request_interval_ms", LogicalTypeId::BIGINT, true},
+	    {"token_limit_per_minute", LogicalTypeId::BIGINT, true},
+	    {"cache", LogicalTypeId::BOOLEAN, true},
+	    {"cache_namespace", LogicalTypeId::VARCHAR, true},
+	    {"cache_ttl_seconds", LogicalTypeId::BIGINT, true},
+	    {"cache_max_entries", LogicalTypeId::BIGINT, true},
+	    {"prompt_cache", LogicalTypeId::BOOLEAN, false},
+	    {"allowed_hosts", LogicalTypeId::VARCHAR, true},
+	    {"input_token_price_per_million", LogicalTypeId::DOUBLE, true},
+	    {"output_token_price_per_million", LogicalTypeId::DOUBLE, true},
+	    {"use_builtin_model_prices", LogicalTypeId::BOOLEAN, true},
+	    {"log_format", LogicalTypeId::VARCHAR, true},
+	    {"log_tags", LogicalTypeId::VARCHAR, true},
+	    {"log_sample_rate", LogicalTypeId::DOUBLE, true},
+	};
+	return options;
 }
 
-LogicalType OptionType(const std::string &name) {
-	LogicalType type;
-	if (TryGetOptionType(name, type)) {
-		return type;
+const AiOptionSpec *FindAiOption(const std::string &name) {
+	for (auto &option : AiOptions()) {
+		if (name == option.name) {
+			return &option;
+		}
 	}
-	throw BinderException(
-	    "Unsupported AI option \"%s\". Supported options: model, provider, temperature, "
-	    "system_prompt, max_tokens, base_url, timeout_seconds, retry_count, retry_backoff_ms, "
-	    "max_concurrent_requests, min_request_interval_ms, token_limit_per_minute, cache, "
-	    "cache_namespace, cache_ttl_seconds, cache_max_entries, prompt_cache, connect_timeout_seconds, "
-	    "allowed_hosts, "
-	    "input_token_price_per_million, output_token_price_per_million, use_builtin_model_prices, "
-	    "fail_on_error, on_error, profile, secret, response_format, response_schema, json_schema, "
-	    "log_format, log_tags, log_sample_rate",
-	    name);
+	return nullptr;
+}
+
+bool TryGetOptionType(const std::string &name, LogicalType &type) {
+	auto option = FindAiOption(name);
+	if (option) {
+		type = LogicalType(option->type);
+	}
+	return option != nullptr;
+}
+
+//! Options that one function family handles itself, listed so its error message can suggest them.
+std::vector<std::string> FunctionOnlyOptions(const std::string &function_name) {
+	if (function_name == "ai_classify" || function_name == "ai_classify_labels" ||
+	    function_name == "ai_classify_result") {
+		return {"label_descriptions", "instructions", "examples"};
+	}
+	if (function_name == "ai_agg" || function_name == "ai_summarize_agg") {
+		return {"instruction", "separator", "max_context_chars", "overflow_policy"};
+	}
+	if (function_name == "ai_sql") {
+		return {"schema_context", "include_tables", "exclude_tables", "sample_rows", "dbt_manifest", "fix_attempts"};
+	}
+	if (function_name == "ai_complete") {
+		return {"eval", "eval_run"};
+	}
+	return {};
+}
+
+[[noreturn]] void ThrowUnsupportedOption(const std::string &function_name, const std::string &name,
+                                         bool embedding = false) {
+	vector<string> supported;
+	for (auto &option : FunctionOnlyOptions(function_name)) {
+		supported.push_back(option);
+	}
+	for (auto &option : AiOptions()) {
+		if (!option.synonym && (option.embedding || !embedding)) {
+			supported.emplace_back(option.name);
+		}
+	}
+	throw BinderException("Unsupported AI option \"%s\"%s.%s\nSupported options: %s", name,
+	                      function_name.empty() ? "" : " for " + function_name,
+	                      StringUtil::CandidatesErrorMessage(supported, name, "Did you mean", 3),
+	                      StringUtil::Join(supported, ", "));
 }
 
 std::string FunctionName(const BoundSimpleFunction &function) {
@@ -1057,6 +1021,12 @@ Value EvaluateConstantOption(ClientContext &context, Expression &expr, const std
 		throw BinderException("AI option \"%s\" must not be NULL", name);
 	}
 	return OptionValueAs(value, name, target_type);
+}
+
+//! A NULL option, for example model := getvariable('unset_model'), leaves the session or provider default.
+bool IsNullOption(ClientContext &context, Expression &expr) {
+	RequireResolvedArgument(expr);
+	return expr.IsFoldable() && ExpressionExecutor::EvaluateScalar(context, expr).IsNull();
 }
 
 Value CastOptionValue(const Value &value_p, const std::string &function_name, const std::string &name,
@@ -1369,10 +1339,11 @@ void ApplyNamedOption(ClientContext &context, duckdb_ai::CompletionOptions &opti
 		options.return_result = BooleanValue::Get(value);
 		return;
 	}
-	auto target_type = OptionType(name);
-	// A NULL option, for example model := getvariable('unset_model'), leaves the session or provider default.
-	RequireResolvedArgument(expr);
-	if (expr.IsFoldable() && ExpressionExecutor::EvaluateScalar(context, expr).IsNull()) {
+	LogicalType target_type;
+	if (!TryGetOptionType(name, target_type)) {
+		ThrowUnsupportedOption(options.function_name, name);
+	}
+	if (IsNullOption(context, expr)) {
 		return;
 	}
 	auto value = EvaluateConstantOption(context, expr, name, target_type);
@@ -1464,14 +1435,11 @@ void ApplyDoubleSetting(ClientContext &context, const std::string &name, double 
 		return;
 	}
 	auto setting = DoubleValue::Get(value.DefaultCastAs(LogicalType::DOUBLE));
-	if (!std::isfinite(setting)) {
-		throw BinderException("Setting %s must be between 0 and 1", name);
-	}
-	if (setting < 0) {
+	if (setting == -1) {
 		return;
 	}
-	if (setting > 1) {
-		throw BinderException("Setting %s must be between 0 and 1", name);
+	if (!std::isfinite(setting) || setting < 0 || setting > 1) {
+		throw BinderException("Setting %s must be between 0 and 1, or -1 to use the default", name);
 	}
 	target = setting;
 	has_target = true;
@@ -1493,24 +1461,6 @@ void ApplyNonNegativeDoubleSetting(ClientContext &context, const std::string &na
 	has_target = true;
 }
 
-void ApplyBigIntRangeSetting(ClientContext &context, const std::string &name, int64_t &target, bool &has_target,
-                             int64_t min_value, int64_t max_value) {
-	Value value;
-	if (!TryGetSetting(context, name, value)) {
-		return;
-	}
-	auto setting = BigIntValue::Get(value.DefaultCastAs(LogicalType::BIGINT));
-	if (setting < 0) {
-		return;
-	}
-	if (setting < min_value || setting > max_value) {
-		throw BinderException("Setting %s must be between %lld and %lld", name, static_cast<long long>(min_value),
-		                      static_cast<long long>(max_value));
-	}
-	target = setting;
-	has_target = true;
-}
-
 void ApplyOptionalBigIntRangeSetting(ClientContext &context, const std::string &name, int64_t &target, bool &has_target,
                                      int64_t min_value, int64_t max_value) {
 	Value value;
@@ -1522,7 +1472,7 @@ void ApplyOptionalBigIntRangeSetting(ClientContext &context, const std::string &
 		return;
 	}
 	if (setting < min_value || setting > max_value) {
-		throw BinderException("Setting %s must be between %lld and %lld, or -1 to disable", name,
+		throw BinderException("Setting %s must be between %lld and %lld, or -1 to use the default", name,
 		                      static_cast<long long>(min_value), static_cast<long long>(max_value));
 	}
 	target = setting;
@@ -1558,9 +1508,10 @@ void ApplySettingsWithPrefix(ClientContext &context, const std::string &prefix, 
 	ApplyBoolSetting(context, prefix + "_log_include_text", options.log_include_text, options.has_log_include_text);
 	ApplyBoolSetting(context, prefix + "_log_strict", options.log_strict, options.has_log_strict);
 	ApplyDoubleSetting(context, prefix + "_log_sample_rate", options.log_sample_rate, options.has_log_sample_rate);
-	ApplyBigIntRangeSetting(context, prefix + "_retry_count", options.retry_count, options.has_retry_count, 0, 10);
-	ApplyBigIntRangeSetting(context, prefix + "_retry_backoff_ms", options.retry_backoff_ms,
-	                        options.has_retry_backoff_ms, 0, 60000);
+	ApplyOptionalBigIntRangeSetting(context, prefix + "_retry_count", options.retry_count, options.has_retry_count, 0,
+	                                10);
+	ApplyOptionalBigIntRangeSetting(context, prefix + "_retry_backoff_ms", options.retry_backoff_ms,
+	                                options.has_retry_backoff_ms, 0, 60000);
 	ApplyOptionalBigIntRangeSetting(context, prefix + "_max_concurrent_requests", options.max_concurrent_requests,
 	                                options.has_max_concurrent_requests, 0,
 	                                static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS));
@@ -2375,7 +2326,7 @@ void RunProviderJobs(std::vector<JOB> &jobs, CALLBACK callback) {
 			throw;
 		} catch (std::exception &ex) {
 			job.exception = std::current_exception();
-			job.error_message = ex.what();
+			job.error_message = duckdb_ai::ErrorMessage(ex);
 		} catch (...) {
 			job.exception = std::current_exception();
 			job.error_message = "unknown AI provider error";
@@ -2405,6 +2356,54 @@ bool ReadRuntimeOptions(ClientContext &context, const duckdb_ai::CompletionOptio
 		options.explicit_provider = true;
 	}
 	return true;
+}
+
+//! Builds one provider job for every row that has work to do. read_inputs fills the job and returns false for a NULL
+//! input, which skips the row like a NULL per-row model or provider does. Secrets are resolved once per distinct
+//! option set. A configuration error stops the query, or goes to fail when the call captures errors.
+template <class JOB, class BIND_DATA, class READ, class SKIP, class FAIL>
+std::vector<JOB> PrepareProviderJobs(ClientContext &context, DataChunk &args, const BIND_DATA &bind_data,
+                                     READ read_inputs, SKIP skip, FAIL fail) {
+	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
+	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
+	std::vector<JOB> jobs;
+	jobs.reserve(args.size());
+	std::vector<SecretResolutionCacheEntry> secret_cache;
+	for (idx_t row = 0; row < args.size(); row++) {
+		JOB job;
+		job.row = row;
+		if (!read_inputs(row, job) ||
+		    !ReadRuntimeOptions(context, bind_data.options, bind_data.has_model_arg, model_reader.get(),
+		                        bind_data.has_provider_arg, provider_reader.get(), row, job.options)) {
+			skip(row);
+			continue;
+		}
+		job.fail_on_error = job.options.fail_on_error;
+		try {
+			ApplyAiProviderSecretCached(context, job.options, secret_cache);
+		} catch (InterruptException &) {
+			// Cancellation and timeouts must fail the query even with on_error := 'null'.
+			throw;
+		} catch (std::exception &ex) {
+			if (job.fail_on_error) {
+				throw;
+			}
+			fail(row, job.options, ex);
+			continue;
+		}
+		jobs.push_back(std::move(job));
+	}
+	return jobs;
+}
+
+template <class JOB, class BIND_DATA, class READ>
+std::vector<JOB> PrepareProviderJobs(ClientContext &context, DataChunk &args, const BIND_DATA &bind_data,
+                                     ModelResultWriter &writer, READ read_inputs) {
+	return PrepareProviderJobs<JOB>(
+	    context, args, bind_data, read_inputs, [&](idx_t row) { writer.Skip(row); },
+	    [&](idx_t row, const duckdb_ai::CompletionOptions &options, const std::exception &ex) {
+		    writer.Fail(row, options, ex);
+	    });
 }
 
 std::string TrimJsonWhitespace(const std::string &input) {
@@ -2535,9 +2534,6 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<string_t>(result);
 	StringVectorReader prompt_reader(args, bind_data.prompt_index);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
 	const bool automatic = !bind_data.eval_name.empty();
 	duckdb_ai::EvalRoute route;
 	if (automatic) {
@@ -2558,51 +2554,32 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 		ApplyServingCache(route.options, bind_data.options);
 	}
 	std::vector<ProviderStringJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string prompt;
-		if (!prompt_reader.Read(row, prompt)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			if (automatic) {
-				options = route.options;
-				options.fail_on_error = bind_data.options.fail_on_error;
-			} else {
-				ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			}
-			if (options.return_result && options.function_name == "ai_provider_call") {
-				// For native calls the model lives in the body, even if a chat model is set in the session.
-				auto doc = ParseSqlJson(prompt);
-				auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
-				options.model = SqlJsonString(root, "model");
-			}
+	if (automatic) {
+		for (idx_t row = 0; row < args.size(); row++) {
 			ProviderStringJob job;
 			job.row = row;
-			if (bind_data.validate_json_output) {
-				ApplyJsonCompletionSystemPrompt(options, options.response_schema);
+			if (!prompt_reader.Read(row, job.input)) {
+				continue;
 			}
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(prompt);
+			job.options = route.options;
+			job.options.fail_on_error = bind_data.options.fail_on_error;
+			job.fail_on_error = job.options.fail_on_error;
 			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
+		}
+	} else {
+		jobs = PrepareProviderJobs<ProviderStringJob>(
+		    state.GetContext(), args, bind_data, writer,
+		    [&](idx_t row, ProviderStringJob &job) { return prompt_reader.Read(row, job.input); });
+	}
+	for (auto &job : jobs) {
+		if (job.options.return_result && job.options.function_name == "ai_provider_call") {
+			// For native calls the model lives in the body, even if a chat model is set in the session.
+			auto doc = ParseSqlJson(job.input);
+			auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+			job.options.model = SqlJsonString(root, "model");
+		}
+		if (bind_data.validate_json_output) {
+			ApplyJsonCompletionSystemPrompt(job.options, job.options.response_schema);
 		}
 	}
 
@@ -2673,40 +2650,13 @@ void AiTryCompleteFunction(DataChunk &args, ExpressionState &state, Vector &resu
 
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	StringVectorReader prompt_reader(args, bind_data.prompt_index);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderStringJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string prompt;
-		if (!prompt_reader.Read(row, prompt)) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderStringJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = false;
-			job.input = prompt;
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			result.SetValue(row, AiTryCompleteValue(result_type, "", true, ex.what()));
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderStringJob>(
+	    state.GetContext(), args, bind_data,
+	    [&](idx_t row, ProviderStringJob &job) { return prompt_reader.Read(row, job.input); },
+	    [&](idx_t row) { FlatVector::SetNull(result, row, true); },
+	    [&](idx_t row, const duckdb_ai::CompletionOptions &, const std::exception &ex) {
+		    result.SetValue(row, AiTryCompleteValue(result_type, "", true, duckdb_ai::ErrorMessage(ex)));
+	    });
 
 	RunProviderJobs(jobs,
 	                [&](ProviderStringJob &job) { job.output = duckdb_ai::Complete(job.input, job.options).text; });
@@ -2943,9 +2893,11 @@ unique_ptr<FunctionData> AiRecordBind(ClientContext &context, TableFunctionBindI
 	bind_data->options.response_format = "json_schema";
 	if (input.inputs.size() > 2) {
 		bind_data->options.model = OptionalTableStringInput(input, 2, "ai_complete_record");
+		bind_data->options.explicit_model = true;
 	}
 	if (input.inputs.size() > 3) {
 		bind_data->options.provider = OptionalTableStringInput(input, 3, "ai_complete_record");
+		bind_data->options.explicit_provider = true;
 	}
 	for (auto &named_parameter : input.named_parameters) {
 		ApplyAiRecordValueOption(bind_data->options, LowerAscii(named_parameter.first), named_parameter.second);
@@ -3079,46 +3031,12 @@ void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &ou
 	ModelResultWriter writer(output, bind_data.options.return_result);
 	auto &result = writer.values;
 	StringVectorReader input_reader(args, 0);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderRecordJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input_text;
-		if (!input_reader.Read(row, input_text)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ApplyJsonCompletionSystemPrompt(options, bind_data.response_schema);
-			ProviderRecordJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(input_text);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderRecordJob>(
+	    state.GetContext(), args, bind_data, writer,
+	    [&](idx_t row, ProviderRecordJob &job) { return input_reader.Read(row, job.input); });
 
 	RunProviderJobs(jobs, [&](ProviderRecordJob &job) {
+		ApplyJsonCompletionSystemPrompt(job.options, bind_data.response_schema);
 		duckdb_ai::Complete(job.input, job.options, [&](const duckdb_ai::CompletionResult &response) {
 			job.record = Value::STRUCT(
 			    AiRecordStructType(bind_data.columns),
@@ -3134,15 +3052,13 @@ void AiExtractRecordFunction(DataChunk &args, ExpressionState &state, Vector &ou
 	}
 }
 
-bool IsEmbeddingOption(const std::string &name) {
-	return name == "model" || name == "provider" || name == "profile" || name == "secret" || name == "secret_name" ||
-	       name == "base_url" || name == "timeout_seconds" || name == "retry_count" || name == "retry_backoff_ms" ||
-	       name == "max_concurrent_requests" || name == "min_request_interval_ms" || name == "token_limit_per_minute" ||
-	       name == "cache_namespace" || name == "cache_ttl_seconds" || name == "cache_max_entries" ||
-	       name == "connect_timeout_seconds" || name == "input_token_price_per_million" ||
-	       name == "output_token_price_per_million" || name == "use_builtin_model_prices" || name == "cache" ||
-	       name == "allowed_hosts" || name == "fail_on_error" || name == "on_error" || name == "log_format" ||
-	       name == "log_tags" || name == "log_sample_rate";
+void ApplyEmbeddingOption(ClientContext &context, duckdb_ai::CompletionOptions &options, Expression &expr,
+                          const std::string &name) {
+	auto option = FindAiOption(name);
+	if (name != "return_result" && (!option || !option->embedding)) {
+		ThrowUnsupportedOption(options.function_name, name, true);
+	}
+	ApplyNamedOption(context, options, expr, name);
 }
 
 unique_ptr<FunctionData> AiEmbeddingBindInternal(ClientContext &context, BoundScalarFunction &bound_function,
@@ -3161,17 +3077,7 @@ unique_ptr<FunctionData> AiEmbeddingBindInternal(ClientContext &context, BoundSc
 			BindModelProviderPositionalOption(*bind_data, bound_function, i, positional_option_count);
 			continue;
 		}
-		if (alias != "return_result" && !IsEmbeddingOption(alias)) {
-			throw BinderException(
-			    "Unsupported AI embedding option \"%s\". Supported options: model, provider, "
-			    "profile, secret, base_url, timeout_seconds, retry_count, retry_backoff_ms, fail_on_error, "
-			    "on_error, max_concurrent_requests, min_request_interval_ms, token_limit_per_minute, "
-			    "cache, cache_namespace, cache_ttl_seconds, cache_max_entries, allowed_hosts, connect_timeout_seconds, "
-			    "input_token_price_per_million, output_token_price_per_million, use_builtin_model_prices, "
-			    "log_format, log_tags, log_sample_rate, return_result",
-			    alias);
-		}
-		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
+		ApplyEmbeddingOption(context, bind_data->options, *arguments[i], alias);
 	}
 	bound_function.SetReturnType(ModelResultType(
 	    bind_data->options, request_json ? LogicalType::VARCHAR : LogicalType::LIST(LogicalType::DOUBLE)));
@@ -3204,17 +3110,7 @@ unique_ptr<FunctionData> AiSimilarityBind(ClientContext &context, BoundScalarFun
 			BindModelProviderPositionalOption(*bind_data, bound_function, i, positional_option_count);
 			continue;
 		}
-		if (alias != "return_result" && !IsEmbeddingOption(alias)) {
-			throw BinderException(
-			    "Unsupported AI similarity option \"%s\". Supported options: model, provider, "
-			    "profile, secret, base_url, timeout_seconds, retry_count, retry_backoff_ms, fail_on_error, "
-			    "on_error, max_concurrent_requests, min_request_interval_ms, token_limit_per_minute, cache, "
-			    "cache_namespace, cache_ttl_seconds, cache_max_entries, allowed_hosts, connect_timeout_seconds, "
-			    "input_token_price_per_million, output_token_price_per_million, use_builtin_model_prices, "
-			    "log_format, log_tags, log_sample_rate, return_result",
-			    alias);
-		}
-		ApplyNamedOption(context, bind_data->options, *arguments[i], alias);
+		ApplyEmbeddingOption(context, bind_data->options, *arguments[i], alias);
 	}
 	bound_function.SetReturnType(ModelResultType(bind_data->options, LogicalType::DOUBLE));
 	return std::move(bind_data);
@@ -3246,43 +3142,8 @@ template <class JOB>
 std::vector<JOB> PrepareEmbeddingJobs(ClientContext &context, DataChunk &args, const AiCompletionBindData &bind_data,
                                       ModelResultWriter &writer) {
 	StringVectorReader input_reader(args, bind_data.prompt_index);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-	std::vector<JOB> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input;
-		if (!input_reader.Read(row, input)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(context, bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(context, options, secret_cache);
-			JOB job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(input);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
-	return jobs;
+	return PrepareProviderJobs<JOB>(context, args, bind_data, writer,
+	                                [&](idx_t row, JOB &job) { return input_reader.Read(row, job.input); });
 }
 
 double CosineSimilarity(const std::vector<double> &left, const std::vector<double> &right) {
@@ -3402,45 +3263,10 @@ void AiRerankFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto result_data = FlatVector::GetDataMutable<double>(result);
 	StringVectorReader query_reader(args, 0);
 	StringVectorReader candidate_reader(args, 1);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderDoubleJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string query;
-		std::string candidate;
-		if (!query_reader.Read(row, query) || !candidate_reader.Read(row, candidate)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderDoubleJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.left = std::move(query);
-			job.right = std::move(candidate);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderDoubleJob>(
+	    state.GetContext(), args, bind_data, writer, [&](idx_t row, ProviderDoubleJob &job) {
+		    return query_reader.Read(row, job.left) && candidate_reader.Read(row, job.right);
+	    });
 
 	RunProviderJobs(jobs, [&](ProviderDoubleJob &job) {
 		if (generic_score) {
@@ -3478,7 +3304,7 @@ void FailEmptyEmbeddingInput(JOB &job, bool empty) {
 		throw InvalidInputException("ai_embed input must not be empty");
 	}
 	InvalidInputException error("ai_embed input must not be empty");
-	job.error_message = error.what();
+	job.error_message = duckdb_ai::ErrorMessage(error);
 	job.exception = std::make_exception_ptr(error);
 }
 
@@ -3634,7 +3460,7 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 					job.completed = true;
 				} catch (std::exception &ex) {
 					job.exception = std::current_exception();
-					job.error_message = ex.what();
+					job.error_message = duckdb_ai::ErrorMessage(ex);
 				}
 			}
 		} catch (InterruptException &) {
@@ -3642,7 +3468,7 @@ void ComputeSimilarityScores(ClientContext &context, std::vector<ProviderDoubleJ
 		} catch (std::exception &ex) {
 			for (auto row : group_rows) {
 				jobs[row].exception = std::current_exception();
-				jobs[row].error_message = ex.what();
+				jobs[row].error_message = duckdb_ai::ErrorMessage(ex);
 			}
 			if (group_options.fail_on_error) {
 				throw;
@@ -3661,45 +3487,10 @@ void AiSimilarityFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 	auto result_data = FlatVector::GetDataMutable<double>(result);
 	StringVectorReader left_reader(args, 0);
 	StringVectorReader right_reader(args, 1);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderDoubleJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string left;
-		std::string right;
-		if (!left_reader.Read(row, left) || !right_reader.Read(row, right)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderDoubleJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.left = std::move(left);
-			job.right = std::move(right);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderDoubleJob>(
+	    state.GetContext(), args, bind_data, writer, [&](idx_t row, ProviderDoubleJob &job) {
+		    return left_reader.Read(row, job.left) && right_reader.Read(row, job.right);
+	    });
 
 	ComputeSimilarityScores(state.GetContext(), jobs);
 
@@ -3823,6 +3614,9 @@ unique_ptr<FunctionData> AiTaskBindInternal(ClientContext &context, BoundScalarF
 		}
 		if (task == AiTaskKind::CLASSIFY &&
 		    (alias == "label_descriptions" || alias == "instructions" || alias == "examples")) {
+			if (IsNullOption(context, *arguments[i])) {
+				continue;
+			}
 			auto value = EvaluateConstantOption(context, *arguments[i], alias, LogicalType::VARCHAR);
 			auto text = StringValue::Get(value);
 			if (alias == "label_descriptions") {
@@ -4059,8 +3853,10 @@ unique_ptr<FunctionData> AiAggregateBindInternal(ClientContext &context, BoundAg
 			positional_option_count++;
 			if (positional_option_count == 1) {
 				bind_data->options.model = EvaluateConstantString(context, *arguments[i], "model");
+				bind_data->options.explicit_model = true;
 			} else if (positional_option_count == 2) {
 				bind_data->options.provider = EvaluateConstantString(context, *arguments[i], "provider");
+				bind_data->options.explicit_provider = true;
 			} else {
 				throw BinderException("%s supports at most two positional options after the instruction: model and "
 				                      "provider",
@@ -4152,28 +3948,28 @@ std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const s
 	return prompt;
 }
 
-idx_t Utf8SafeChunkEnd(const std::string &input, idx_t start, idx_t requested_end) {
-	auto end = MinValue<idx_t>(requested_end, input.size());
-	while (end > start && end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0U) == 0x80) {
-		end--;
-	}
-	if (end != start) {
-		return end;
-	}
-	// The limit is smaller than one character: take the whole character instead of splitting it.
-	end = MinValue<idx_t>(start + 1, input.size());
-	while (end < input.size() && (static_cast<unsigned char>(input[end]) & 0xc0U) == 0x80) {
-		end++;
-	}
-	return end;
+idx_t CharacterCount(const std::string &text) {
+	return NumericCast<idx_t>(duckdb_ai::Utf8CharacterCount(text));
 }
 
+//! Splits UTF-8 text into pieces of at most max_chars characters, never inside a character.
 std::vector<std::string> SplitAggregateValues(const std::string &values, idx_t max_chars) {
 	std::vector<std::string> chunks;
-	for (idx_t start = 0; start < values.size();) {
-		auto end = Utf8SafeChunkEnd(values, start, start + max_chars);
-		chunks.push_back(values.substr(start, end - start));
-		start = end;
+	idx_t start = 0;
+	idx_t characters = 0;
+	for (idx_t i = 0; i < values.size(); i++) {
+		if ((static_cast<unsigned char>(values[i]) & 0xc0U) == 0x80) {
+			continue;
+		}
+		if (characters == max_chars) {
+			chunks.push_back(values.substr(start, i - start));
+			start = i;
+			characters = 0;
+		}
+		characters++;
+	}
+	if (start < values.size()) {
+		chunks.push_back(values.substr(start));
 	}
 	return chunks;
 }
@@ -4182,24 +3978,31 @@ std::vector<std::string> PackAggregateValues(const std::vector<std::string> &val
                                              idx_t max_chars) {
 	std::vector<std::string> chunks;
 	std::string packed;
+	idx_t packed_chars = 0;
+	auto separator_chars = CharacterCount(separator);
 	for (auto &value : values) {
-		if (value.size() > max_chars) {
+		auto value_chars = CharacterCount(value);
+		if (value_chars > max_chars) {
 			if (!packed.empty()) {
 				chunks.push_back(std::move(packed));
 				packed.clear();
+				packed_chars = 0;
 			}
 			auto split = SplitAggregateValues(value, max_chars);
 			chunks.insert(chunks.end(), std::make_move_iterator(split.begin()), std::make_move_iterator(split.end()));
 			continue;
 		}
-		if (!packed.empty() && packed.size() + separator.size() + value.size() > max_chars) {
+		if (!packed.empty() && packed_chars + separator_chars + value_chars > max_chars) {
 			chunks.push_back(std::move(packed));
 			packed.clear();
+			packed_chars = 0;
 		}
 		if (!packed.empty()) {
 			packed += separator;
+			packed_chars += separator_chars;
 		}
 		packed += value;
+		packed_chars += value_chars;
 	}
 	if (!packed.empty()) {
 		chunks.push_back(std::move(packed));
@@ -4209,15 +4012,16 @@ std::vector<std::string> PackAggregateValues(const std::vector<std::string> &val
 
 std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const std::string &values, idx_t row_count) {
 	auto root_operation_id = bind_data.options.query_id + ":aggregate";
-	if (values.size() <= bind_data.max_context_chars) {
+	auto input_chars = CharacterCount(values);
+	if (input_chars <= bind_data.max_context_chars) {
 		auto options = bind_data.options;
 		options.parent_operation_id = root_operation_id;
 		options.operation_id = root_operation_id + ":final";
 		return duckdb_ai::Complete(BuildAiAggregatePrompt(bind_data, values, row_count, false), options).text;
 	}
 	if (bind_data.overflow_policy == "error") {
-		throw InvalidInputException("AI aggregate input has %llu bytes, exceeding max_context_chars=%llu",
-		                            static_cast<unsigned long long>(values.size()),
+		throw InvalidInputException("AI aggregate input has %llu characters, exceeding max_context_chars=%llu",
+		                            static_cast<unsigned long long>(input_chars),
 		                            static_cast<unsigned long long>(bind_data.max_context_chars));
 	}
 
@@ -5253,7 +5057,7 @@ bool TryCollectSampleRows(ClientContext &context, TableCatalogEntry &table, Sche
 		}
 		return true;
 	} catch (std::exception &ex) {
-		info.sample_error = ex.what();
+		info.sample_error = duckdb_ai::ErrorMessage(ex);
 		return false;
 	}
 }
@@ -5431,53 +5235,16 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	if (bind_data.required_args == 2 && bind_data.parameter_is_label_list) {
 		label_list_reader = make_uniq<StringListVectorReader>(args, 1);
 	}
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderStringJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input;
-		if (!input_reader.Read(row, input)) {
-			writer.Skip(row);
-			continue;
-		}
-		std::string parameter;
-		if (bind_data.required_args == 2) {
-			auto read_parameter = bind_data.parameter_is_label_list ? label_list_reader->Read(row, parameter)
-			                                                        : parameter_reader->Read(row, parameter);
-			if (!read_parameter) {
-				writer.Skip(row);
-				continue;
-			}
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderStringJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(input);
-			job.parameter = std::move(parameter);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderStringJob>(
+	    state.GetContext(), args, bind_data, writer, [&](idx_t row, ProviderStringJob &job) {
+		    if (!input_reader.Read(row, job.input)) {
+			    return false;
+		    }
+		    if (label_list_reader) {
+			    return label_list_reader->Read(row, job.parameter);
+		    }
+		    return !parameter_reader || parameter_reader->Read(row, job.parameter);
+	    });
 
 	RunProviderJobs(jobs, [&](ProviderStringJob &job) {
 		if (bind_data.task == AiTaskKind::CLASSIFY) {
@@ -5557,47 +5324,11 @@ void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &o
 	if (bind_data.parameter_is_label_list) {
 		label_list_reader = make_uniq<StringListVectorReader>(args, 1);
 	}
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderStringListJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input;
-		std::string labels;
-		auto read_labels =
-		    bind_data.parameter_is_label_list ? label_list_reader->Read(row, labels) : label_reader->Read(row, labels);
-		if (!input_reader.Read(row, input) || !read_labels) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderStringListJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(input);
-			job.parameter = std::move(labels);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto read_labels = [&](idx_t row, ProviderStringListJob &job) {
+		return input_reader.Read(row, job.input) && (label_list_reader ? label_list_reader->Read(row, job.parameter)
+		                                                               : label_reader->Read(row, job.parameter));
+	};
+	auto jobs = PrepareProviderJobs<ProviderStringListJob>(state.GetContext(), args, bind_data, writer, read_labels);
 
 	RunProviderJobs(jobs, [&](ProviderStringListJob &job) {
 		RequireValidClassificationLabels("ai_classify_labels", job.parameter);
@@ -5680,42 +5411,17 @@ void AiClassifyResultFunction(DataChunk &args, ExpressionState &state, Vector &r
 	if (bind_data.parameter_is_label_list) {
 		label_list_reader = make_uniq<StringListVectorReader>(args, 1);
 	}
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-	std::vector<ProviderStringListJob> jobs;
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input;
-		std::string labels;
-		auto read_labels =
-		    bind_data.parameter_is_label_list ? label_list_reader->Read(row, labels) : label_reader->Read(row, labels);
-		if (!input_reader.Read(row, input) || !read_labels) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			FlatVector::SetNull(result, row, true);
-			continue;
-		}
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderStringListJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = false;
-			job.input = std::move(input);
-			job.parameter = std::move(labels);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			result.SetValue(row,
-			                AiClassifyResultValue(result_type, {}, ex.what(),
-			                                      R"({"stage":"configuration","multi_label":true,"status":"error"})"));
-		}
-	}
+	auto read_labels = [&](idx_t row, ProviderStringListJob &job) {
+		return input_reader.Read(row, job.input) && (label_list_reader ? label_list_reader->Read(row, job.parameter)
+		                                                               : label_reader->Read(row, job.parameter));
+	};
+	auto jobs = PrepareProviderJobs<ProviderStringListJob>(
+	    state.GetContext(), args, bind_data, read_labels, [&](idx_t row) { FlatVector::SetNull(result, row, true); },
+	    [&](idx_t row, const duckdb_ai::CompletionOptions &, const std::exception &ex) {
+		    result.SetValue(row,
+		                    AiClassifyResultValue(result_type, {}, duckdb_ai::ErrorMessage(ex),
+		                                          R"({"stage":"configuration","multi_label":true,"status":"error"})"));
+	    });
 	RunProviderJobs(jobs, [&](ProviderStringListJob &job) {
 		RequireValidClassificationLabels("ai_classify_result", job.parameter);
 		AppendSystemPrompt(job.options,
@@ -6176,45 +5882,10 @@ void AiFilterFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto result_data = FlatVector::GetDataMutable<bool>(result);
 	StringVectorReader input_reader(args, 0);
 	StringVectorReader predicate_reader(args, 1);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderBoolJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string input;
-		std::string predicate;
-		if (!input_reader.Read(row, input) || !predicate_reader.Read(row, predicate)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderBoolJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(input);
-			job.parameter = std::move(predicate);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderBoolJob>(
+	    state.GetContext(), args, bind_data, writer, [&](idx_t row, ProviderBoolJob &job) {
+		    return input_reader.Read(row, job.input) && predicate_reader.Read(row, job.parameter);
+	    });
 
 	RunProviderJobs(jobs, [&](ProviderBoolJob &job) {
 		if (duckdb_ai::ResolveProvider(job.options).protocol == "typesafe_jev") {
@@ -6786,9 +6457,11 @@ unique_ptr<TableRef> PromptQueryBindReplace(ClientContext &context, TableFunctio
 	int64_t fix_attempts = 0;
 	if (input.inputs.size() > 2) {
 		options.model = OptionalTableStringInput(input, 2, "ai_query_data");
+		options.explicit_model = true;
 	}
 	if (input.inputs.size() > 3) {
 		options.provider = OptionalTableStringInput(input, 3, "ai_query_data");
+		options.explicit_provider = true;
 	}
 	for (auto &named_parameter : input.named_parameters) {
 		ApplyPromptQueryValueOption(options, schema_context, schema_options, fix_attempts,
@@ -6843,57 +6516,24 @@ void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &output
 	StringVectorReader question_reader(args, 0);
 	auto schema_context_reader =
 	    OptionalStringReader(args, bind_data.has_schema_context_arg, bind_data.schema_context_index);
-	auto model_reader = OptionalStringReader(args, bind_data.has_model_arg, bind_data.model_index);
-	auto provider_reader = OptionalStringReader(args, bind_data.has_provider_arg, bind_data.provider_index);
-
-	std::vector<ProviderStringJob> jobs;
-	jobs.reserve(args.size());
-	std::vector<SecretResolutionCacheEntry> secret_cache;
-	for (idx_t row = 0; row < args.size(); row++) {
-		std::string question;
-		if (!question_reader.Read(row, question)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		auto schema_context = bind_data.schema_context;
-		if (bind_data.has_schema_context_arg && !schema_context_reader->Read(row, schema_context)) {
-			writer.Skip(row);
-			continue;
-		}
-		if (schema_context.empty()) {
-			if (!has_auto_schema_context) {
-				auto_schema_context = BuildPromptSchemaContext(state.GetContext(), bind_data.schema_options, true);
-				has_auto_schema_context = true;
-			}
-			schema_context = auto_schema_context;
-		}
-
-		duckdb_ai::CompletionOptions options;
-		if (!ReadRuntimeOptions(state.GetContext(), bind_data.options, bind_data.has_model_arg, model_reader.get(),
-		                        bind_data.has_provider_arg, provider_reader.get(), row, options)) {
-			writer.Skip(row);
-			continue;
-		}
-
-		try {
-			ApplyAiProviderSecretCached(state.GetContext(), options, secret_cache);
-			ProviderStringJob job;
-			job.row = row;
-			job.options = options;
-			job.fail_on_error = options.fail_on_error;
-			job.input = std::move(question);
-			job.parameter = std::move(schema_context);
-			jobs.push_back(std::move(job));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (options.fail_on_error) {
-				throw;
-			}
-			writer.Fail(row, options, ex);
-		}
-	}
+	auto jobs = PrepareProviderJobs<ProviderStringJob>(
+	    state.GetContext(), args, bind_data, writer, [&](idx_t row, ProviderStringJob &job) {
+		    if (!question_reader.Read(row, job.input)) {
+			    return false;
+		    }
+		    job.parameter = bind_data.schema_context;
+		    if (schema_context_reader && !schema_context_reader->Read(row, job.parameter)) {
+			    return false;
+		    }
+		    if (job.parameter.empty()) {
+			    if (!has_auto_schema_context) {
+				    auto_schema_context = BuildPromptSchemaContext(state.GetContext(), bind_data.schema_options, true);
+				    has_auto_schema_context = true;
+			    }
+			    job.parameter = auto_schema_context;
+		    }
+		    return true;
+	    });
 
 	RunProviderJobs(
 	    jobs, [&](ProviderStringJob &job) { job.output = GeneratePromptSql(job.input, job.parameter, job.options); });
@@ -7389,6 +7029,104 @@ void AiSecretsFunction(ClientContext &, TableFunctionInput &data_p, DataChunk &o
 	output.SetChildCardinality(count);
 }
 
+struct AiConfigBindData : public FunctionData {
+	//! Resolved like a call would be, one entry per function family.
+	struct Family {
+		const char *name;
+		const char *function_name;
+		AiModelSettingKind kind;
+	};
+
+	vector<std::pair<std::string, Value>> overrides;
+
+	unique_ptr<FunctionData> Copy() const override {
+		return make_uniq<AiConfigBindData>(*this);
+	}
+
+	bool Equals(const FunctionData &other_p) const override {
+		return overrides == other_p.Cast<AiConfigBindData>().overrides;
+	}
+
+	bool SupportStatementCache() const override {
+		// Settings, secrets and the environment can change between executions.
+		return false;
+	}
+};
+
+unique_ptr<FunctionData> AiConfigBind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &return_types,
+                                      vector<Identifier> &names) {
+	AddTableColumns(return_types, names,
+	                {{"family", LogicalType::VARCHAR},
+	                 {"example_function", LogicalType::VARCHAR},
+	                 {"ready", LogicalType::BOOLEAN},
+	                 {"provider", LogicalType::VARCHAR},
+	                 {"model", LogicalType::VARCHAR},
+	                 {"base_url", LogicalType::VARCHAR},
+	                 {"api_key", LogicalType::VARCHAR},
+	                 {"problem", LogicalType::VARCHAR}});
+	auto result = make_uniq<AiConfigBindData>();
+	for (auto &parameter : input.named_parameters) {
+		result->overrides.emplace_back(LowerAscii(parameter.first), parameter.second);
+	}
+	return std::move(result);
+}
+
+//! Shows what each function family would call, using the same resolution and checks as a real call, without a request.
+void AiConfigFunction(ClientContext &context, TableFunctionInput &data_p, DataChunk &output) {
+	auto &state = data_p.global_state->Cast<AiClearUsageScanData>();
+	if (state.emitted) {
+		return;
+	}
+	auto &bind_data = data_p.bind_data->Cast<AiConfigBindData>();
+	static const std::vector<AiConfigBindData::Family> families {
+	    {"completion", "ai_complete", AiModelSettingKind::COMPLETION},
+	    {"task", "ai_classify", AiModelSettingKind::TASK},
+	    {"aggregate", "ai_agg", AiModelSettingKind::AGGREGATE},
+	    {"sql_assistant", "ai_sql", AiModelSettingKind::SQL_ASSISTANT},
+	    {"embedding", "ai_embed", AiModelSettingKind::EMBEDDING},
+	    {"decision", "ai_decide", AiModelSettingKind::TASK},
+	};
+	idx_t row = 0;
+	for (auto &family : families) {
+		duckdb_ai::ProviderCheck check;
+		try {
+			duckdb_ai::CompletionOptions options;
+			ApplySettings(context, options, family.kind);
+			options.function_name = family.function_name;
+			options.client_context = &context;
+			if (options.function_name == "ai_decide") {
+				// Decision models ignore the session's chat model and endpoint.
+				options.model.clear();
+				options.base_url.clear();
+			}
+			for (auto &parameter : bind_data.overrides) {
+				ApplyCompletionValueOption(options, "ai_config", parameter.first, parameter.second, false, false);
+			}
+			ApplyAiProviderSecret(context, options);
+			check = duckdb_ai::CheckProvider(options);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			check.problem = duckdb_ai::ErrorMessage(ex);
+		}
+		auto text = [](const std::string &value) {
+			return value.empty() ? Value(LogicalType::VARCHAR) : Value(value);
+		};
+		idx_t col = 0;
+		output.data[col++].SetValue(row, Value(family.name));
+		output.data[col++].SetValue(row, Value(family.function_name));
+		output.data[col++].SetValue(row, Value::BOOLEAN(check.problem.empty()));
+		output.data[col++].SetValue(row, text(check.provider));
+		output.data[col++].SetValue(row, text(check.model));
+		output.data[col++].SetValue(row, text(check.base_url));
+		output.data[col++].SetValue(row, text(check.api_key));
+		output.data[col++].SetValue(row, text(check.problem));
+		row++;
+	}
+	output.SetChildCardinality(row);
+	state.emitted = true;
+}
+
 bool ExternalModelHasCapability(const std::string &capabilities, const std::string &expected) {
 	for (idx_t start = 0; start <= capabilities.size();) {
 		auto separator = capabilities.find(',', start);
@@ -7501,7 +7239,7 @@ void AiModelsFunction(ClientContext &context, TableFunctionInput &data_p, DataCh
 				}
 			}
 		} catch (std::exception &ex) {
-			validation_status = "invalid: " + std::string(ex.what());
+			validation_status = "invalid: " + std::string(duckdb_ai::ErrorMessage(ex));
 		}
 		double input_price = -1;
 		double output_price = -1;
@@ -7705,6 +7443,9 @@ unique_ptr<FunctionData> ControlPlaneBind(ClientContext &context, TableFunctionB
 		for (auto &parameter : input.named_parameters) {
 			auto name = LowerAscii(parameter.first);
 			auto value = parameter.second;
+			if (value.IsNull()) {
+				throw BinderException("ai_provision_endpoint option \"%s\" must not be NULL", name);
+			}
 			if (name == "dry_run") {
 				value = value.DefaultCastAs(LogicalType::BOOLEAN);
 				bind_data->dry_run = BooleanValue::Get(value);
@@ -8689,7 +8430,7 @@ void ControlPlaneFunction(ClientContext &context, TableFunctionInput &data_p, Da
 			          JsonEscapeSqlText(model.provider) + "\",\"model\":\"" + JsonEscapeSqlText(model.model) +
 			          "\",\"location\":\"" + JsonEscapeSqlText(model.location) + "\",\"credential\":\"" +
 			          JsonEscapeSqlText(model.credential) +
-			          "\",\"max_hourly_cost_usd\":" + std::to_string(bind_data.max_hourly_cost_usd) + "}";
+			          "\",\"max_hourly_cost_usd\":" + duckdb_ai::JsonDoubleExact(bind_data.max_hourly_cost_usd) + "}";
 		} else if (bind_data.operation == ControlPlaneOperation::STATUS) {
 			path = "/v1/endpoints/status";
 			payload = "{\"operation_id\":\"" + JsonEscapeSqlText(bind_data.argument) + "\"}";
@@ -8878,7 +8619,7 @@ void LoadDocumentElements(const DocumentParseBindData &bind_data, DocumentParseS
 			throw;
 		}
 		DocumentElement result;
-		result.error = ex.what();
+		result.error = duckdb_ai::ErrorMessage(ex);
 		state.elements.push_back(std::move(result));
 	}
 }
@@ -9169,7 +8910,7 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 				} catch (InterruptException &) {
 					throw;
 				} catch (std::exception &ex) {
-					entry.error = ex.what();
+					entry.error = duckdb_ai::ErrorMessage(ex);
 				}
 			}
 		}
@@ -9215,14 +8956,14 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 				try {
 					ScoreClassifierRow(row, embedding.values);
 				} catch (InvalidInputException &ex) {
-					row.local_error = std::string("local classification failed: ") + ex.what();
+					row.local_error = std::string("local classification failed: ") + duckdb_ai::ErrorMessage(ex);
 				}
 			}
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
 			for (auto i : group) {
-				rows[i].local_error = std::string("local embedding failed: ") + ex.what();
+				rows[i].local_error = std::string("local embedding failed: ") + duckdb_ai::ErrorMessage(ex);
 			}
 		}
 	}
@@ -9253,8 +8994,8 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 			throw;
 		} catch (std::exception &ex) {
 			auto metadata = OptimizedClassifierMetadata(row, "fallback", row.local_error);
-			result.SetValue(row.row,
-			                AiOptimizedClassifierResultValue(result_type, "", true, 0, false, ex.what(), metadata));
+			result.SetValue(row.row, AiOptimizedClassifierResultValue(result_type, "", true, 0, false,
+			                                                          duckdb_ai::ErrorMessage(ex), metadata));
 		}
 	}
 
@@ -9566,7 +9307,7 @@ void PrepareSearchContext(ClientContext &context, const AiChunkBindData &bind_da
 		if (bind_data.options.fail_on_error) {
 			throw;
 		}
-		state.enrichment_error = ex.what();
+		state.enrichment_error = duckdb_ai::ErrorMessage(ex);
 	}
 }
 
@@ -10319,230 +10060,6 @@ void RegisterAiProviderSecret(ExtensionLoader &loader) {
 	loader.RegisterFunction(std::move(model_function));
 }
 
-struct AiFunctionDocumentation {
-	const char *name;
-	const char *description;
-	const char *example;
-	const char *second_example;
-};
-
-static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
-    {"ai_complete", "Sends a prompt to a language model and returns the response text.",
-     "SELECT ai_complete('Describe DuckDB in one sentence.');",
-     "SELECT ai_complete('Say hello', provider := 'ollama', model := 'qwen3.8:27b');"},
-    {"ai_try_complete",
-     "Like ai_complete, but returns STRUCT(response, error) so one failed row does not stop the query.",
-     "SELECT r.response, r.error FROM (SELECT ai_try_complete(body) AS r FROM tickets);"},
-    {"ai_complete_json", "Asks a model for JSON and returns it after checking it is a valid object or array.",
-     "SELECT ai_complete_json('Return a JSON object with the keys name and kind for DuckDB');"},
-    {"ai_complete_record",
-     "Table function: asks a model for one JSON object and returns its fields as typed columns from a JSON Schema.",
-     "SELECT * FROM ai_complete_record('Describe DuckDB', "
-     "'{\"type\": \"object\", \"properties\": {\"name\": {\"type\": \"string\"}, \"year\": {\"type\": "
-     "\"integer\"}}}');"},
-    {"ai_extract_record", "Extracts typed fields from each row's text and returns a STRUCT shaped by a JSON Schema.",
-     "SELECT ai_extract_record(body, '{\"type\": \"object\", \"properties\": {\"product\": {\"type\": \"string\"}, "
-     "\"urgency\": {\"type\": \"integer\"}}}') FROM tickets;"},
-    {"ai_decision_plan", "Plans decision batches and estimates their size and cost offline.",
-     "SELECT ai_decision_plan(body, {urgent: 'Is it urgent?'}, provider := 'openai') FROM tickets;"},
-    {"ai_evaluate_binary", "Evaluates yes/no probabilities against known labels, including coverage and calibration.",
-     "SELECT ai_evaluate_binary(actual, probability, 0.8) FROM predictions;"},
-    {"ai_estimate_cost", "Estimates USD for one request from catalog rates and token counts, without calling a model.",
-     "SELECT ai_estimate_cost('openai', 'gpt-6-luna', 'decision', 1000, 0);"},
-    {"ai_decision_request_json", "Previews one decision request as JSON without calling a model.",
-     "SELECT ai_decision_request_json('Please refund me', {refund: 'Does the user request a refund?'}, provider := "
-     "'ollama');"},
-    {"ai_model_catalog", "Lists models, tasks, defaults and published token prices without contacting a provider.",
-     "SELECT provider, model FROM ai_model_catalog() WHERE task = 'decision' AND is_default;"},
-    {"ai_decide",
-     "Answers typed questions with a decision model and returns a STRUCT of choices, scores and yes/no probabilities.",
-     "SELECT ai_decide(body, {team: MAP {'billing': 'Payments', 'technical': 'Errors and outages'}}, provider := "
-     "'ollama') FROM tickets;",
-     "SELECT ai_decide(body, {urgent: MAP {'true': 'Needs action now', 'false': 'Can wait'}}, provider := "
-     "'cloudflare', model := 'clef-flash') FROM tickets;"},
-    {"ai_jev", "TypeSafe Jev form of ai_decide: typed decisions with up to 32 rows per request.",
-     "SELECT ai_jev(body, {team: MAP {'billing': 'Payments', 'other': 'Other'}}) FROM tickets;"},
-    {"ai_classify", "Picks exactly one label for each row from the labels you list.",
-     "SELECT ai_classify(body, ['billing', 'outage', 'other']) FROM tickets;",
-     "SELECT ai_classify(body, 'positive, negative, mixed') FROM reviews;"},
-    {"ai_classify_labels", "Picks every label that applies (zero or more) and returns them as a VARCHAR[].",
-     "SELECT ai_classify_labels(review, ['shipping', 'pricing', 'quality']) FROM reviews;"},
-    {"ai_classify_result",
-     "Multi-label classification that returns STRUCT(value, error, metadata) instead of failing the query.",
-     "SELECT ai_classify_result(review, ['shipping', 'pricing', 'quality']) FROM reviews;"},
-    {"ai_classify_optimized",
-     "Classifies with a saved embedding classifier and asks a language model only for uncertain rows.",
-     "SELECT ai_classify_optimized(review, classifier) FROM reviews, saved_classifier;"},
-    {"ai_build_classifier",
-     "Aggregate (experimental): trains a cheap embedding classifier from model-labeled samples for "
-     "ai_classify_optimized.",
-     "SELECT ai_build_classifier(review, ['positive', 'negative'], optimization := 'minimize_cost') FROM reviews;"},
-    {"ai_filter", "Returns true when the text matches a condition written in plain English.",
-     "SELECT * FROM reviews WHERE ai_filter(review, 'mentions a shipping problem');"},
-    {"ai_score", "Rates how well the text meets a criterion, from 0 to 1.",
-     "SELECT ai_score(body, 'reports a production outage') FROM tickets;"},
-    {"ai_sentiment", "Labels the sentiment of the text as positive, neutral or negative.",
-     "SELECT ai_sentiment(review) FROM reviews;"},
-    {"ai_summarize", "Summarizes the text.", "SELECT ai_summarize(body) FROM tickets;"},
-    {"ai_translate", "Translates the text into the target language.",
-     "SELECT ai_translate(body, 'English') FROM tickets;"},
-    {"ai_fix_grammar", "Corrects grammar, spelling and punctuation.", "SELECT ai_fix_grammar('thes is a tst');"},
-    {"ai_extract", "Extracts the information you describe from the text and returns it as text.",
-     "SELECT ai_extract('Anna is 31 and lives in Rome', 'the age of the person');"},
-    {"ai_redact", "Masks personal data, credentials, secrets and payment numbers in the text.",
-     "SELECT ai_redact('Contact anna@example.com or +1 555 0100');"},
-    {"ai_agg", "Aggregate: sends all text in a group to the model with one instruction and returns one answer.",
-     "SELECT product, ai_agg(review, 'List the top three complaints') FROM reviews GROUP BY product;"},
-    {"ai_summarize_agg", "Aggregate: summarizes all text values in a group.",
-     "SELECT product, ai_summarize_agg(review) FROM reviews GROUP BY product;"},
-    {"ai_embed", "Turns text into an embedding vector (DOUBLE[]) for semantic search.",
-     "SELECT ai_embed(body) FROM tickets;",
-     "SELECT ai_embed('wrong charge', provider := 'ollama', model := 'nomic-embed-text');"},
-    {"ai_similarity", "Embeds two texts and returns their cosine similarity, from -1 to 1.",
-     "SELECT ai_similarity('refund request', 'I want my money back');"},
-    {"ai_rerank", "Asks a language model how relevant a candidate text is to a query, from 0 to 1.",
-     "SELECT title FROM docs ORDER BY ai_rerank('how to export to Parquet', body) DESC LIMIT 5;"},
-    {"ai_generate_chunks", "Table function: splits text into fixed-size or recursive chunks for embedding.",
-     "SELECT * FROM ai_generate_chunks('First paragraph. Second paragraph.', chunk_size := 20);"},
-    {"ai_prep_search",
-     "Table function: builds RAG-ready chunks with titles, headings and page numbers attached for embedding.",
-     "SELECT * FROM ai_prep_search('# Billing' || chr(10) || 'Invoices are sent monthly.', title := 'Guide');"},
-    {"ai_parse_document", "Table function: parses a PDF or other file (BLOB) through a remote document parser.",
-     "SELECT * FROM ai_parse_document(read_blob('document.pdf').content, 'application/pdf', 'documents');"},
-    {"ai_sql",
-     "Writes one read-only DuckDB SELECT that answers a question about your tables and returns it as text.\n"
-     "With fix_attempts := N it checks that the SQL binds and lets the model correct bind errors.",
-     "SELECT ai_sql('total sales by region');",
-     "SELECT ai_sql('total sales by region', include_tables := ['main.sales'], fix_attempts := 2);"},
-    {"ai_query_data",
-     "Table function: answers a question about your tables by generating a read-only SELECT and running it.\n"
-     "With fix_attempts := N it checks that the SQL binds and lets the model correct bind errors.",
-     "SELECT * FROM ai_query_data('total sales by region', include_tables := ['main.sales']);"},
-    {"ai_explain_sql", "Table function: explains in plain English what a read-only SELECT does.",
-     "SELECT * FROM ai_explain_sql('SELECT region, sum(amount) FROM sales GROUP BY ALL');"},
-    {"ai_fix_sql",
-     "Table function: rewrites a broken query into a working read-only SELECT, or fixes one line with mode := "
-     "'line'.\n"
-     "Accepts error := with the failure message and fix_attempts := N for bind-verified self-correction.",
-     "SELECT * FROM ai_fix_sql('SELEC 42');",
-     "SELECT * FROM ai_fix_sql('SELECT amout FROM sales', error := 'column amout not found', fix_attempts := 2);"},
-    {"ai_schema_prompt", "Table function: describes your tables and columns as text to give a model context.",
-     "SELECT summary FROM ai_schema_prompt(include_tables := ['main.sales']);"},
-    {"ai_is_read_only_sql",
-     "Returns true when the SQL is exactly one read-only SELECT statement.\n"
-     "Pass true as the second argument to also check that the SQL binds against the catalog.",
-     "SELECT ai_is_read_only_sql('SELECT 42');"},
-    {"ai_validate_read_only_sql",
-     "Returns the normalized SQL, or raises an error unless it is exactly one read-only SELECT.\n"
-     "Pass true as the second argument to also check that the SQL binds against the catalog.",
-     "SELECT ai_validate_read_only_sql('SELECT 42');"},
-    {"ai_completion_request_json",
-     "Shows the JSON request a completion would send, without calling the provider. Useful for debugging.",
-     "SELECT ai_completion_request_json('Say hello', provider := 'openai', model := 'gpt-5.6-luna');"},
-    {"ai_embedding_request_json", "Shows the JSON request an embedding would send, without calling the provider.",
-     "SELECT ai_embedding_request_json('duck', provider := 'openai', model := 'text-embedding-3-small');"},
-    {"ai_provider_call",
-     "Sends a provider-native JSON request and returns the full JSON response, for tools, reasoning and streaming.",
-     "SELECT ai_provider_call('{\"model\": \"gpt-5.6-luna\", \"messages\": [{\"role\": \"user\", \"content\": "
-     "\"Hello\"}]}', provider := 'openai');"},
-    {"ai_count_tokens", "Estimates the number of tokens in the text, locally.",
-     "SELECT sum(ai_count_tokens(body)) FROM tickets;"},
-    {"ai_recommended_batch_size",
-     "Suggests how many rows to send per batch to stay under a provider's token and request rate limits.",
-     "SELECT ai_recommended_batch_size(200, 100, 100000);"},
-    {"ai_provider_base_url", "Returns the default API base URL for a provider.",
-     "SELECT ai_provider_base_url('openai');"},
-    {"ai_provider_protocol", "Returns the wire protocol the extension uses for a provider.",
-     "SELECT ai_provider_protocol('anthropic');"},
-    {"ai_usage", "Table function: lists recent model calls with status, latency, tokens and estimated cost.",
-     "SELECT function_name, status, total_tokens, estimated_cost_usd FROM ai_usage();"},
-    {"ai_usage_summary", "Table function: totals calls, retries, failures, cache hits, tokens and cost per query.",
-     "SELECT * FROM ai_usage_summary();"},
-    {"ai_usage_totals", "Table function: lifetime provider counters that are kept even after old events are dropped.",
-     "SELECT * FROM ai_usage_totals();"},
-    {"ai_clear_usage", "Table function: clears recorded usage events and counters.", "SELECT * FROM ai_clear_usage();"},
-    {"ai_budget", "Shows the shared model spending limit, reservations and reconciled usage in USD.",
-     "SELECT * FROM ai_budget();"},
-    {"ai_cache_stats", "Shows response cache size, hits, misses, shared requests and duplicate inputs.",
-     "SELECT * FROM ai_cache_stats();"},
-    {"ai_query_cache_stats", "Table function: shows size, hits, misses and evictions of the generated SQL cache.",
-     "SELECT * FROM ai_query_cache_stats();"},
-    {"ai_clear_cache", "Table function: clears the in-memory response and generated SQL caches.",
-     "SELECT * FROM ai_clear_cache();"},
-    {"ai_secrets", "Table function: lists duckdb_ai secrets with API keys redacted.", "SELECT * FROM ai_secrets();"},
-    {"ai_models", "Table function: lists model profiles created with CREATE EXTERNAL MODEL.",
-     "SELECT * FROM ai_models();"},
-    {"ai_model_prices", "Table function: the built-in per-model token prices used for cost estimates.",
-     "SELECT * FROM ai_model_prices() WHERE provider = 'openai';"},
-    {"ai_batch_submit", "Uploads a staged OpenAI Batch job and checkpoints its remote ID.",
-     "SELECT * FROM ai_batch_submit('nightly');"},
-    {"ai_batch_resume", "Polls a saved batch once and imports available terminal results by custom ID.",
-     "SELECT * FROM ai_batch_resume('nightly');"},
-    {"ai_provision_endpoint",
-     "Table function: dry-runs provisioning of a model serving endpoint, or submits it with dry_run := false.",
-     "SELECT * FROM ai_provision_endpoint('support_model');"},
-    {"ai_endpoint_status", "Table function: returns the status of an endpoint provisioning operation.",
-     "SELECT * FROM ai_endpoint_status('operation-id');"},
-    {"ai_deprovision_endpoint", "Table function: starts removing a model serving endpoint.",
-     "SELECT * FROM ai_deprovision_endpoint('support_model');"},
-};
-
-void AttachAiFunctionDocumentation(CreateFunctionInfo &info) {
-	auto name = info.GetQualifiedName().Name().GetIdentifierName();
-	for (auto &doc : AI_FUNCTION_DOCUMENTATION) {
-		if (name == doc.name) {
-			FunctionDescription description;
-			description.description = doc.description;
-			description.examples.emplace_back(doc.example);
-			if (doc.second_example) {
-				description.examples.emplace_back(doc.second_example);
-			}
-			info.descriptions.push_back(std::move(description));
-			return;
-		}
-	}
-	throw InternalException("Missing documentation entry for AI function %s", name);
-}
-
-void RegisterDocumentedFunction(ExtensionLoader &loader, ScalarFunctionSet set) {
-	CreateScalarFunctionInfo info(std::move(set));
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	AttachAiFunctionDocumentation(info);
-	loader.RegisterFunction(std::move(info));
-}
-
-void RegisterDocumentedFunction(ExtensionLoader &loader, ScalarFunction function) {
-	ScalarFunctionSet set(function.GetName());
-	set.AddFunction(std::move(function));
-	RegisterDocumentedFunction(loader, std::move(set));
-}
-
-void RegisterDocumentedFunction(ExtensionLoader &loader, AggregateFunctionSet set) {
-	CreateAggregateFunctionInfo info(std::move(set));
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	AttachAiFunctionDocumentation(info);
-	loader.RegisterFunction(std::move(info));
-}
-
-void RegisterDocumentedFunction(ExtensionLoader &loader, AggregateFunction function) {
-	AggregateFunctionSet set(function.GetName());
-	set.AddFunction(std::move(function));
-	RegisterDocumentedFunction(loader, std::move(set));
-}
-
-void RegisterDocumentedFunction(ExtensionLoader &loader, TableFunctionSet set) {
-	CreateTableFunctionInfo info(std::move(set));
-	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
-	AttachAiFunctionDocumentation(info);
-	loader.RegisterFunction(std::move(info));
-}
-
-void RegisterDocumentedFunction(ExtensionLoader &loader, TableFunction function) {
-	TableFunctionSet set(function.GetName());
-	set.AddFunction(std::move(function));
-	RegisterDocumentedFunction(loader, std::move(set));
-}
-
 using ai_scalar_bind_t = unique_ptr<FunctionData> (*)(ClientContext &, BoundScalarFunction &,
                                                       vector<unique_ptr<Expression>> &);
 using ai_aggregate_bind_t = unique_ptr<FunctionData> (*)(ClientContext &, BoundAggregateFunction &,
@@ -10605,52 +10122,53 @@ ScalarFunction AiScalarFunction(const std::string &name, const vector<LogicalTyp
 void RegisterTaskFunction(ExtensionLoader &loader, const std::string &name, vector<LogicalType> arguments,
                           bind_scalar_function_t bind) {
 	arguments[0] = LogicalType::ANY;
-	RegisterDocumentedFunction(loader, AiScalarFunction(name, arguments, LogicalType::VARCHAR, AiTaskFunction, bind,
-	                                                    ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction(name, arguments, LogicalType::VARCHAR,
+	                                                               AiTaskFunction, bind, ResolveAiTextArguments<1>));
 }
 
 void RegisterClassifyFunction(ExtensionLoader &loader) {
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_classify", {LogicalType::ANY, LogicalType::ANY},
-	                                                    LogicalType::VARCHAR, AiTaskFunction,
-	                                                    AiScalarBind<AiClassifyBind>, ResolveClassifyArguments));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction("ai_classify", {LogicalType::ANY, LogicalType::ANY}, LogicalType::VARCHAR,
+	                             AiTaskFunction, AiScalarBind<AiClassifyBind>, ResolveClassifyArguments));
 }
 
 void RegisterClassifyLabelsFunction(ExtensionLoader &loader) {
-	RegisterDocumentedFunction(loader,
-	                           AiScalarFunction("ai_classify_labels", {LogicalType::ANY, LogicalType::ANY},
-	                                            LogicalType::LIST(LogicalType::VARCHAR), AiClassifyLabelsFunction,
-	                                            AiScalarBind<AiClassifyLabelsBind>, ResolveClassifyArguments));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction("ai_classify_labels", {LogicalType::ANY, LogicalType::ANY},
+	                             LogicalType::LIST(LogicalType::VARCHAR), AiClassifyLabelsFunction,
+	                             AiScalarBind<AiClassifyLabelsBind>, ResolveClassifyArguments));
 }
 
 void RegisterCompletionFunction(ExtensionLoader &loader, const std::string &name, bind_scalar_function_t bind) {
 	// ai_provider_call takes a JSON body, so only prompt functions accept any input type.
 	auto input_type = name == "ai_provider_call" ? LogicalType::VARCHAR : LogicalType::ANY;
-	RegisterDocumentedFunction(loader, AiScalarFunction(name, {input_type}, LogicalType::VARCHAR, AiCompletionFunction,
-	                                                    bind, ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      AiScalarFunction(name, {input_type}, LogicalType::VARCHAR,
+	                                                       AiCompletionFunction, bind, ResolveAiTextArguments<1>));
 }
 
 void RegisterTryCompletionFunction(ExtensionLoader &loader) {
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_try_complete", {LogicalType::ANY},
-	                                                    AiTryCompleteReturnType(), AiTryCompleteFunction,
-	                                                    AiScalarBind<AiTryCompleteBind>, ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction("ai_try_complete", {LogicalType::ANY}, AiTryCompleteReturnType(),
+	                             AiTryCompleteFunction, AiScalarBind<AiTryCompleteBind>, ResolveAiTextArguments<1>));
 }
 
 void RegisterEmbeddingFunction(ExtensionLoader &loader, const std::string &name) {
-	RegisterDocumentedFunction(loader,
-	                           AiScalarFunction(name, {LogicalType::ANY}, LogicalType::LIST(LogicalType::DOUBLE),
-	                                            AiEmbedFunction, AiScalarBind<AiEmbedBind>, ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction(name, {LogicalType::ANY}, LogicalType::LIST(LogicalType::DOUBLE), AiEmbedFunction,
+	                             AiScalarBind<AiEmbedBind>, ResolveAiTextArguments<1>));
 }
 
 void RegisterAiFilterFunction(ExtensionLoader &loader) {
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_filter", {LogicalType::ANY, LogicalType::VARCHAR},
-	                                                    LogicalType::BOOLEAN, AiFilterFunction,
-	                                                    AiScalarBind<AiFilterBind>, ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction("ai_filter", {LogicalType::ANY, LogicalType::VARCHAR}, LogicalType::BOOLEAN,
+	                             AiFilterFunction, AiScalarBind<AiFilterBind>, ResolveAiTextArguments<1>));
 }
 
 void RegisterPromptSqlFunction(ExtensionLoader &loader, const std::string &name) {
-	RegisterDocumentedFunction(loader,
-	                           AiScalarFunction(name, {LogicalType::VARCHAR}, LogicalType::VARCHAR, AiPromptSqlFunction,
-	                                            AiScalarBind<AiPromptSqlBind>, ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction(name, {LogicalType::VARCHAR}, LogicalType::VARCHAR,
+	                                                               AiPromptSqlFunction, AiScalarBind<AiPromptSqlBind>,
+	                                                               ResolveAiTextArguments<1>));
 }
 
 //! The instruction, model and provider may follow the input text by position or be passed by name.
@@ -10665,7 +10183,7 @@ void RegisterAiAggregateFunction(ExtensionLoader &loader, const std::string &nam
 	function.GetSignature() = AiFunctionSignature({LogicalType::ANY}, LogicalType::VARCHAR, true);
 	function.SetFallible();
 	function.SetVolatile();
-	RegisterDocumentedFunction(loader, std::move(function));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(function));
 }
 
 void RegisterClassifierBuildFunction(ExtensionLoader &loader) {
@@ -10682,7 +10200,7 @@ void RegisterClassifierBuildFunction(ExtensionLoader &loader) {
 	    AggregateFunction::StateDestroy<ClassifierBuildState, ClassifierBuildOperation>);
 	function.SetFallible();
 	function.SetVolatile();
-	RegisterDocumentedFunction(loader, std::move(function));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(function));
 }
 
 //! Table functions declare their options, so DuckDB rejects an unknown or misspelled name before bind and lists the
@@ -10700,46 +10218,13 @@ void AddNamedParameter(TableFunction &function, const char *name, const LogicalT
 
 void AddCompletionNamedParameters(TableFunction &function, bool include_response_options,
                                   bool include_log_payload_options) {
-	static const char *completion_options[] = {"model",
-	                                           "api",
-	                                           "request_options",
-	                                           "provider",
-	                                           "profile",
-	                                           "secret",
-	                                           "secret_name",
-	                                           "temperature",
-	                                           "system_prompt",
-	                                           "max_tokens",
-	                                           "base_url",
-	                                           "timeout_seconds",
-	                                           "retry_count",
-	                                           "retry_backoff_ms",
-	                                           "max_concurrent_requests",
-	                                           "min_request_interval_ms",
-	                                           "token_limit_per_minute",
-	                                           "cache",
-	                                           "cache_namespace",
-	                                           "cache_ttl_seconds",
-	                                           "cache_max_entries",
-	                                           "prompt_cache",
-	                                           "allowed_hosts",
-	                                           "connect_timeout_seconds",
-	                                           "input_token_price_per_million",
-	                                           "output_token_price_per_million",
-	                                           "use_builtin_model_prices",
-	                                           "log_format",
-	                                           "log_tags",
-	                                           "log_sample_rate",
-	                                           "on_error",
-	                                           "fail_on_error"};
-	// JSON-valued options accept a STRUCT, MAP or LIST as well as JSON text.
-	for (auto name : completion_options) {
-		AddNamedParameter(function, name, IsJsonValuedOption(name) ? LogicalType::ANY : OptionType(name));
-	}
-	if (include_response_options) {
-		AddNamedParameter(function, "response_format", LogicalType::VARCHAR);
-		AddNamedParameter(function, "response_schema", LogicalType::ANY);
-		AddNamedParameter(function, "json_schema", LogicalType::ANY);
+	for (auto &option : AiOptions()) {
+		if (option.response && !include_response_options) {
+			continue;
+		}
+		// JSON-valued options accept a STRUCT, MAP or LIST as well as JSON text.
+		AddNamedParameter(function, option.name,
+		                  IsJsonValuedOption(option.name) ? LogicalType::ANY : LogicalType(option.type));
 	}
 	if (include_log_payload_options) {
 		AddNamedParameter(function, "log_include_text", LogicalType::BOOLEAN);
@@ -10791,7 +10276,7 @@ void RegisterPromptSchemaFunction(ExtensionLoader &loader, const std::string &na
 		AddPromptSchemaNamedParameters(function);
 		ai_schema_prompt.AddFunction(std::move(function));
 	}
-	RegisterDocumentedFunction(loader, std::move(ai_schema_prompt));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_schema_prompt));
 }
 
 void RegisterAiRecordFunction(ExtensionLoader &loader) {
@@ -10806,12 +10291,13 @@ void RegisterAiRecordFunction(ExtensionLoader &loader) {
 		AddAiRecordNamedParameters(function);
 		ai_complete_record.AddFunction(std::move(function));
 	}
-	RegisterDocumentedFunction(loader, std::move(ai_complete_record));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_complete_record));
 
 	// The schema may be JSON text or a STRUCT describing it, so bind evaluates it before any cast.
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_extract_record", {LogicalType::ANY, LogicalType::ANY},
-	                                                    LogicalType::ANY, AiExtractRecordFunction,
-	                                                    AiScalarBind<AiExtractRecordBind>, ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader,
+	    AiScalarFunction("ai_extract_record", {LogicalType::ANY, LogicalType::ANY}, LogicalType::ANY,
+	                     AiExtractRecordFunction, AiScalarBind<AiExtractRecordBind>, ResolveAiTextArguments<1>));
 }
 
 void RegisterPromptExplainFunction(ExtensionLoader &loader, const std::string &name) {
@@ -10819,7 +10305,7 @@ void RegisterPromptExplainFunction(ExtensionLoader &loader, const std::string &n
 	TableFunction function({LogicalType::VARCHAR}, PromptAssistantFunction, PromptExplainBind, PromptAssistantInit);
 	AddPromptAssistantNamedParameters(function, false);
 	ai_explain_sql.AddFunction(std::move(function));
-	RegisterDocumentedFunction(loader, std::move(ai_explain_sql));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_explain_sql));
 }
 
 void RegisterPromptFixupFunction(ExtensionLoader &loader, const std::string &name) {
@@ -10833,7 +10319,7 @@ void RegisterPromptFixupFunction(ExtensionLoader &loader, const std::string &nam
 		AddPromptAssistantNamedParameters(function, true);
 		ai_fix_sql.AddFunction(std::move(function));
 	}
-	RegisterDocumentedFunction(loader, std::move(ai_fix_sql));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_fix_sql));
 }
 
 void RegisterPromptQueryFunction(ExtensionLoader &loader, const std::string &name) {
@@ -10850,7 +10336,7 @@ void RegisterPromptQueryFunction(ExtensionLoader &loader, const std::string &nam
 		AddNamedParameter(function, "dbt_manifest_json", LogicalType::ANY);
 		ai_query_data.AddFunction(std::move(function));
 	}
-	RegisterDocumentedFunction(loader, std::move(ai_query_data));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_query_data));
 }
 
 struct ExternalModelParseData : public ParserExtensionParseData {
@@ -10859,11 +10345,7 @@ struct ExternalModelParseData : public ParserExtensionParseData {
 	bool replace = false;
 
 	unique_ptr<ParserExtensionParseData> Copy() const override {
-		auto result = make_uniq<ExternalModelParseData>();
-		result->name = name;
-		result->options = options;
-		result->replace = replace;
-		return std::move(result);
+		return make_uniq<ExternalModelParseData>(*this);
 	}
 
 	string ToString() const override {
@@ -11157,29 +10639,29 @@ static void LoadInternal(ExtensionLoader &loader) {
 	RegisterCompletionFunction(loader, "ai_complete", AiScalarBind<AiCompleteBind>);
 	RegisterCompletionFunction(loader, "ai_provider_call", AiScalarBind<AiProviderCallBind>);
 	for (auto name : {"ai_decide", "ai_jev", "ai_decision_request_json", "ai_decision_plan"}) {
-		RegisterDocumentedFunction(
+		duckdb_ai::RegisterDocumentedFunction(
 		    loader, AiScalarFunction(name, {LogicalType::ANY, LogicalType::ANY}, LogicalType::ANY, DecisionFunction,
 		                             AiScalarBind<DecisionBind>, ResolveAiTextArguments<1>, false));
 	}
 	RegisterTryCompletionFunction(loader);
 	RegisterCompletionFunction(loader, "ai_completion_request_json", AiScalarBind<AiCompletionRequestJsonBind>);
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_complete_json", {LogicalType::ANY}, LogicalType::VARCHAR,
-	                                                    AiCompletionFunction, AiScalarBind<AiCompleteJsonBind>,
-	                                                    ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction("ai_complete_json", {LogicalType::ANY}, LogicalType::VARCHAR, AiCompletionFunction,
+	                             AiScalarBind<AiCompleteJsonBind>, ResolveAiTextArguments<1>));
 	RegisterAiRecordFunction(loader);
 
 	RegisterEmbeddingFunction(loader, "ai_embed");
-	RegisterDocumentedFunction(loader,
-	                           AiScalarFunction("ai_embedding_request_json", {LogicalType::ANY}, LogicalType::VARCHAR,
-	                                            AiEmbeddingRequestJsonFunction,
-	                                            AiScalarBind<AiEmbeddingRequestJsonBind>, ResolveAiTextArguments<1>));
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_similarity", {LogicalType::ANY, LogicalType::ANY},
-	                                                    LogicalType::DOUBLE, AiSimilarityFunction,
-	                                                    AiScalarBind<AiSimilarityBind>, ResolveAiTextArguments<2>));
+	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction("ai_embedding_request_json", {LogicalType::ANY},
+	                                                               LogicalType::VARCHAR, AiEmbeddingRequestJsonFunction,
+	                                                               AiScalarBind<AiEmbeddingRequestJsonBind>,
+	                                                               ResolveAiTextArguments<1>));
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, AiScalarFunction("ai_similarity", {LogicalType::ANY, LogicalType::ANY}, LogicalType::DOUBLE,
+	                             AiSimilarityFunction, AiScalarBind<AiSimilarityBind>, ResolveAiTextArguments<2>));
 	for (auto name : {"ai_rerank", "ai_score"}) {
-		RegisterDocumentedFunction(loader, AiScalarFunction(name, {LogicalType::ANY, LogicalType::ANY},
-		                                                    LogicalType::DOUBLE, AiRerankFunction,
-		                                                    AiScalarBind<AiRerankBind>, ResolveAiTextArguments<2>));
+		duckdb_ai::RegisterDocumentedFunction(
+		    loader, AiScalarFunction(name, {LogicalType::ANY, LogicalType::ANY}, LogicalType::DOUBLE, AiRerankFunction,
+		                             AiScalarBind<AiRerankBind>, ResolveAiTextArguments<2>));
 	}
 
 	RegisterTaskFunction(loader, "ai_summarize", {LogicalType::VARCHAR}, AiScalarBind<AiSummarizeBind>);
@@ -11190,10 +10672,11 @@ static void LoadInternal(ExtensionLoader &loader) {
 	                     AiScalarBind<AiTranslateBind>);
 	RegisterClassifyFunction(loader);
 	RegisterClassifyLabelsFunction(loader);
-	RegisterDocumentedFunction(loader, AiScalarFunction("ai_classify_result", {LogicalType::ANY, LogicalType::ANY},
-	                                                    AiClassifyResultReturnType(), AiClassifyResultFunction,
-	                                                    AiScalarBind<AiClassifyResultBind>, ResolveClassifyArguments));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader,
+	    AiScalarFunction("ai_classify_result", {LogicalType::ANY, LogicalType::ANY}, AiClassifyResultReturnType(),
+	                     AiClassifyResultFunction, AiScalarBind<AiClassifyResultBind>, ResolveClassifyArguments));
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, AiScalarFunction("ai_classify_optimized", {LogicalType::ANY, LogicalType::VARCHAR},
 	                             AiOptimizedClassifierReturnType(), AiOptimizedClassifierFunction,
 	                             AiScalarBind<AiOptimizedClassifierBind>, ResolveAiTextArguments<1>, false));
@@ -11213,7 +10696,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 	AddNamedParameter(ai_generate_chunks, "overlap_percent", LogicalType::DOUBLE);
 	AddNamedParameter(ai_generate_chunks, "strategy", LogicalType::VARCHAR);
 	AddNamedParameter(ai_generate_chunks, "source_id", LogicalType::VARCHAR);
-	RegisterDocumentedFunction(loader, std::move(ai_generate_chunks));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_generate_chunks));
 
 	auto ai_prep_search =
 	    TableFunction("ai_prep_search", {LogicalType::VARCHAR}, nullptr, AiPrepSearchBind, nullptr, AiChunkInitLocal);
@@ -11227,14 +10710,14 @@ static void LoadInternal(ExtensionLoader &loader) {
 	AddNamedParameter(ai_prep_search, "metadata", LogicalType::ANY);
 	AddNamedParameter(ai_prep_search, "enrich", LogicalType::BOOLEAN);
 	AddCompletionNamedParameters(ai_prep_search, false, false);
-	RegisterDocumentedFunction(loader, std::move(ai_prep_search));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_prep_search));
 
 	auto ai_parse_document =
 	    TableFunction("ai_parse_document", {LogicalType::BLOB, LogicalType::VARCHAR, LogicalType::VARCHAR},
 	                  DocumentParseFunction, DocumentParseBind, DocumentParseInit);
 	AddNamedParameter(ai_parse_document, "pages", LogicalType::VARCHAR);
 	AddCompletionNamedParameters(ai_parse_document, false, false);
-	RegisterDocumentedFunction(loader, std::move(ai_parse_document));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_parse_document));
 
 	RegisterPromptSqlFunction(loader, "ai_sql");
 
@@ -11253,17 +10736,19 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    fallible(ScalarFunction({LogicalType::VARCHAR}, LogicalType::BOOLEAN, AiIsReadOnlySqlFunction)));
 	ai_is_read_only_sql.AddFunction(fallible(
 	    ScalarFunction({LogicalType::VARCHAR, LogicalType::BOOLEAN}, LogicalType::BOOLEAN, AiIsReadOnlySqlFunction)));
-	RegisterDocumentedFunction(loader, std::move(ai_is_read_only_sql));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_is_read_only_sql));
 	ScalarFunctionSet ai_validate_read_only_sql("ai_validate_read_only_sql");
 	ai_validate_read_only_sql.AddFunction(
 	    fallible(ScalarFunction({LogicalType::VARCHAR}, LogicalType::VARCHAR, AiValidateReadOnlySqlFunction)));
 	ai_validate_read_only_sql.AddFunction(fallible(ScalarFunction(
 	    {LogicalType::VARCHAR, LogicalType::BOOLEAN}, LogicalType::VARCHAR, AiValidateReadOnlySqlFunction)));
-	RegisterDocumentedFunction(loader, std::move(ai_validate_read_only_sql));
-	RegisterDocumentedFunction(loader, fallible(ScalarFunction("ai_provider_base_url", {LogicalType::VARCHAR},
-	                                                           LogicalType::VARCHAR, AiProviderBaseUrl)));
-	RegisterDocumentedFunction(loader, fallible(ScalarFunction("ai_provider_protocol", {LogicalType::VARCHAR},
-	                                                           LogicalType::VARCHAR, AiProviderProtocol)));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_validate_read_only_sql));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      fallible(ScalarFunction("ai_provider_base_url", {LogicalType::VARCHAR},
+	                                                              LogicalType::VARCHAR, AiProviderBaseUrl)));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      fallible(ScalarFunction("ai_provider_protocol", {LogicalType::VARCHAR},
+	                                                              LogicalType::VARCHAR, AiProviderProtocol)));
 
 	// Counting tokens makes no model call, so unlike the other AI scalars it is neither volatile nor fallible.
 	ScalarFunction ai_count_tokens(
@@ -11271,13 +10756,13 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ai_count_tokens.SetBindCallback(AiScalarBind<AiCountTokensBind>);
 	ai_count_tokens.SetResolveTypesCallback(ResolveAiTextArguments<1>);
 	ai_count_tokens.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
-	RegisterDocumentedFunction(loader, std::move(ai_count_tokens));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_count_tokens));
 
 	duckdb_ai::RegisterModelSelection(loader);
 	AggregateFunctionSet metrics("ai_evaluate_binary");
 	metrics.AddFunction(duckdb_ai::BinaryMetricsOperation::Function(false));
 	metrics.AddFunction(duckdb_ai::BinaryMetricsOperation::Function(true));
-	RegisterDocumentedFunction(loader, std::move(metrics));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(metrics));
 
 	ScalarFunctionSet estimates("ai_estimate_cost");
 	for (idx_t count = 5; count <= 7; count++) {
@@ -11288,7 +10773,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 		estimate.SetFallible();
 		estimates.AddFunction(std::move(estimate));
 	}
-	RegisterDocumentedFunction(loader, std::move(estimates));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(estimates));
 
 	ScalarFunctionSet ai_recommended_batch_size("ai_recommended_batch_size");
 	for (idx_t argument_count = 3; argument_count <= 5; argument_count++) {
@@ -11301,27 +10786,35 @@ static void LoadInternal(ExtensionLoader &loader) {
 		function.SetNullHandling(FunctionNullHandling::SPECIAL_HANDLING);
 		ai_recommended_batch_size.AddFunction(std::move(function));
 	}
-	RegisterDocumentedFunction(loader, std::move(ai_recommended_batch_size));
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_recommended_batch_size));
 
-	RegisterDocumentedFunction(loader, TableFunction("ai_budget", {}, SpendFunction, SpendBind, AiClearUsageInit));
-	RegisterDocumentedFunction(loader, TableFunction("ai_usage", {}, AiUsageFunction, AiUsageBind, AiUsageInit));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      TableFunction("ai_budget", {}, SpendFunction, SpendBind, AiClearUsageInit));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      TableFunction("ai_usage", {}, AiUsageFunction, AiUsageBind, AiUsageInit));
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_usage_summary", {}, AiUsageSummaryFunction, AiUsageSummaryBind, AiUsageSummaryInit));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_cache_stats", {}, AiCacheStatsFunction, AiCacheStatsBind, AiClearUsageInit));
-	RegisterDocumentedFunction(loader, TableFunction("ai_query_cache_stats", {}, AiQueryCacheStatsFunction,
-	                                                 AiQueryCacheStatsBind, AiClearUsageInit));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(loader, TableFunction("ai_query_cache_stats", {}, AiQueryCacheStatsFunction,
+	                                                            AiQueryCacheStatsBind, AiClearUsageInit));
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_usage_totals", {}, AiUsageTotalsFunction, AiUsageTotalsBind, AiClearUsageInit));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_clear_usage", {}, AiClearUsageFunction, AiClearUsageBind, AiClearUsageInit));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_clear_cache", {}, AiClearCacheFunction, AiClearUsageBind, AiClearUsageInit));
-	RegisterDocumentedFunction(loader,
-	                           TableFunction("ai_secrets", {}, AiSecretsFunction, AiSecretsBind, AiSecretsInit));
-	RegisterDocumentedFunction(
+	TableFunction config_function("ai_config", {}, AiConfigFunction, AiConfigBind, AiClearUsageInit);
+	for (auto name : {"provider", "model", "secret", "profile", "base_url"}) {
+		AddNamedParameter(config_function, name, LogicalType::VARCHAR);
+	}
+	duckdb_ai::RegisterDocumentedFunction(loader, config_function);
+	duckdb_ai::RegisterDocumentedFunction(
+	    loader, TableFunction("ai_secrets", {}, AiSecretsFunction, AiSecretsBind, AiSecretsInit));
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_model_catalog", {}, AiModelCatalogFunction, AiModelCatalogBind, AiModelCatalogInit));
-	RegisterDocumentedFunction(loader, TableFunction("ai_models", {}, AiModelsFunction, AiModelsBind, AiModelsInit));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      TableFunction("ai_models", {}, AiModelsFunction, AiModelsBind, AiModelsInit));
 	duckdb_ai::RegisterJobStorage(loader);
 	for (auto submit : {true, false}) {
 		auto job = TableFunction(submit ? "ai_batch_submit" : "ai_batch_resume", {LogicalType::VARCHAR},
@@ -11330,19 +10823,21 @@ static void LoadInternal(ExtensionLoader &loader) {
 		if (!submit) {
 			AddNamedParameter(job, "remote_id", LogicalType::VARCHAR);
 		}
-		RegisterDocumentedFunction(loader, std::move(job));
+		duckdb_ai::RegisterDocumentedFunction(loader, std::move(job));
 	}
 
 	auto ai_provision_endpoint = TableFunction("ai_provision_endpoint", {LogicalType::VARCHAR}, ControlPlaneFunction,
 	                                           ProvisionEndpointBind, AiClearUsageInit);
 	AddNamedParameter(ai_provision_endpoint, "dry_run", LogicalType::BOOLEAN);
 	AddNamedParameter(ai_provision_endpoint, "max_hourly_cost_usd", LogicalType::DOUBLE);
-	RegisterDocumentedFunction(loader, std::move(ai_provision_endpoint));
-	RegisterDocumentedFunction(loader, TableFunction("ai_endpoint_status", {LogicalType::VARCHAR}, ControlPlaneFunction,
-	                                                 EndpointStatusBind, AiClearUsageInit));
-	RegisterDocumentedFunction(loader, TableFunction("ai_deprovision_endpoint", {LogicalType::VARCHAR},
-	                                                 ControlPlaneFunction, DeprovisionEndpointBind, AiClearUsageInit));
-	RegisterDocumentedFunction(
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(ai_provision_endpoint));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      TableFunction("ai_endpoint_status", {LogicalType::VARCHAR},
+	                                                    ControlPlaneFunction, EndpointStatusBind, AiClearUsageInit));
+	duckdb_ai::RegisterDocumentedFunction(loader, TableFunction("ai_deprovision_endpoint", {LogicalType::VARCHAR},
+	                                                            ControlPlaneFunction, DeprovisionEndpointBind,
+	                                                            AiClearUsageInit));
+	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_model_prices", {}, AiModelPricesFunction, AiModelPricesBind, AiModelPricesInit));
 }
 

@@ -52,6 +52,25 @@ function is missing. For 0.11.0 and newer, start model selection with
 grade stored outcomes offline. Treat [trace drafting](cookbooks/trace-evaluations.md)
 as a separate transfer of sampled text to a model.
 
+## Check the configuration
+
+Run this before the first model call, and again whenever a call fails or
+reaches an unexpected provider. It makes no request. It needs 0.12.0 or
+later.
+
+```sql
+SELECT family, ready, provider, model, api_key, problem FROM ai_config();
+```
+
+`problem` says what to fix. To check a specific call, pass its options:
+`FROM ai_config(provider := 'openai', secret := 'my_secret')`. `ready = true`
+does not prove that the server is running or the key is valid. If a call still
+fails, look up the message in [troubleshooting](troubleshooting.md).
+
+Error messages name the option, provider or variable to change. A misspelled
+option or provider returns the closest match and the full list, so read the
+whole message before retrying.
+
 ## Configure the intended provider
 
 Read [the provider matrix](provider-guides.md#provider-matrix), then choose the

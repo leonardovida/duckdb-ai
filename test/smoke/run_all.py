@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Run the deterministic smoke suites in parallel against a local build. No suite uses the network.
+
+    python3 test/smoke/run_all.py                    # everything, like `make smoke`
+    python3 test/smoke/run_all.py quickstart spend   # only these suites
+    python3 test/smoke/run_all.py --list
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LIBRARY = ROOT / "build/release/src" / ("libduckdb.dylib" if sys.platform == "darwin" else "libduckdb.so")
+
+# Slowest first, so a long suite never starts last. Each name is test/smoke/<name>_smoke.py.
+SUITES = [
+    "transport_retry",
+    "reliability",
+    "mock_provider",
+    "execution_deadline",
+    "jev_batch_evaluation",
+    "evals",
+    "resumable_enrichment",
+    "repository_regression",
+    "repository_pass2",
+    "extension_upload",
+    "output_parsing",
+    "schema_reference",
+    "batch_cache",
+    "trace_evals",
+    "async_jobs",
+    "decision_providers",
+    "native_types",
+    "jev_typed",
+    "jev_provider",
+    "provider_api",
+    "response_lookup",
+    "json_escaping",
+    "token_budget",
+    "volatile_offset",
+    "embedding_batches",
+    "repository_pass3",
+    "chaining",
+    "error_messages",
+    "docs_coverage",
+    "quickstart",
+    "spend",
+    "quack_server",
+    "otlp",
+    "accuracy_gate",
+]
+# These drive several connections of one database through the C API.
+LIBRARY_SUITES = {"evals", "batch_cache", "spend", "reliability"}
+# These assert on elapsed time, so they run alone after the others.
+TIMED_SUITES = {"execution_deadline"}
+# Not part of the default run: it needs a separate sanitizer build.
+SEPARATE_SUITES = {"sanitizer"}
+
+
+def run_suite(name):
+    command = [sys.executable, str(ROOT / f"test/smoke/{name}_smoke.py")]
+    if name in LIBRARY_SUITES:
+        command += ["--library", str(LIBRARY)]
+    # A coding agent's environment switches the DuckDB CLI to another output format.
+    env = {**os.environ, "DUCKDB_AGENT_MODE": "0"}
+    start = time.monotonic()
+    result = subprocess.run(
+        command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
+    )
+    return name, result.returncode, time.monotonic() - start, result.stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("suites", nargs="*", metavar="suite", help="suite names; default is all of them")
+    parser.add_argument("--list", action="store_true", help="print the suite names and exit")
+    default_jobs = max(2, min(6, (os.cpu_count() or 2) // 2))
+    parser.add_argument("-j", "--jobs", type=int, default=default_jobs, help=f"parallel suites ({default_jobs})")
+    args = parser.parse_args()
+
+    on_disk = {path.name[: -len("_smoke.py")] for path in (ROOT / "test/smoke").glob("*_smoke.py")}
+    unlisted = on_disk - set(SUITES) - SEPARATE_SUITES
+    if unlisted:
+        parser.error(f"add these suites to SUITES in run_all.py: {', '.join(sorted(unlisted))}")
+    if args.list:
+        print("\n".join(SUITES))
+        return 0
+    unknown = set(args.suites) - set(SUITES)
+    if unknown:
+        parser.error(f"unknown suites: {', '.join(sorted(unknown))}. Use --list to see the names")
+    if not (ROOT / "build/release/duckdb").exists():
+        parser.error("build/release/duckdb does not exist; run `GEN=ninja make release` first")
+
+    selected = [name for name in SUITES if not args.suites or name in args.suites]
+    failures = []
+    start = time.monotonic()
+
+    def report(name, code, seconds, output):
+        print(f"{'ok    ' if code == 0 else 'FAILED'} {name} ({seconds:.1f}s)", flush=True)
+        if code != 0:
+            failures.append(name)
+            print(output.rstrip(), flush=True)
+
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        for future in as_completed([pool.submit(run_suite, name) for name in selected if name not in TIMED_SUITES]):
+            report(*future.result())
+    for name in selected:
+        if name in TIMED_SUITES:
+            report(*run_suite(name))
+    print(f"{len(selected) - len(failures)} of {len(selected)} smoke suites passed in {time.monotonic() - start:.0f}s")
+    if failures:
+        print(f"Rerun the failures: python3 test/smoke/run_all.py {' '.join(sorted(failures))}")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
