@@ -453,6 +453,8 @@ void CurlShareUnlock(CURL *, curl_lock_data data, void *userptr) DUCKDB_NO_THREA
 	reinterpret_cast<CurlShareLocks *>(userptr)->MutexFor(data).unlock();
 }
 
+//! Connections are not shared: libcurl does not support that between threads and crashes. Each worker thread lives long
+//! and keeps its own.
 struct CurlShareHandle {
 	CurlShareHandle() {
 		EnsureCurlGlobalInit();
@@ -463,12 +465,11 @@ struct CurlShareHandle {
 		if (curl_share_setopt(handle, CURLSHOPT_LOCKFUNC, CurlShareLock) != CURLSHE_OK ||
 		    curl_share_setopt(handle, CURLSHOPT_UNLOCKFUNC, CurlShareUnlock) != CURLSHE_OK ||
 		    curl_share_setopt(handle, CURLSHOPT_USERDATA, &locks) != CURLSHE_OK ||
-		    curl_share_setopt(handle, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT) != CURLSHE_OK ||
 		    curl_share_setopt(handle, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS) != CURLSHE_OK ||
 		    curl_share_setopt(handle, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION) != CURLSHE_OK) {
 			curl_share_cleanup(handle);
 			handle = nullptr;
-			throw IOException("Could not configure libcurl connection sharing for AI requests");
+			throw IOException("Could not configure libcurl sharing for AI requests");
 		}
 	}
 
