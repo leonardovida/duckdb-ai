@@ -339,13 +339,15 @@ FROM prompt_stats, ai_provider_limits
 WHERE provider = 'openai' AND model = 'gpt-5.6-luna';
 ```
 
-Retries are disabled by default. Enable small retry counts only for transient
-provider failures:
+Brief failures are retried twice by default. See
+[which failures are retried](runtime-behavior.md#cancellation-and-retries).
+Raise `retry_count` for a long unattended job, or lower it when a person is
+waiting:
 
 ```sql
 SELECT ai_complete(
     'Summarize this.',
-    retry_count := 2,
+    retry_count := 5,
     retry_backoff_ms := 1000
 );
 ```

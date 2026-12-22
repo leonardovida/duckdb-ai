@@ -26,6 +26,7 @@ source-backed, and validated against the local DuckDB extension tooling.
 | Provider names, aliases, environment variables, default URLs and models | `src/duckdb_ai_provider_catalog.cpp` |
 | Model prices and `ai_model_catalog()` | `src/duckdb_ai_model_prices.cpp` |
 | JSON parsing and JSON Schema validation | `src/duckdb_ai_json.cpp` |
+| `ai_enrich`: which rows to call, batches, saving | `src/duckdb_ai_enrich.cpp` (a new row function also needs an entry in `EnrichTasks()`) |
 | `ai_eval`, `ai_auto` and graders | `src/duckdb_ai_evals.cpp` |
 | SQL macros and tables for prompts, traces, jobs and model selection | `src/include/duckdb_ai_{registry,traces,jobs,selection}.hpp` |
 

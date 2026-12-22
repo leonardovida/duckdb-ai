@@ -187,6 +187,8 @@ struct UsageEvent {
 	std::string status;
 	std::string error;
 	double estimated_cost_usd;
+	//! log_tags of the call, to attribute usage to an app, job or customer.
+	std::string tags;
 };
 
 //! Bounded-buffer statistics exposed through ai_usage_summary().
@@ -270,6 +272,10 @@ struct ProviderCheck {
 	std::string problem;
 };
 ProviderCheck CheckProvider(const CompletionOptions &options);
+
+//! Counts the next query of another connection against the per-query request limits of this statement. The limits are
+//! dropped when a query ends, so call it before each one.
+void ShareQueryLimits(ClientContext &from, ClientContext &to);
 
 //! Snapshot non-secret environment defaults into options once for a query bind.
 void SnapshotEnvironmentOptions(CompletionOptions &options);

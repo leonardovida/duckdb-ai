@@ -7,10 +7,36 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+### Highlights
+
+- `ai_enrich()` runs any row function over a table and saves the results. Later runs call the model only for new, changed or failed rows. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+- Calls recover from brief provider failures by default, so one temporary HTTP 503 no longer stops a job. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+- `ai_usage()` attributes usage to an application, job or customer through `tags`. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+- A setup guide gives recommended settings and SQL for pipelines, applications, dashboards and hosted MotherDuck. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+
+### Upgrading from 0.12
+
+1. Set `duckdb_ai_retry_count = 0` where a failure must be reported immediately or a repeated request is not acceptable.
+2. Add the new column to tables that store `SELECT * FROM ai_usage()`, for example with `ALTER TABLE ai_usage_events ADD COLUMN tags VARCHAR;`.
+
+### Features
+
+- `ai_enrich()` supports 20 tasks, from `classify` to `embed`: [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+  - `dry_run` reports the number of calls without sending anything, and `max_calls` stops a run that would exceed it.
+  - Identical texts are sent once. Results are saved during the run, so an interrupted run continues where it stopped.
+  - A changed prompt, model, endpoint or option requires `refresh := true`, so that saved rows are not sent again by accident.
+- HTTP 429 and 5xx responses and dropped connections are retried up to two times when `retry_count` is not set. Refused connections, timeouts, an exhausted OpenAI balance, `ai_provider_call`, endpoint provisioning and usage logs are not retried by default. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+- `ai_usage()` returns a `tags` column with the `log_tags` value of each call. `SET SESSION duckdb_ai_log_tags` applies to one connection. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+
 ### Bug Fixes
 
 - Parallel requests could crash the process, because threads shared network connections in a way that libcurl does not support. Each worker thread now keeps its own connections. [#156](https://github.com/leonardovida/duckdb-ai/pull/156)
 - Most parallel requests opened a new connection. Requests now reuse connections, which avoids a new TLS handshake for each call. [#156](https://github.com/leonardovida/duckdb-ai/pull/156)
+
+### Compatibility
+
+- A failing call can take several seconds longer and can use up to three requests. A provider may charge for a failed request. An explicit `retry_count`, `duckdb_ai_retry_count` or `DUCKDB_AI_RETRY_COUNT` keeps its previous meaning. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
+- `ai_usage()` has one additional column, in the last position. An `INSERT` from `SELECT *` into an existing table fails until the column is added. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 
 ## 0.12.0 - 2026-12-22
 

@@ -145,6 +145,22 @@ rate limits, caching, and cancellation.
 
 ## Avoid repeated or unbounded model calls
 
+Decide first whether the SQL is for a pipeline, an application or a dashboard.
+[Choose your setup](choose-your-setup.md) has tested SQL for each. Never put a
+model call in a view that a dashboard refreshes.
+
+For more than a handful of rows, prefer
+[`ai_enrich`](functions.md#ai_enrichsource-) (after 0.12.0) over a query with a
+row function. Follow these steps:
+
+1. Run it with `dry_run := true` and report `calls` and `text_cost_usd_estimate`
+   to the user. The estimate covers only the text of the rows.
+2. Run the same statement without `dry_run`.
+3. Read `status`. `done` means that no work is left. For `partial`, read
+   `first_error`, `failed` and `remaining`, fix the cause and run it again.
+4. Do not add `refresh := true` or raise `max_calls` to get past an error
+   without asking. Both can send every row again.
+
 - Model functions run once per input row. Bound the input in a subquery, for
   example `FROM (SELECT * FROM t ORDER BY id LIMIT 100)`. An outer `OFFSET` can
   still evaluate model calls for the rows it skips, so paginate inside the
@@ -188,8 +204,8 @@ When a task needs more than one model call per row:
   skip into a paid request for an empty string (or an error for `ai_complete`).
 - Feed the next step only successful rows (`WHERE error IS NULL`), and put
   conditional steps behind `CASE` or `WHERE`; only matching rows are sent.
-- Save every step to a table keyed by row, input hash and a version string, and
-  insert only missing rows, so reruns do not pay again.
+- Save every step with its own `ai_enrich` call. The target of one step can be the
+  source of the next, so reruns do not pay again.
 
 The [chain AI steps cookbook](cookbooks/chain-ai-steps.md) has a complete,
 tested pipeline.

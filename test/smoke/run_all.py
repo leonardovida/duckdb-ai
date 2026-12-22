@@ -48,6 +48,9 @@ SUITES = [
     "chaining",
     "error_messages",
     "connection_reuse",
+    "retry_defaults",
+    "usage_tags",
+    "enrich",
     "docs_coverage",
     "quickstart",
     "spend",
@@ -56,7 +59,7 @@ SUITES = [
     "accuracy_gate",
 ]
 # These drive several connections of one database through the C API.
-LIBRARY_SUITES = {"evals", "batch_cache", "spend", "reliability"}
+LIBRARY_SUITES = {"evals", "batch_cache", "spend", "reliability", "usage_tags", "enrich"}
 # These assert on elapsed time, so they run alone after the others.
 TIMED_SUITES = {"execution_deadline"}
 # Not part of the default run: it needs a separate sanitizer build.

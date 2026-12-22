@@ -53,6 +53,7 @@ SELECT * FROM ai_usage();
 
 | Function | Type | Description |
 | --- | --- | --- |
+| [`ai_enrich(source, ...)`](#ai_enrichsource-) | Table | Runs one of the row functions below over a table and saves the results, calling the model only for new, changed or failed rows. |
 | [`ai_complete(prompt[, model[, provider]])`](#ai_completeprompt-model-provider) | Scalar | Calls a completion model and returns text. |
 | [`ai_decide(state, questions[, ...])`](#ai_decidestate-questions-) | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
 | [`ai_jev(text, questions[, ...])`](#ai_jevtext-questions-) | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
@@ -187,6 +188,113 @@ A failed packed request can affect multiple rows. Error messages may contain
 provider output, so apply the same access controls as for source data.
 Existing calls, including `ai_try_complete` and `ai_classify_result`, retain
 their original return types.
+
+## Save results in a table
+
+#### `ai_enrich(source, ...)`
+
+Description: Runs one AI task over a table and saves the results in another
+table. Each run calls the model only for rows that are **new, changed or
+failed**, so you can schedule the same statement and pay for each text once.
+
+Example:
+
+```sql
+FROM ai_enrich('tickets', key := 'id', input := 'message',
+               task := 'classify', labels := ['billing', 'support'],
+               target := 'ticket_labels');
+
+SELECT t.id, t.message, l.value AS team, l.error
+FROM tickets t LEFT JOIN ticket_labels l USING (id);
+```
+
+Add `dry_run := true` to see the number of calls first. A dry run sends
+nothing and creates nothing.
+
+`task` is the name of a row function without `ai_`. Its second argument
+becomes an option:
+
+| Task | Extra option |
+| --- | --- |
+| `classify`, `classify_labels` | `labels` |
+| `filter` | `predicate` |
+| `extract` | `instruction` |
+| `extract_record` | `response_schema` |
+| `decide`, `jev` | `questions` |
+| `translate` | `target_language` |
+| `score` | `criteria` |
+| `rerank`, `similarity` | `query` |
+| `complete`, `complete_json` | `prompt`, optional. `{{input}}` marks where the row's text goes |
+| `summarize`, `sentiment`, `fix_grammar`, `redact`, `embed`, `sql`, `provider_call` | none |
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `key` | required | Column that identifies a row, or a list such as `['tenant_id', 'id']`. It must be unique and not NULL |
+| `input` | required | Column or SQL expression with the text, for example `'subject \|\| chr(10) \|\| body'` |
+| `task` | required | See the table above |
+| `target` | required | Table for the results. It is created on the first run |
+| `dry_run` | `false` | Report the work without doing it |
+| `refresh` | `false` | Send rows again whose prompt, model, endpoint or options changed |
+| `max_calls` | `10000` | Stop with an error before sending anything if the run needs more calls |
+| `max_rows` | all | Handle at most this many rows in this run. New rows go before failed ones |
+| `max_attempts` | `3` | Skip a row after it failed this often with the same text and options |
+| `version` | none | Any text. Change it to mark all saved results as outdated |
+
+Every other [named option](#named-options) of the row function works too, such
+as `model`, `secret`, `temperature` or `label_descriptions`. `on_error` does
+not apply, because errors are saved per row.
+
+The target table has the key columns and:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `value` | The function's own type | The result. After a failed update it is still the previous result |
+| `error` | `VARCHAR` | NULL when `value` is up to date |
+| `provider`, `model` | `VARCHAR` | What produced the result |
+| `input_hash`, `config_hash` | `VARCHAR` | Used to find changed rows |
+| `failed_attempts` | `INTEGER` | Failures with the current text and options |
+| `updated_at` | `TIMESTAMPTZ` | Last attempt |
+
+The statement returns one row:
+
+| Column | Meaning |
+| --- | --- |
+| `status` | `done`, `partial` when another run has work to do, or `dry run` |
+| `source_rows`, `skipped` | Rows in the source, and rows with empty or NULL text |
+| `up_to_date` | Rows that already had a current result |
+| `outdated` | Rows saved with other options. Pass `refresh := true` to send them |
+| `gave_up` | Rows that reached `max_attempts` |
+| `pending`, `calls`, `reused` | Rows to handle, distinct texts to send, and rows that share an answer |
+| `succeeded`, `failed`, `remaining` | What this run saved, and what it did not get to |
+| `text_tokens_estimate`, `text_cost_usd_estimate` | Estimate for the text of the rows only. Prompts, schemas and output cost extra |
+| `target`, `task`, `provider`, `model`, `first_error`, `elapsed_ms` | Details of the run |
+
+Good to know:
+
+- **Identical texts are sent once**, also when the answer was saved by an
+  earlier run.
+- **A changed prompt, model, endpoint or option is an error**, not a silent
+  new bill.
+  Pass `refresh := true` to accept it. Timeouts, retries, tags and other
+  transport options do not count as a change.
+- **Results are saved every few seconds** while the run continues. After a
+  crash, an interrupt or an outage, run the statement again. It repeats only
+  the calls whose answers were not saved yet.
+- **A run stops when a whole batch fails**, for example because of a wrong
+  key. Rate limits and outages never count towards `max_attempts`.
+- **Two runs on one target wait for each other** within a DuckDB process.
+  Between processes, for example with DuckLake, schedule one writer.
+- It needs autocommit, and cannot read temporary tables.
+- Rows deleted from the source stay in the target. Remove them with
+  `DELETE FROM ticket_labels WHERE id NOT IN (SELECT id FROM tickets);`.
+- With `eval`, the evaluation picks the model. A new winner does not resend
+  saved rows. Change `version` if you want that.
+- With `task := 'sql'`, saved SQL stays as it is when your tables change.
+  After you rename or drop a column, change `version` and pass
+  `refresh := true` to write the SQL again.
+- Requests run 16 at a time for hosted providers and 8 for local servers. Set
+  `max_concurrent_requests` to change that.
+- For OpenAI's cheaper asynchronous API, use [OpenAI Batch](#asynchronous-openai-batches).
 
 ## Native provider JSON
 
@@ -1907,10 +2015,22 @@ ORDER BY event_id DESC;
 Result columns: `event_id`, `created_at`, `event`, `function_name`, `query_id`,
 `operation_id`, `parent_operation_id`, `provider`, `protocol`, `model`, character counts, token counts,
 cached-token counts, elapsed time, retry count, HTTP status, cache hit flag,
-status, error, and estimated cost. Counts the provider did not report, and
+status, error, estimated cost, and `tags`. `tags` holds the `log_tags` of the
+call, or NULL. Counts the provider did not report, and
 `http_status` for events without an HTTP call, are `NULL`. Character counts
 are Unicode characters. A reply that fails validation still records its token
 counts, with `status = 'error'` and the reason in `error`.
+
+Cost per customer or job, when each call sets `log_tags`:
+
+```sql
+SELECT tags, count(*) AS calls, sum(total_tokens) AS tokens,
+       sum(estimated_cost_usd) AS estimated_usd
+FROM ai_usage() GROUP BY tags ORDER BY estimated_usd DESC NULLS LAST;
+```
+
+The buffer keeps 1,024 events, so save it regularly before relying on totals.
+See [usage and cost](cookbooks/usage-cost-observability.md).
 
 #### `ai_usage_summary()`
 
@@ -2436,7 +2556,7 @@ not from direct API key arguments.
 | `base_url` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider or gateway base URL override. |
 | `timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP timeout. Must be greater than 0. |
 | `connect_timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP connection timeout from 1 to 31536000 seconds. It must be less than or equal to the total timeout when a provider call runs. |
-| `retry_count` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Retry count from 0 to 10 for curl failures and retryable HTTP status codes. Retries honor `Retry-After` on 429/5xx responses when present. |
+| `retry_count` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Retry count from 0 to 10 for curl failures and retryable HTTP status codes. Retries honor `Retry-After` on 429/5xx responses when present. Without it, [brief failures are retried twice](runtime-behavior.md#cancellation-and-retries). |
 | `retry_backoff_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Base retry backoff from 0 to 60000 milliseconds; exponential jitter is added per retry. |
 | `max_concurrent_requests` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database request concurrency cap from 0 to 64. |
 | `min_request_interval_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database minimum interval between provider request starts. |
@@ -2455,7 +2575,7 @@ not from direct API key arguments.
 | `output_token_price_per_million` | `DOUBLE` | Completion, SQL assistant, aggregate | Manual output-token price for cost estimation. |
 | `use_builtin_model_prices` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Enables lookup from `ai_model_prices()` when manual prices are not supplied. |
 | `log_format` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | `generic`, `json`, `generic_json`, `otlp`, or `otlp_json`. |
-| `log_tags` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Comma-separated tags copied into usage log payloads. |
+| `log_tags` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Tags that identify the app, job or customer, for example `'customer=42'`. Shown in `ai_usage()` and copied into usage logs. Do not include secrets. |
 | `log_sample_rate` | `DOUBLE` | Completion, embedding, SQL assistant, aggregate | Stable sampling rate from 0 to 1. |
 | `log_include_text` | `BOOLEAN` | `ai_complete_record`; all families through `duckdb_ai_log_include_text` or `DUCKDB_AI_LOG_INCLUDE_TEXT` | Include prompt/output text in outbound usage logs. Defaults to false. |
 | `log_strict` | `BOOLEAN` | `ai_complete_record`; all families through `duckdb_ai_log_strict` or `DUCKDB_AI_LOG_STRICT` | Post outbound usage logs synchronously and fail the SQL query when logging fails. Without strict logging, outbound logs are queued asynchronously on a best-effort basis. |
@@ -2588,7 +2708,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_allowed_hosts` | `VARCHAR` | Comma-separated provider and logging host allowlist. Empty allows all hosts that the `DUCKDB_AI_ALLOWED_HOSTS` environment variable allows; it can narrow that variable but not widen it. |
 | `duckdb_ai_timeout_seconds` | `BIGINT` | HTTP timeout in seconds. `0` uses the extension default. |
 | `duckdb_ai_connect_timeout_seconds` | `BIGINT` | Connection timeout from 1 to 31536000 seconds. |
-| `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. |
+| `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. `-1`, the default, [retries brief failures twice](runtime-behavior.md#cancellation-and-retries). |
 | `duckdb_ai_retry_backoff_ms` | `BIGINT` | Base retry backoff from 0 to 60000 milliseconds. |
 | `duckdb_ai_budget_usd` | `DOUBLE` | Shared database spending limit for priced requests. `-1` disables it and `0` blocks new calls. See [ai_budget](#ai_budget). |
 | `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |
@@ -2608,7 +2728,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_use_builtin_model_prices` | `BOOLEAN` | Estimate cost from the built-in `ai_model_prices()` catalog. |
 | `duckdb_ai_log_endpoint` | `VARCHAR` | HTTP endpoint for privacy-minimized usage logs. |
 | `duckdb_ai_log_format` | `VARCHAR` | Usage log payload format: `generic_json` (aliases `generic`, `json`) or `otlp_json` (alias `otlp`). |
-| `duckdb_ai_log_tags` | `VARCHAR` | Tag string included in usage logs. |
+| `duckdb_ai_log_tags` | `VARCHAR` | Tags shown in `ai_usage()` and included in usage logs. Set it per connection with `SET SESSION`. |
 | `duckdb_ai_log_sample_rate` | `DOUBLE` | Usage log sampling rate from 0 to 1. |
 | `duckdb_ai_log_include_text` | `BOOLEAN` | Include prompt and response text in usage logs. |
 | `duckdb_ai_log_strict` | `BOOLEAN` | Fail the SQL query when usage log delivery fails. |
@@ -2655,7 +2775,8 @@ first. `ai_decide` and `ai_jev` resolve models differently; see
 [`ai_decide`](#ai_decidestate-questions-).
 
 Runtime defaults when nothing is set: a 120-second total timeout per request
-(`DUCKDB_AI_TIMEOUT_SECONDS` overrides it), no retries, and up to
+(`DUCKDB_AI_TIMEOUT_SECONDS` overrides it), two
+[retries of brief failures](runtime-behavior.md#cancellation-and-retries), and up to
 min(CPU threads, 8) concurrent requests per execution chunk.
 
 ### Named secrets

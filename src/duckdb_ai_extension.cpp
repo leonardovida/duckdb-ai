@@ -1,6 +1,7 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "ai_extension.hpp"
+#include "duckdb_ai_enrich.hpp"
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_function_docs.hpp"
 #include "duckdb_ai_provider.hpp"
@@ -9478,7 +9479,9 @@ unique_ptr<FunctionData> AiUsageBind(ClientContext &, TableFunctionBindInput &, 
 	                 {"cache_hit", LogicalType::BOOLEAN},
 	                 {"status", LogicalType::VARCHAR},
 	                 {"error", LogicalType::VARCHAR},
-	                 {"estimated_cost_usd", LogicalType::DOUBLE}});
+	                 {"estimated_cost_usd", LogicalType::DOUBLE},
+	                 // Last, so that saved SELECT * snapshots only need one added column.
+	                 {"tags", LogicalType::VARCHAR}});
 	return nullptr;
 }
 
@@ -9536,6 +9539,7 @@ void AiUsageFunction(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 		} else {
 			output.data[col++].SetValue(count, Value());
 		}
+		output.data[col++].SetValue(count, event.tags.empty() ? Value() : Value(event.tags));
 		count++;
 	}
 	output.SetChildCardinality(count);
@@ -9936,10 +9940,10 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 	AddSetting(config, prefix + "_connect_timeout_seconds",
 	           "Connection timeout for each provider request in seconds (1 to 31536000); -1 uses the default",
 	           LogicalType::BIGINT, Value::BIGINT(-1));
-	AddSetting(config, prefix + "_retry_count",
-	           "Retries after network errors and retryable statuses such as 429 and 5xx (0 to 10); -1 uses the "
-	           "default",
-	           LogicalType::BIGINT, Value::BIGINT(-1));
+	AddSetting(
+	    config, prefix + "_retry_count",
+	    "Retries after network errors and statuses such as 429 and 5xx (0 to 10); -1 retries brief failures twice",
+	    LogicalType::BIGINT, Value::BIGINT(-1));
 	AddSetting(config, prefix + "_retry_backoff_ms",
 	           "Base wait between retries in milliseconds (0 to 60000), with jitter; -1 uses the default",
 	           LogicalType::BIGINT, Value::BIGINT(-1));
@@ -9967,7 +9971,7 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 	           LogicalType::VARCHAR, Value(""));
 	AddSetting(config, prefix + "_log_format", "Usage log payload format: generic_json or otlp_json",
 	           LogicalType::VARCHAR, Value(""));
-	AddSetting(config, prefix + "_log_tags", "Tags added to every usage log, for example 'app=triage,env=prod'",
+	AddSetting(config, prefix + "_log_tags", "Tags for ai_usage() and usage logs, for example 'app=triage,customer=42'",
 	           LogicalType::VARCHAR, Value(""));
 	AddSetting(config, prefix + "_log_sample_rate",
 	           "Fraction of usage events sent to the log endpoint (0 to 1); -1 uses the default", LogicalType::DOUBLE,
@@ -10547,6 +10551,66 @@ public:
 
 namespace duckdb_ai {
 
+bool IsAiCallOption(const string &name) {
+	return FindAiOption(name) != nullptr;
+}
+
+EnrichRoute ResolveEnrichRoute(ClientContext &context, const string &function,
+                               const vector<std::pair<string, Value>> &options_p) {
+	auto kind = AiModelSettingKind::TASK;
+	if (function == "ai_embed" || function == "ai_similarity") {
+		kind = AiModelSettingKind::EMBEDDING;
+	} else if (function == "ai_complete" || function == "ai_complete_json" || function == "ai_provider_call" ||
+	           function == "ai_extract_record" || function == "ai_rerank" || function == "ai_score") {
+		kind = AiModelSettingKind::COMPLETION;
+	} else if (function == "ai_sql") {
+		kind = AiModelSettingKind::SQL_ASSISTANT;
+	}
+	CompletionOptions options;
+	ApplySettings(context, options, kind);
+	options.function_name = function;
+	options.client_context = &context;
+	if (function == "ai_decide" || function == "ai_jev") {
+		// Decision models ignore the session's chat model and endpoint.
+		options.model.clear();
+		options.base_url.clear();
+		if (function == "ai_jev") {
+			options.provider = "typesafe";
+			options.explicit_provider = true;
+		}
+	}
+	for (auto &option : options_p) {
+		if (IsAiCallOption(option.first)) {
+			ApplyCompletionValueOption(options, function, option.first, option.second, true, false);
+		}
+	}
+	ApplyAiProviderSecret(context, options);
+	EnrichRoute route;
+	route.check = CheckProvider(options);
+	auto add = [&](const string &value) {
+		// The length keeps neighboring values apart.
+		route.fingerprint += std::to_string(value.size()) + ":" + value;
+	};
+	// Servers can offer different models under one name.
+	add(route.check.base_url);
+	add(options.system_prompt);
+	add(options.response_format);
+	add(options.response_schema);
+	add(options.request_options);
+	add(options.api);
+	add(options.has_temperature ? JsonDoubleExact(options.temperature) : "");
+	add(options.has_max_tokens ? std::to_string(options.max_tokens) : "");
+	auto limit = EffectiveMaxConcurrentRequests(options);
+	// A hosted API spends its time waiting, a local model server on a few requests at once.
+	auto host = route.check.base_url;
+	auto local = route.check.provider == "ollama" || route.check.provider == "llamacpp" ||
+	             host.find("://localhost") != string::npos || host.find("://127.0.0.1") != string::npos;
+	route.concurrency = limit > 0 ? MinValue<idx_t>(NumericCast<idx_t>(limit), MAX_PROVIDER_CHUNK_WORKERS)
+	                    : local   ? 8
+	                              : 16;
+	return route;
+}
+
 string EvalText(const Value &value) {
 	if (IsNestedValue(value)) {
 		return DuckValueToJson(value);
@@ -10804,6 +10868,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	    loader, TableFunction("ai_clear_usage", {}, AiClearUsageFunction, AiClearUsageBind, AiClearUsageInit));
 	duckdb_ai::RegisterDocumentedFunction(
 	    loader, TableFunction("ai_clear_cache", {}, AiClearCacheFunction, AiClearUsageBind, AiClearUsageInit));
+	auto enrich_function = duckdb_ai::EnrichFunction();
+	AddCompletionNamedParameters(enrich_function, true, false);
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(enrich_function));
 	TableFunction config_function("ai_config", {}, AiConfigFunction, AiConfigBind, AiClearUsageInit);
 	for (auto name : {"provider", "model", "secret", "profile", "base_url"}) {
 		AddNamedParameter(config_function, name, LogicalType::VARCHAR);
