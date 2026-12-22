@@ -9,6 +9,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ### Highlights
 
+- `ai_enrich()` runs any row function over a table and saves the results. Later runs call the model only for new, changed or failed rows.
 - Calls recover from brief provider failures by default, so one temporary HTTP 503 no longer stops a job.
 - `ai_usage()` attributes usage to an application, job or customer through `tags`.
 - A setup guide gives recommended settings and SQL for pipelines, applications, dashboards and hosted MotherDuck.
@@ -20,6 +21,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ### Features
 
+- `ai_enrich()` supports 20 tasks, from `classify` to `embed`:
+  - `dry_run` reports the number of calls without sending anything, and `max_calls` stops a run that would exceed it.
+  - Identical texts are sent once. Results are saved during the run, so an interrupted run continues where it stopped.
+  - A changed prompt, model or option requires `refresh := true`, so that saved rows are not sent again by accident.
 - HTTP 429 and 5xx responses and dropped connections are retried up to two times when `retry_count` is not set. Refused connections, timeouts, an exhausted OpenAI balance, `ai_provider_call`, endpoint provisioning and usage logs are not retried by default.
 - `ai_usage()` returns a `tags` column with the `log_tags` value of each call. `SET SESSION duckdb_ai_log_tags` applies to one connection.
 

@@ -53,6 +53,7 @@ SELECT * FROM ai_usage();
 
 | Function | Type | Description |
 | --- | --- | --- |
+| [`ai_enrich(source, ...)`](#ai_enrichsource-) | Table | Runs one of the row functions below over a table and saves the results, calling the model only for new, changed or failed rows. |
 | [`ai_complete(prompt[, model[, provider]])`](#ai_completeprompt-model-provider) | Scalar | Calls a completion model and returns text. |
 | [`ai_decide(state, questions[, ...])`](#ai_decidestate-questions-) | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
 | [`ai_jev(text, questions[, ...])`](#ai_jevtext-questions-) | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
@@ -187,6 +188,109 @@ A failed packed request can affect multiple rows. Error messages may contain
 provider output, so apply the same access controls as for source data.
 Existing calls, including `ai_try_complete` and `ai_classify_result`, retain
 their original return types.
+
+## Save results in a table
+
+#### `ai_enrich(source, ...)`
+
+Description: Runs one AI task over a table and saves the results in another
+table. Each run calls the model only for rows that are **new, changed or
+failed**, so you can schedule the same statement and pay for each text once.
+
+Example:
+
+```sql
+FROM ai_enrich('tickets', key := 'id', input := 'message',
+               task := 'classify', labels := ['billing', 'support'],
+               target := 'ticket_labels');
+
+SELECT t.id, t.message, l.value AS team, l.error
+FROM tickets t LEFT JOIN ticket_labels l USING (id);
+```
+
+Add `dry_run := true` to see the number of calls first. A dry run sends
+nothing and creates nothing.
+
+`task` is the name of a row function without `ai_`. Its second argument
+becomes an option:
+
+| Task | Extra option |
+| --- | --- |
+| `classify`, `classify_labels` | `labels` |
+| `filter` | `predicate` |
+| `extract` | `instruction` |
+| `extract_record` | `response_schema` |
+| `decide`, `jev` | `questions` |
+| `translate` | `target_language` |
+| `score` | `criteria` |
+| `rerank`, `similarity` | `query` |
+| `complete`, `complete_json` | `prompt`, optional. `{{input}}` marks where the row's text goes |
+| `summarize`, `sentiment`, `fix_grammar`, `redact`, `embed`, `sql`, `provider_call` | none |
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `key` | required | Column that identifies a row, or a list such as `['tenant_id', 'id']`. It must be unique and not NULL |
+| `input` | required | Column or SQL expression with the text, for example `'subject \|\| chr(10) \|\| body'` |
+| `task` | required | See the table above |
+| `target` | required | Table for the results. It is created on the first run |
+| `dry_run` | `false` | Report the work without doing it |
+| `refresh` | `false` | Send rows again whose prompt, model or options changed |
+| `max_calls` | `10000` | Stop with an error before sending anything if the run needs more calls |
+| `max_rows` | all | Handle at most this many rows in this run. New rows go before failed ones |
+| `max_attempts` | `3` | Skip a row after it failed this often with the same text and options |
+| `version` | none | Any text. Change it to mark all saved results as outdated |
+
+Every other [named option](#named-options) of the row function works too, such
+as `model`, `secret`, `temperature` or `label_descriptions`. `on_error` does
+not apply, because errors are saved per row.
+
+The target table has the key columns and:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `value` | The function's own type | The result. After a failed update it is still the previous result |
+| `error` | `VARCHAR` | NULL when `value` is up to date |
+| `provider`, `model` | `VARCHAR` | What produced the result |
+| `input_hash`, `config_hash` | `VARCHAR` | Used to find changed rows |
+| `failed_attempts` | `INTEGER` | Failures with the current text and options |
+| `updated_at` | `TIMESTAMPTZ` | Last attempt |
+
+The statement returns one row:
+
+| Column | Meaning |
+| --- | --- |
+| `status` | `done`, `partial` when another run has work to do, or `dry run` |
+| `source_rows`, `skipped` | Rows in the source, and rows with empty or NULL text |
+| `up_to_date` | Rows that already had a current result |
+| `outdated` | Rows saved with other options. Pass `refresh := true` to send them |
+| `gave_up` | Rows that reached `max_attempts` |
+| `pending`, `calls`, `reused` | Rows to handle, distinct texts to send, and rows that share an answer |
+| `succeeded`, `failed`, `remaining` | What this run saved, and what it did not get to |
+| `text_tokens_estimate`, `text_cost_usd_estimate` | Estimate for the text of the rows only. Prompts, schemas and output cost extra |
+| `target`, `task`, `provider`, `model`, `first_error`, `elapsed_ms` | Details of the run |
+
+Good to know:
+
+- **Identical texts are sent once**, also when the answer was saved by an
+  earlier run.
+- **A changed prompt, model or option is an error**, not a silent new bill.
+  Pass `refresh := true` to accept it. Timeouts, retries, tags and other
+  transport options do not count as a change.
+- **Results are saved every few seconds** while the run continues. After a
+  crash, an interrupt or an outage, run the statement again. It repeats only
+  the calls whose answers were not saved yet.
+- **A run stops when a whole batch fails**, for example because of a wrong
+  key. Rate limits and outages never count towards `max_attempts`.
+- **Two runs on one target wait for each other** within a DuckDB process.
+  Between processes, for example with DuckLake, schedule one writer.
+- It needs autocommit, and cannot read temporary tables.
+- Rows deleted from the source stay in the target. Remove them with
+  `DELETE FROM ticket_labels WHERE id NOT IN (SELECT id FROM tickets);`.
+- With `eval`, the evaluation picks the model. A new winner does not resend
+  saved rows. Change `version` if you want that.
+- Requests run 16 at a time for hosted providers and 8 for local servers. Set
+  `max_concurrent_requests` to change that.
+- For OpenAI's cheaper asynchronous API, use [OpenAI Batch](#asynchronous-openai-batches).
 
 ## Native provider JSON
 

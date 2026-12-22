@@ -94,9 +94,12 @@ inventory of expected cases and attempts and left join the observed results.
 
 ## How do I avoid paying twice?
 
-Filter and limit the source **before** calling a model. Then save the result
+To process a table, use [`ai_enrich`](functions.md#ai_enrichsource-). It saves
+the results and calls the model only for new, changed or failed rows.
+
+In your own query, filter and limit the source **before** calling a model. Then save the result
 with `CREATE TABLE … AS SELECT` before reading multiple fields. A normal view
 can repeat calls every time you query it. For per-row errors, use
 [typed results](functions.md#pipeline-results) from 0.10.0 onward.
-For long jobs, use [checkpoints](cookbooks/resumable-enrichment.md) or
+For large jobs at a lower price, use
 [OpenAI Batch](functions.md#asynchronous-openai-batches).

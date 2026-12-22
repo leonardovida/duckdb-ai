@@ -273,6 +273,10 @@ struct ProviderCheck {
 };
 ProviderCheck CheckProvider(const CompletionOptions &options);
 
+//! Counts the next query of another connection against the per-query request limits of this statement. The limits are
+//! dropped when a query ends, so call it before each one.
+void ShareQueryLimits(ClientContext &from, ClientContext &to);
+
 //! Snapshot non-secret environment defaults into options once for a query bind.
 void SnapshotEnvironmentOptions(CompletionOptions &options);
 //! Normalize provider aliases such as claude -> anthropic and local -> openai_compatible.

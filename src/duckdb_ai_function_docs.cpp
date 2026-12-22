@@ -159,6 +159,12 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
      "SELECT * FROM ai_query_cache_stats();"},
     {"ai_clear_cache", "Table function: clears the in-memory response and generated SQL caches.",
      "SELECT * FROM ai_clear_cache();"},
+    {"ai_enrich",
+     "Table function: runs one AI task over a table and saves results, sending only new, changed or failed rows.",
+     "FROM ai_enrich('tickets', key := 'id', input := 'message', task := 'classify', labels := ['billing', "
+     "'support'], target := 'ticket_labels');",
+     "FROM ai_enrich('docs', key := 'id', input := 'body', task := 'embed', target := 'doc_vectors', dry_run := "
+     "true);"},
     {"ai_config",
      "Table function: shows the provider, model and key source each kind of call uses, without calling it.",
      "SELECT family, ready, provider, model, problem FROM ai_config();", "FROM ai_config(provider := 'openai');"},

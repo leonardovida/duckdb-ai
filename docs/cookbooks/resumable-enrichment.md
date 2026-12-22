@@ -8,6 +8,66 @@ keywords: ["resumable LLM batch", "DuckDB checkpoint", "retry failed rows", "ai_
 
 # Resume a local enrichment job
 
+**Start with [`ai_enrich`](../functions.md#ai_enrichsource-).** One statement
+saves results in a table, skips rows that are done and resumes after a crash.
+Use the options below when you need something it does not do:
+
+- [Plain SQL](#plain-sql), to control the table and the query yourself.
+- [The Python example](#prepare-the-job), to checkpoint prompts from a file with
+  usage totals per batch.
+
+## Plain SQL
+
+Save a hash of the input and a version for the prompt with each result. The
+next run then finds the rows that are new, changed or failed.
+
+Create the result table once:
+
+```sql
+CREATE TABLE IF NOT EXISTS ticket_labels (
+    id BIGINT PRIMARY KEY,
+    input_hash VARCHAR,
+    version VARCHAR,
+    team VARCHAR,
+    error VARCHAR,
+    labeled_at TIMESTAMPTZ
+);
+```
+
+Run this on every schedule. It assumes a `tickets` table with a unique `id`
+and a `message`:
+
+```sql
+SET duckdb_ai_log_tags = 'job=ticket-labels';
+SET duckdb_ai_stop_after_failures = 20;
+
+INSERT OR REPLACE INTO ticket_labels
+SELECT id, input_hash, 'v1', r.value, r.error, now()
+FROM (
+    SELECT id, md5(message) AS input_hash,
+           ai_classify(message, ['billing', 'support'], return_result := true) AS r
+    FROM (
+        SELECT t.id, t.message
+        FROM tickets t
+        LEFT JOIN ticket_labels saved
+          ON saved.id = t.id AND saved.input_hash = md5(t.message)
+             AND saved.version = 'v1' AND saved.error IS NULL
+        WHERE saved.id IS NULL AND t.message IS NOT NULL
+        ORDER BY t.id
+        LIMIT 500
+    )
+);
+```
+
+- **Repeat it until it inserts no rows.** `LIMIT` sits below the model call, so
+  one run makes at most 500 calls plus retries. A crash loses only that batch.
+- **Change `v1` in both places** when you change the prompt, labels or model.
+- **Failed rows stay visible** in `error` and are tried again next time. The
+  batch does not stop at the first one.
+- **Run one writer at a time.** Two copies of this job can pay for the same rows.
+
+## Use the Python example
+
 Use the source-checkout example `examples/resumable_enrichment.py` when a local
 batch job must resume after closing DuckDB without calling the provider again
 for saved successful rows. This is a single-writer example using the existing

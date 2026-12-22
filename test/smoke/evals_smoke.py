@@ -271,6 +271,16 @@ def run(duckdb, library=None):
             assert (
                 rows[0]["r"]["value"]["rush"] == 0.8 and rows[0]["r"]["model"] == "gpt-6-luna" and len(calls) == 1
             ), rows
+            # ai_enrich uses the model that the evaluation selected.
+            rows = query(
+                """
+                CREATE TABLE orders AS SELECT 1 AS id, 'urgent pay' AS note;
+                FROM ai_enrich('orders', key := 'id', input := 'note', task := 'decide', questions := {rush: 'Urgent?'},
+                    model := 'auto', eval := 'binary_cases', target := 'order_flags');
+                SELECT value.rush AS rush, model FROM order_flags;
+            """
+            )
+            assert rows == [{"rush": 0.8, "model": "gpt-6-luna"}] and len(calls) == 1, (rows, calls)
             query(
                 "SELECT ai_decide('never', {rush:'Different?'},model:='auto',eval:='binary_cases');",
                 error="exact question",

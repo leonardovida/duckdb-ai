@@ -20,54 +20,28 @@ applications and dashboards.
 
 ## Pipelines
 
-Save one result per row, with a hash of the input and a version for the prompt.
-The next run then calls the model only for rows that are new, changed or
-failed.
-
-Create the result table once:
-
-```sql
-CREATE TABLE IF NOT EXISTS ticket_labels (
-    id BIGINT PRIMARY KEY,
-    input_hash VARCHAR,
-    version VARCHAR,
-    team VARCHAR,
-    error VARCHAR,
-    labeled_at TIMESTAMPTZ
-);
-```
-
-Run this on every schedule. It assumes a `tickets` table with a unique `id`
-and a `message`:
+[`ai_enrich`](functions.md#ai_enrichsource-) saves one result per row and calls
+the model only for rows that are new, changed or failed. Run this on every
+schedule. It assumes a `tickets` table with a unique `id` and a `message`:
 
 ```sql
 SET duckdb_ai_log_tags = 'job=ticket-labels';
-SET duckdb_ai_stop_after_failures = 20;
 
-INSERT OR REPLACE INTO ticket_labels
-SELECT id, input_hash, 'v1', r.value, r.error, now()
-FROM (
-    SELECT id, md5(message) AS input_hash,
-           ai_classify(message, ['billing', 'support'], return_result := true) AS r
-    FROM (
-        SELECT t.id, t.message
-        FROM tickets t
-        LEFT JOIN ticket_labels saved
-          ON saved.id = t.id AND saved.input_hash = md5(t.message)
-             AND saved.version = 'v1' AND saved.error IS NULL
-        WHERE saved.id IS NULL AND t.message IS NOT NULL
-        ORDER BY t.id
-        LIMIT 500
-    )
-);
+FROM ai_enrich('tickets', key := 'id', input := 'message',
+               task := 'classify', labels := ['billing', 'support'],
+               target := 'ticket_labels');
 ```
 
-- **Repeat it until it inserts no rows.** `LIMIT` sits below the model call, so
-  one run makes at most 500 calls plus retries. A crash loses only that batch.
-- **Change `v1` in both places** when you change the prompt, labels or model.
-- **Failed rows stay visible** in `error` and are tried again next time. The
-  batch does not stop at the first one.
-- **Run one writer at a time.** Two copies of this job can pay for the same rows.
+- **Check the cost first** with `dry_run := true`. A run that needs more than
+  10,000 calls stops before it sends anything, until you raise `max_calls`.
+- **Check `status` after each run.** `partial` means that another run has work
+  to do. Failed rows keep their previous `value` and show the `error`.
+- **After you change the prompt, labels or model**, pass `refresh := true`
+  once. Without it the run stops, so you never pay for every row by accident.
+- **Run one writer at a time** if several processes write to the same table.
+
+To write this logic yourself, for example to add columns, see
+[incremental SQL without `ai_enrich`](cookbooks/resumable-enrichment.md#plain-sql).
 
 Brief failures are already [retried twice](runtime-behavior.md#cancellation-and-retries).
 For large jobs, read [batch planning](cookbooks/batch-planning.md) and consider
@@ -119,9 +93,9 @@ every refresh, for every viewer and every filter change.
 
 ```sql
 CREATE OR REPLACE VIEW tickets_by_team AS
-SELECT coalesce(l.team, 'not labeled yet') AS team, count(*) AS tickets
+SELECT coalesce(l.value, 'not labeled yet') AS team, count(*) AS tickets
 FROM tickets t
-LEFT JOIN ticket_labels l ON l.id = t.id AND l.input_hash = md5(t.message)
+LEFT JOIN ticket_labels l USING (id)
 GROUP BY ALL;
 
 SELECT * FROM tickets_by_team ORDER BY team;

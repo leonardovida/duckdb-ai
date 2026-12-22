@@ -87,6 +87,19 @@ provider (from 0.12.0). See [troubleshooting](docs/troubleshooting.md) for commo
 
 ## Choose a workflow
 
+**Labeling a whole table?** `ai_enrich` saves one result per row. Run it again
+and it calls the model only for new, changed or failed rows (after 0.12.0):
+
+```sql
+FROM ai_enrich('tickets', key := 'id', input := 'message',
+               task := 'classify', labels := ['billing', 'support'],
+               target := 'ticket_labels', dry_run := true);
+```
+
+The dry run shows the number of calls. Remove `dry_run` to start. `task` accepts
+the name of [any row function](docs/functions.md#ai_enrichsource-), such as `extract_record`,
+`embed` or `summarize`.
+
 Building a pipeline, an application or a dashboard? [Choose your setup](docs/choose-your-setup.md)
 has the recommended settings and SQL for each.
 
@@ -99,7 +112,8 @@ has the recommended settings and SQL for each.
 | [Ask about tables](docs/cookbooks/sql-assistant.md) | `ai_schema_prompt`, `ai_sql` | Schema context and SQL to review |
 | [Choose a model on my data](docs/cookbooks/automatic-evals.md) | `ai_eval`, `ai_auto` | A qualified route and per-row results |
 | [Review agent behavior](docs/cookbooks/trace-evaluations.md) | `ai_trace_questions`, `ai_eval_report` | Sampled questions and outcome scores |
-| [Resume a batch](docs/cookbooks/resumable-enrichment.md) | [Local checkpoints](examples/resumable_enrichment.py) or [OpenAI Batch](docs/functions.md#asynchronous-openai-batches) | Saved results and retryable failures |
+| [Keep a table of results up to date](docs/choose-your-setup.md#pipelines) | `ai_enrich` | Saved results, without paying twice |
+| [Run a large job at a lower price](docs/functions.md#asynchronous-openai-batches) | OpenAI Batch | Results within hours |
 
 ## Use typed results in a pipeline
 

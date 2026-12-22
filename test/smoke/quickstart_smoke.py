@@ -81,7 +81,7 @@ def run(duckdb):
             return results
 
         try:
-            chunks, version, local, hosted, typed, preview = blocks('README.md')
+            chunks, version, local, hosted, _, typed, preview = blocks('README.md')
             sentences = ["My invoice was wrong.", "Please refund it."]
             assert [r["sentence"] for r in query(chunks)[0]] == sentences
             assert query(version)[0][0]["has_evals"]
@@ -113,33 +113,32 @@ def run(duckdb):
             assert [r["probability"] for r in query((home / "decide.sql").read_text())[0]] == [0.98, 0.02]
             assert calls.count("/api/chat") == 8 and len(calls) == 11, calls
 
-            table, job, settings, request, view = blocks("docs/choose-your-setup.md")
+            enrich, settings, request, view = blocks("docs/choose-your-setup.md")
             source = """SET duckdb_ai_provider = 'ollama'; CREATE TABLE tickets AS SELECT * FROM (VALUES
                 (1, 'I was charged twice.'), (2, 'I cannot sign in.'), (3, NULL)) t(id, message);"""
-            labels = "SELECT id, team, error FROM ticket_labels ORDER BY id;"
             change = "UPDATE tickets SET message = 'Charged again.' WHERE id = 2;"
+            events = "SELECT count(*) AS n, min(tags) AS tags FROM ai_usage();"
+            calls.clear()
+            first, again, changed, usage, dashboard = query(source + enrich + enrich + change + enrich + events + view)
+            assert [(r[0]["status"], r[0]["calls"]) for r in (first, again, changed)] == [
+                ("done", n) for n in (2, 0, 1)
+            ]
+            assert usage == [{"n": 3, "tags": "job=ticket-labels"}] and len(calls) == 3, (usage, calls)
+            assert dashboard == [{"team": "billing", "tickets": 2}, {"team": "not labeled yet", "tickets": 1}]
+            readme = next(sql for sql in blocks("README.md") if "ai_enrich" in sql)
+            row = query(source + readme)[0][0]
+            assert (row["status"], row["calls"]) == ("dry run", 2) and len(calls) == 3, row
+
+            # The same pipeline in plain SQL.
+            table, job = blocks("docs/cookbooks/resumable-enrichment.md")[:2]
+            labels = "SELECT id, team, error FROM ticket_labels ORDER BY id;"
             calls.clear()
             # Five runs: two new rows, nothing, one changed row, one failed row, nothing.
             fail = "UPDATE ticket_labels SET error = 'busy' WHERE id = 1;"
-            first, changed, usage, dashboard = query(
-                source
-                + table
-                + job
-                + labels
-                + job
-                + change
-                + job
-                + fail
-                + job
-                + job
-                + labels
-                + "SELECT count(*) AS n, min(tags) AS tags FROM ai_usage();"
-                + view
-            )
+            first, changed = query(source + table + job + labels + job + change + job + fail + job + job + labels)
             assert first == [{"id": 1, "team": "billing", "error": None}, {"id": 2, "team": "support", "error": None}]
             assert [r["team"] for r in changed] == ["billing", "billing"] and not any(r["error"] for r in changed)
-            assert usage == [{"n": 4, "tags": "job=ticket-labels"}] and len(calls) == 4, (usage, calls)
-            assert dashboard == [{"team": "billing", "tickets": 2}, {"team": "not labeled yet", "tickets": 1}]
+            assert len(calls) == 4, calls
             answer = query("SET duckdb_ai_provider = 'ollama';" + settings + request)
             assert answer == [[{"team": "billing", "error": None}]], answer
             limited = settings.replace("= 20;", "= 0;")
