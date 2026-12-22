@@ -289,6 +289,9 @@ Good to know:
   `DELETE FROM ticket_labels WHERE id NOT IN (SELECT id FROM tickets);`.
 - With `eval`, the evaluation picks the model. A new winner does not resend
   saved rows. Change `version` if you want that.
+- With `task := 'sql'`, saved SQL stays as it is when your tables change.
+  After you rename or drop a column, change `version` and pass
+  `refresh := true` to write the SQL again.
 - Requests run 16 at a time for hosted providers and 8 for local servers. Set
   `max_concurrent_requests` to change that.
 - For OpenAI's cheaper asynchronous API, use [OpenAI Batch](#asynchronous-openai-batches).
