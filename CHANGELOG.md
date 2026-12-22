@@ -7,6 +7,11 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+### Bug Fixes
+
+- Parallel requests could crash the process, because threads shared network connections in a way that libcurl does not support. Each worker thread now keeps its own connections. [#156](https://github.com/leonardovida/duckdb-ai/pull/156)
+- Most parallel requests opened a new connection. Requests now reuse connections, which avoids a new TLS handshake for each call. [#156](https://github.com/leonardovida/duckdb-ai/pull/156)
+
 ## 0.12.0 - 2026-12-22
 
 ### Highlights

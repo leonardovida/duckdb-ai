@@ -47,6 +47,7 @@ SUITES = [
     "repository_pass3",
     "chaining",
     "error_messages",
+    "connection_reuse",
     "docs_coverage",
     "quickstart",
     "spend",
