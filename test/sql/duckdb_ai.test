@@ -312,6 +312,30 @@ SELECT ai_is_read_only_sql('DELETE FROM t');
 ----
 false
 
+# Writes can hide in WITH clauses, subqueries and functions. Reading stays allowed in every form.
+query II
+SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
+  ('WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x'),
+  ('SELECT * FROM (WITH x AS (INSERT INTO t VALUES (1) RETURNING *) SELECT * FROM x)'),
+  ('SELECT (WITH x AS (UPDATE t SET a = 1 RETURNING *) SELECT count(*) FROM x)'),
+  ('SELECT 1 UNION ALL (WITH x AS (DELETE FROM t RETURNING a) FROM x)'),
+  ('FROM ai_enrich(''t'', key := ''a'', input := ''b'', task := ''summarize'', target := ''c'')'),
+  ('SELECT 1 WHERE EXISTS (FROM AI_Clear_Cache())'),
+  ('SELECT coalesce(nextval(''s''), 1)'),
+  ('FROM query(''SELECT 1'')')) t(q)) GROUP BY ok;
+----
+false	8
+
+query II
+SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
+  ('WITH RECURSIVE r(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM r WHERE i < 3) SELECT * FROM r'),
+  ('SELECT a, sum(b) OVER (PARTITION BY a) FROM t QUALIFY row_number() OVER () = 1 ORDER BY ALL'),
+  ('FROM t PIVOT (count(*) FOR a IN (1, 2))'), ('SUMMARIZE t'), ('DESCRIBE SELECT 1'), ('VALUES (1)'), ('TABLE t'),
+  ('SELECT * FROM t, LATERAL (SELECT t.a + 1) LIMIT (SELECT 3)'), ('SELECT [x + 1 FOR x IN [1, 2]]'),
+  ('SELECT ai_complete(''hi''), (SELECT max(a) FROM t) FROM a.b.c')) t(q)) GROUP BY ok;
+----
+true	10
+
 query I
 SELECT ai_validate_read_only_sql('SELECT 42');
 ----

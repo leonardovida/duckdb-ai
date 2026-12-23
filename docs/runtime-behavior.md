@@ -81,7 +81,19 @@ instead of being silently clamped.
 SQL-assistant table functions perform one provider call per invocation, plus up
 to `fix_attempts` correction calls when the generated SQL does not bind.
 Aggregate functions use one request for groups that fit `max_context_chars` and
-a bounded parallel map/reduce request tree for larger groups.
+a bounded parallel map/reduce request tree for larger groups. The groups of a
+`GROUP BY` also run at the same time, within the same worker limit.
+
+One case stays sequential: DuckDB finishes the groups one by one when the
+aggregate has its own `ORDER BY`. For many groups, collect the text first:
+
+```sql
+SELECT customer, ai_complete('Summarize these notes:\n' || notes) AS summary
+FROM (
+    SELECT customer, string_agg(note, '\n' ORDER BY created_at) AS notes
+    FROM customer_notes GROUP BY customer
+);
+```
 
 ## Embedding request packing
 
