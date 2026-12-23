@@ -261,6 +261,30 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "https://platform.claude.com/docs/en/models/opus-5-5/overview", "standard text token pricing", "2026-09-30"},
 	    {"anthropic", "claude-sonnet-5-5", "completion", 2.00, 10.00,
 	     "https://platform.claude.com/docs/en/models/sonnet-5-5/overview", "standard text token pricing", "2026-09-30"},
+	    {"anthropic", "claude-opus-5-6", "completion", 4.00, 20.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-sonnet-5-6", "completion", 2.00, 10.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-fable-5", "completion", 10.00, 50.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-mythos-5-1", "completion", 10.00, 50.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "limited availability, standard text rates",
+	     "2026-12-23"},
+	    {"anthropic", "claude-mythos-5", "completion", 10.00, 50.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "limited availability, standard text rates",
+	     "2026-12-23"},
+	    {"anthropic", "claude-opus-5", "completion", 5.00, 25.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-opus-4-8", "completion", 5.00, 25.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-opus-4-7", "completion", 5.00, 25.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-opus-4-6", "completion", 5.00, 25.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-opus-4-5", "completion", 5.00, 25.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
+	    {"anthropic", "claude-sonnet-4-6", "completion", 3.00, 15.00,
+	     "https://platform.claude.com/docs/en/about-claude/pricing", "standard text token pricing", "2026-12-23"},
 	    {"anthropic", "claude-haiku-5-5", "completion", 0.10, 0.50,
 	     "https://platform.claude.com/docs/en/about-claude/pricing",
 	     "standard text token pricing for prompts up to 100K tokens", "2026-10-08"},
@@ -289,6 +313,8 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	    {"anthropic", "claude-mythos-5-2", "completion", 8.00, 40.00,
 	     "https://platform.claude.com/docs/en/about-claude/pricing", "limited availability, standard text rates",
 	     "2026-12-12"},
+	    {"gemini", "gemini-helium", "completion", 1.50, 7.50, "https://ai.google.dev/gemini-api/docs/pricing",
+	     "standard text token pricing", "2026-12-23"},
 	    {"gemini", "gemini-4-argon", "completion", 4.00, 20.00, "https://ai.google.dev/gemini-api/docs/pricing",
 	     "deprecated, routes to Carbon from 2026-12-15", "2026-12-12"},
 	    {"minimax", "MiniMax-M4", "completion", 0.80, 3.10, "https://platform.minimax.io/docs/guides/pricing-paygo",
@@ -450,6 +476,25 @@ void ApplyCurrentModelPrice(ModelPrice &price) {
 
 } // namespace
 
+//! The model name without a snapshot date, as in "-20251001" or "-2026-03-17". Snapshots cost the same as the model.
+static std::string WithoutSnapshotDate(const std::string &model) {
+	for (std::string pattern : {"-dddddddd", "-dddd-dd-dd"}) {
+		if (model.size() <= pattern.size()) {
+			continue;
+		}
+		auto start = model.size() - pattern.size();
+		bool matches = true;
+		for (size_t i = 0; i < pattern.size(); i++) {
+			auto c = model[start + i];
+			matches = matches && (pattern[i] == 'd' ? c >= '0' && c <= '9' : c == pattern[i]);
+		}
+		if (matches) {
+			return model.substr(0, start);
+		}
+	}
+	return model;
+}
+
 bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &model, const std::string &operation,
                               ModelPrice &result) {
 	// The catalog is immutable. Cache the index, but still apply date-dependent rates at lookup time.
@@ -464,6 +509,9 @@ bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &mo
 		return entries;
 	}();
 	auto entry = index.find(key(provider, model, operation));
+	if (entry == index.end()) {
+		entry = index.find(key(provider, WithoutSnapshotDate(model), operation));
+	}
 	if (entry == index.end()) {
 		return false;
 	}

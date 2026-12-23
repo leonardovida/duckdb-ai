@@ -718,9 +718,28 @@ SELECT NOT contains(ai_completion_request_json('hello', provider := 'databricks'
 ----
 true
 
+# Claude 4.7 and later reject sampling parameters whichever provider serves them. Earlier models accept them.
+query III
+SELECT provider, model, contains(ai_completion_request_json('hello', model, provider, base_url := 'https://example.com/v1', temperature := 0.2), '"temperature"') AS sent FROM (VALUES ('anthropic', 'claude-opus-5-6'), ('anthropic', 'claude-sonnet-5-6'), ('anthropic', 'claude-fable-5'), ('anthropic', 'claude-opus-4-8'), ('anthropic', 'claude-opus-4-7'), ('anthropic', 'claude-opus-7'), ('anthropic', 'claude-opus-4-6'), ('anthropic', 'claude-haiku-4-5-20251001'), ('anthropic', 'claude-sonnet-4-20250514'), ('anthropic', 'claude-3-5-haiku-20241022'), ('openrouter', 'anthropic/claude-opus-5.6'), ('openrouter', 'anthropic/claude-sonnet-4.6'), ('bedrock', 'anthropic.claude-opus-5-5'), ('snowflake', 'claude-sonnet-4-5')) t(provider, model);
+----
+anthropic	claude-opus-5-6	false
+anthropic	claude-sonnet-5-6	false
+anthropic	claude-fable-5	false
+anthropic	claude-opus-4-8	false
+anthropic	claude-opus-4-7	false
+anthropic	claude-opus-7	false
+anthropic	claude-opus-4-6	true
+anthropic	claude-haiku-4-5-20251001	true
+anthropic	claude-sonnet-4-20250514	true
+anthropic	claude-3-5-haiku-20241022	true
+openrouter	anthropic/claude-opus-5.6	false
+openrouter	anthropic/claude-sonnet-4.6	true
+bedrock	anthropic.claude-opus-5-5	false
+snowflake	claude-sonnet-4-5	true
+
 # Default models follow provider retirements: Anthropic, Azure, Vertex and Xiaomi MiMo.
 query IIII
-SELECT ai_completion_request_json('hello', provider := 'anthropic', temperature := 0.2) = '{"model":"claude-haiku-5-5","max_tokens":4096,"messages":[{"role":"user","content":"hello"}]}', contains(ai_completion_request_json('hello', provider := 'azure', base_url := 'https://example.openai.azure.com'), '"model":"gpt-5.6-luna"'), contains(ai_completion_request_json('hello', provider := 'vertex'), '"model":"google/gemini-3.8-flash"'), contains(ai_completion_request_json('hello', provider := 'mimo'), '"model":"mimo-v2.6-flash"');
+SELECT ai_completion_request_json('hello', provider := 'anthropic', temperature := 0.2) = '{"model":"claude-haiku-5-5","max_tokens":16000,"messages":[{"role":"user","content":"hello"}]}', contains(ai_completion_request_json('hello', provider := 'azure', base_url := 'https://example.openai.azure.com'), '"model":"gpt-5.6-luna"'), contains(ai_completion_request_json('hello', provider := 'vertex'), '"model":"google/gemini-3.8-flash"'), contains(ai_completion_request_json('hello', provider := 'mimo'), '"model":"mimo-v2.6-flash"');
 ----
 true	true	true	true
 

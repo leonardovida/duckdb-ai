@@ -99,9 +99,13 @@ query cache is capped at 8 MiB and the database keeps at most eight recent query
 caches; `ai_clear_cache()` clears it explicitly. Query-cache hits appear in
 `ai_usage_summary()` without increasing `batch_count`.
 
+Embedding requests hold at most 10 texts for DashScope, 96 for Cohere, 100 for
+Gemini and Cloudflare, 128 for Ollama and 512 for other providers. An external
+model can set its own `max_batch_inputs`.
+
 When a provider rejects a multi-input embedding request with HTTP 413 or a
-recognized payload/context-size error, the extension recursively bisects that
-request. Recoverable splits do not count as terminal failures in usage
+recognized payload, batch or context-size error, the extension recursively
+bisects that request. Recoverable splits do not count as terminal failures in usage
 summaries. Input packing measures the encoded JSON payload, so quotes, control
 characters, and other escaped content are included in the byte limit. A single
 input that exceeds an external model's declared context or byte limit fails
