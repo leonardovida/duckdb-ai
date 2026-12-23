@@ -3330,6 +3330,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	auto input_price = options.input_token_price_per_million;
 	auto has_output_price = options.has_output_token_price_per_million;
 	auto output_price = options.output_token_price_per_million;
+	auto model = LowerAscii(WithoutSnapshotDate(config.model));
 	if (BuiltinModelPricingEnabled(options)) {
 		ModelPrice price;
 		auto operation = (config.protocol == "openai_decisions" || config.protocol == "gemini_decisions")
@@ -3341,7 +3342,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 		}
 		if (TryFindBuiltinModelPrice(config.provider, config.model, operation, price)) {
 			// Long-context rates apply to the whole request. Leave explicit per-call prices untouched.
-			if (config.provider == "openai" && OpenAIExplicitCacheModel(LowerAscii(config.model)) &&
+			if (config.provider == "openai" && OpenAIExplicitCacheModel(model) &&
 			    result.prompt_tokens > 272000) {
 				price.input_token_price_per_million *= 2;
 				price.output_token_price_per_million *= 1.5;
@@ -3375,7 +3376,6 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	        ? result.prompt_tokens
 	        : std::max<int64_t>(0, std::max<int64_t>(0, result.prompt_tokens - cached_prompt_tokens) -
 	                                   cache_creation_prompt_tokens);
-	auto model = LowerAscii(config.model);
 	auto cached_input_multiplier = config.protocol == "anthropic_messages" ? 0.1 : 0.5;
 	if (config.provider == "anthropic" && (model == "claude-fable-5-1" || model == "claude-fable-5-2" ||
 	                                       model == "claude-mythos-5-1" || model == "claude-mythos-5-2")) {
