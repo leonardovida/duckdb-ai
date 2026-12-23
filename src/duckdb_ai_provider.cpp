@@ -3342,8 +3342,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 		}
 		if (TryFindBuiltinModelPrice(config.provider, config.model, operation, price)) {
 			// Long-context rates apply to the whole request. Leave explicit per-call prices untouched.
-			if (config.provider == "openai" && OpenAIExplicitCacheModel(model) &&
-			    result.prompt_tokens > 272000) {
+			if (config.provider == "openai" && OpenAIExplicitCacheModel(model) && result.prompt_tokens > 272000) {
 				price.input_token_price_per_million *= 2;
 				price.output_token_price_per_million *= 1.5;
 			}
