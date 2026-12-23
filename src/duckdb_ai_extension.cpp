@@ -21,6 +21,7 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/duck_table_entry.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
+#include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
@@ -38,7 +39,13 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
+#include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/subquery_expression.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
+#include "duckdb/parser/query_node/recursive_cte_node.hpp"
+#include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -71,6 +78,7 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace duckdb {
@@ -78,6 +86,7 @@ namespace duckdb {
 namespace {
 
 constexpr int64_t MAX_TOKEN_LIMIT_PER_MINUTE = 10000000000LL;
+constexpr idx_t DEFAULT_PROVIDER_CHUNK_WORKERS = 8;
 constexpr idx_t MAX_PROVIDER_CHUNK_WORKERS = 64;
 constexpr int64_t MAX_DEADLINE_MS = 86400000;
 constexpr size_t MAX_PROMPT_QUERY_CACHE_ENTRIES = 1024;
@@ -417,6 +426,8 @@ struct PromptSchemaOptions {
 	vector<std::string> exclude_tables;
 	int64_t sample_rows = 0;
 	std::string dbt_manifest_json;
+	//! Stop before a request is paid for when include_tables names an unknown table
+	bool require_matches = true;
 };
 
 void ApplyDbtManifestOption(PromptSchemaOptions &options, const Value &value, const std::string &function_name);
@@ -520,6 +531,7 @@ struct SchemaSampleRow {
 };
 
 struct SchemaTableInfo {
+	bool is_view = false;
 	std::string catalog;
 	std::string schema;
 	//! The schema and the schemas it is nested in, outermost first
@@ -527,7 +539,7 @@ struct SchemaTableInfo {
 	std::string table;
 	std::string comment;
 	std::string sql;
-	int64_t estimated_rows;
+	int64_t estimated_rows = -1;
 	vector<SchemaColumnInfo> columns;
 	vector<SchemaSampleRow> sample_rows;
 	std::string sample_error;
@@ -2320,8 +2332,8 @@ void ApplyAiProviderSecretCached(ClientContext &context, duckdb_ai::CompletionOp
 
 idx_t ProviderWorkerCount(idx_t task_count, idx_t cap) {
 	if (cap == 0) {
-		auto hardware_workers = std::thread::hardware_concurrency();
-		cap = std::min<idx_t>(hardware_workers == 0 ? 4 : static_cast<idx_t>(hardware_workers), 8);
+		// Workers wait for the network, so the number of CPU cores does not matter.
+		cap = DEFAULT_PROVIDER_CHUNK_WORKERS;
 	}
 	return std::min<idx_t>(task_count, std::min<idx_t>(cap, MAX_PROVIDER_CHUNK_WORKERS));
 }
@@ -4278,34 +4290,63 @@ struct AiAggregateOperation {
 		}
 	}
 
-	template <class T, class STATE>
-	static void Finalize(STATE &state, T &target, AggregateFinalizeData &finalize_data) {
-		if (state.row_count == 0) {
-			finalize_data.ReturnNull();
-			return;
-		}
-		auto &bind_data = finalize_data.input.bind_data->Cast<AiAggregateBindData>();
-		try {
-			std::string values;
-			if (state.dataptr && state.size > 0) {
-				values.assign(state.dataptr, state.size);
-			}
-			auto output = RunHierarchicalAggregate(bind_data, values, state.row_count);
-			target = finalize_data.ReturnString(string_t(output));
-		} catch (InterruptException &) {
-			throw;
-		} catch (std::exception &ex) {
-			if (bind_data.options.fail_on_error) {
-				throw;
-			}
-			finalize_data.ReturnNull();
-		}
-	}
-
 	static bool IgnoreNull() {
 		return true;
 	}
 };
+
+struct AggregateGroupJob : public ProviderStringJob {
+	const AiAggregateState *state = nullptr;
+};
+
+//! DuckDB finalizes up to one vector of groups per call, so their requests can run at the same time.
+void AiAggregateFinalize(Vector &states, AggregateFinalizeInputData &input, Vector &result, idx_t count, idx_t offset) {
+	auto &bind_data = input.bind_data->Cast<AiAggregateBindData>();
+	auto constant = states.GetVectorType() == VectorType::CONSTANT_VECTOR;
+	result.SetVectorType(constant ? VectorType::CONSTANT_VECTOR : VectorType::FLAT_VECTOR);
+	if (constant) {
+		FlatVector::SetSize(result, count);
+	}
+	auto groups = constant ? ConstantVector::GetData<AiAggregateState *>(states)
+	                       : FlatVector::GetData<AiAggregateState *>(states);
+	auto data = constant ? ConstantVector::GetData<string_t>(result) : FlatVector::GetDataMutable<string_t>(result);
+	AggregateFinalizeData finalize_data(result, input, count);
+
+	std::vector<AggregateGroupJob> jobs;
+	for (idx_t i = 0; i < (constant ? 1 : count); i++) {
+		if (groups[i]->row_count == 0) {
+			finalize_data.result_idx = i + offset;
+			finalize_data.ReturnNull();
+			continue;
+		}
+		AggregateGroupJob job;
+		job.row = i;
+		job.state = groups[i];
+		job.options = bind_data.options;
+		job.fail_on_error = bind_data.options.fail_on_error;
+		jobs.push_back(std::move(job));
+	}
+	RunProviderJobs(jobs, [&](AggregateGroupJob &job) {
+		std::string values;
+		if (job.state->dataptr && job.state->size > 0) {
+			values.assign(job.state->dataptr, job.state->size);
+		}
+		job.output = RunHierarchicalAggregate(bind_data, values, job.state->row_count);
+	});
+	for (auto &job : jobs) {
+		if (job.exception && job.fail_on_error) {
+			std::rethrow_exception(job.exception);
+		}
+	}
+	for (auto &job : jobs) {
+		finalize_data.result_idx = job.row + offset;
+		if (job.exception) {
+			finalize_data.ReturnNull();
+		} else {
+			data[constant ? 0 : finalize_data.result_idx] = finalize_data.ReturnString(string_t(job.output));
+		}
+	}
+}
 
 std::vector<std::string> ClassificationLabelsFromParameter(const std::string &parameter);
 std::string TrimAscii(const std::string &input);
@@ -5108,6 +5149,31 @@ int64_t EstimatedRows(ClientContext &context, TableCatalogEntry &table) {
 	return -1;
 }
 
+//! Rounds to one significant digit. The exact count of a growing table would change the prompt after every insert, and
+//! with it the cache key of ai_query_data and of the provider's prompt cache.
+int64_t RoundedRows(int64_t rows) {
+	int64_t unit = 1;
+	while (rows / unit >= 10) {
+		unit *= 10;
+	}
+	return rows / unit * unit;
+}
+
+vector<SchemaColumnInfo> ExtractViewColumns(ClientContext &context, ViewCatalogEntry &view) {
+	view.BindView(context);
+	vector<SchemaColumnInfo> columns;
+	auto info = view.GetColumnInfo();
+	for (idx_t i = 0; info && i < info->names.size(); i++) {
+		SchemaColumnInfo column;
+		column.name = info->names[i].GetIdentifierName();
+		column.type = info->types[i].ToString();
+		column.nullable = true;
+		column.comment = ValueToOptionalString(view.GetColumnComment(i));
+		columns.push_back(std::move(column));
+	}
+	return columns;
+}
+
 vector<SchemaColumnInfo> ExtractSchemaColumns(TableCatalogEntry &table) {
 	std::set<idx_t> not_null_cols;
 	for (auto &constraint : table.GetConstraints()) {
@@ -5238,31 +5304,46 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 	auto current_database = DatabaseManager::GetDefaultDatabase(context).GetIdentifierName();
 	auto current_database_lower = LowerAscii(current_database);
 	vector<SchemaTableInfo> tables;
+	vector<std::pair<SchemaTableInfo, reference<ViewCatalogEntry>>> views;
+	vector<bool> matched_specs(include_specs.size(), false);
+	vector<std::string> table_names;
 
 	auto schemas = Catalog::GetAllSchemas(context);
-	for (auto &schema : schemas) {
-		schema.get().Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
-			if (entry.type != CatalogType::TABLE_ENTRY || entry.internal) {
+	for (auto &schema_ref : schemas) {
+		auto &schema = schema_ref.get();
+		schema.Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
+			auto is_view = entry.type == CatalogType::VIEW_ENTRY;
+			if ((entry.type != CatalogType::TABLE_ENTRY && !is_view) || entry.internal) {
 				return;
 			}
-			auto &table = entry.Cast<TableCatalogEntry>();
-			if (!table.temporary && LowerAscii(table.catalog.GetName()) != current_database_lower) {
+			if (!entry.temporary && LowerAscii(schema.catalog.GetName()) != current_database_lower) {
 				return;
 			}
 
 			SchemaTableInfo info;
-			info.catalog = table.catalog.GetName().GetIdentifierName();
-			info.schema = table.schema.name.GetIdentifierName();
-			for (auto &schema_name : table.schema.GetSchemaPath()) {
+			info.is_view = is_view;
+			info.catalog = schema.catalog.GetName().GetIdentifierName();
+			info.schema = schema.name.GetIdentifierName();
+			for (auto &schema_name : schema.GetSchemaPath()) {
 				info.schema_path.push_back(schema_name.GetIdentifierName());
 			}
-			info.table = table.name.GetIdentifierName();
-			auto included = include_specs.empty() || MatchesAnyTableSpec(info, include_specs);
+			info.table = entry.name.GetIdentifierName();
+			table_names.push_back(info.table);
+			for (idx_t i = 0; i < include_specs.size(); i++) {
+				matched_specs[i] = matched_specs[i] || MatchesTableSpec(info, include_specs[i]);
+			}
+			// A view can expose columns that the tables hide, so it takes part only when it is named.
+			auto included = (include_specs.empty() && !is_view) || MatchesAnyTableSpec(info, include_specs);
 			auto excluded = MatchesAnyTableSpec(info, exclude_specs);
 			if (!included || excluded) {
 				return;
 			}
-			info.comment = ValueToOptionalString(table.comment);
+			info.comment = ValueToOptionalString(entry.comment);
+			if (is_view) {
+				views.emplace_back(std::move(info), entry.Cast<ViewCatalogEntry>());
+				return;
+			}
+			auto &table = entry.Cast<TableCatalogEntry>();
 			if (!semantic) {
 				info.sql = TableCreateSql(table);
 			}
@@ -5271,6 +5352,23 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 			TryCollectSampleRows(context, table, info, options.sample_rows, allow_actual_samples);
 			tables.push_back(std::move(info));
 		});
+	}
+	// Binding a view reads the catalog, which is locked during the scan.
+	for (auto &view : views) {
+		view.first.columns = ExtractViewColumns(context, view.second.get());
+		tables.push_back(std::move(view.first));
+	}
+	std::string missing_table;
+	for (idx_t i = 0; i < include_specs.size() && missing_table.empty(); i++) {
+		if (!matched_specs[i]) {
+			missing_table = StringUtil::Format(
+			    "No table or view in database \"%s\" matches include_tables entry \"%s\"%s", current_database,
+			    options.include_tables[i],
+			    StringUtil::CandidatesErrorMessage(table_names, include_specs[i].parts.back(), "Did you mean", 3));
+		}
+	}
+	if (!missing_table.empty() && options.require_matches) {
+		throw InvalidInputException("%s", missing_table);
 	}
 
 	std::sort(tables.begin(), tables.end(), [](const SchemaTableInfo &left, const SchemaTableInfo &right) {
@@ -5315,6 +5413,9 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 	if (options.sample_rows > 0) {
 		out << "Sample row limit per table: " << options.sample_rows << "\n";
 	}
+	if (!missing_table.empty()) {
+		out << missing_table << "\n";
+	}
 	if (tables.empty()) {
 		out << "No user tables found in current database.";
 		return out.str();
@@ -5322,16 +5423,16 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 
 	out << "Tables:\n";
 	for (auto &table : tables) {
-		out << "- table: " << QualifiedTableName(table) << "\n";
+		out << (table.is_view ? "- view: " : "- table: ") << QualifiedTableName(table) << "\n";
 		if (!semantic && !table.comment.empty()) {
 			out << "  comment: " << table.comment << "\n";
 		}
 		if (table.estimated_rows >= 0) {
-			out << "  estimated_rows: " << table.estimated_rows << "\n";
+			out << "  estimated_rows: " << RoundedRows(table.estimated_rows) << "\n";
 		}
 		// A dbt manifest path supplies semantic metadata, so keep the provider request free of
 		// catalog DDL and manifest SQL. The table name and typed columns remain available.
-		if (!semantic) {
+		if (!semantic && !table.is_view) {
 			out << "  create_sql: " << table.sql << "\n";
 		}
 		out << "  columns:\n";
@@ -6208,6 +6309,75 @@ void AiRecommendedBatchSizeFunction(DataChunk &args, ExpressionState &, Vector &
 	}
 }
 
+//! Functions that a SELECT can call although they change data, settings or external resources.
+bool FunctionHasSideEffects(const std::string &name) {
+	static const std::unordered_set<std::string> functions = {
+	    "ai_clear_cache", "ai_clear_usage", "ai_deprovision_endpoint", "ai_enrich", "ai_eval", "ai_provider_call",
+	    "ai_provision_endpoint", "ai_batch_init", "ai_batch_resume", "ai_batch_submit", "ai_init_registry",
+	    "ai_init_trace_review", "ai_trace_ingest", "checkpoint", "create_external_resource",
+	    "deregister_external_resource", "destroy_external_resource", "disable_logging", "disable_profiling",
+	    "enable_logging", "enable_profiling", "force_checkpoint", "nextval", "register_external_resource",
+	    "register_external_resource_type", "setseed", "setval", "truncate_duckdb_logs", "write_log",
+	    // These run SQL that is only known during execution.
+	    "json_execute_serialized_sql", "query"};
+	return functions.find(name) != functions.end();
+}
+
+void RequireReadOnlyNode(QueryNode &node);
+
+//! Checks the type of a query and of the queries that its WITH clauses and set operations contain.
+void RequireSelectNode(QueryNode &node) {
+	switch (node.type) {
+	case QueryNodeType::SELECT_NODE:
+		break;
+	case QueryNodeType::SET_OPERATION_NODE:
+		for (auto &child : node.Cast<SetOperationNode>().children) {
+			RequireSelectNode(*child);
+		}
+		break;
+	case QueryNodeType::RECURSIVE_CTE_NODE: {
+		auto &recursive = node.Cast<RecursiveCTENode>();
+		RequireSelectNode(*recursive.left);
+		RequireSelectNode(*recursive.right);
+		break;
+	}
+	default:
+		throw InvalidInputException("the statement changes data in a WITH clause");
+	}
+	for (auto &entry : node.cte_map.map) {
+		if (entry.second->query_node) {
+			RequireSelectNode(*entry.second->query_node);
+		}
+	}
+}
+
+void RequireReadOnlyExpression(ParsedExpression &expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
+		auto name = LowerAscii(expression.Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+		if (FunctionHasSideEffects(name)) {
+			throw InvalidInputException("function %s() is not read-only", name);
+		}
+	} else if (expression.GetExpressionClass() == ExpressionClass::SUBQUERY) {
+		RequireReadOnlyNode(*expression.Cast<SubqueryExpression>().Subquery()->node);
+	}
+	ParsedExpressionIterator::EnumerateChildren(expression,
+	                                            [](ParsedExpression &child) { RequireReadOnlyExpression(child); });
+}
+
+void RequireReadOnlyNode(QueryNode &node) {
+	RequireSelectNode(node);
+	// The iterator descends into FROM and WITH, but not into expressions.
+	ParsedExpressionIterator::EnumerateQueryNodeChildren(
+	    node, [](unique_ptr<ParsedExpression> &child) { RequireReadOnlyExpression(*child); },
+	    [](TableRef &ref) {
+		    if (ref.type == TableReferenceType::SUBQUERY) {
+			    RequireSelectNode(*ref.Cast<SubqueryRef>().subquery->node);
+		    } else if (ref.type == TableReferenceType::SHOW_REF && ref.Cast<ShowRef>().query) {
+			    RequireSelectNode(*ref.Cast<ShowRef>().query);
+		    }
+	    });
+}
+
 bool ValidateReadOnlySql(const std::string &sql, std::string &error) {
 	auto parser = Parser::GetBuiltinParser();
 	try {
@@ -6225,6 +6395,12 @@ bool ValidateReadOnlySql(const std::string &sql, std::string &error) {
 	auto statement_type = parser.statements[0]->type;
 	if (statement_type != StatementType::SELECT_STATEMENT) {
 		error = "expected a SELECT statement, got " + StatementTypeToString(statement_type);
+		return false;
+	}
+	try {
+		RequireReadOnlyNode(*parser.statements[0]->Cast<SelectStatement>().node);
+	} catch (std::exception &ex) {
+		error = ErrorData(ex).RawMessage();
 		return false;
 	}
 	return true;
@@ -6403,11 +6579,14 @@ std::string GeneratePromptFixupSql(const std::string &sql, const std::string &sc
 	auto request_options = options;
 	AppendSystemPrompt(request_options, BuildPromptFixupSystemPrompt(schema_context));
 	auto prompt = BuildPromptFixupPrompt(sql, error_message, question);
-	auto fixed_sql = ExtractGeneratedSql(duckdb_ai::Complete(prompt, request_options).text);
-	std::string error;
-	if (!ValidateReadOnlySql(fixed_sql, error)) {
-		throw InvalidInputException("AI corrected SQL is not a single read-only SELECT statement: %s", error);
-	}
+	std::string fixed_sql;
+	duckdb_ai::Complete(prompt, request_options, [&](const duckdb_ai::CompletionResult &response) {
+		fixed_sql = ExtractGeneratedSql(response.text);
+		std::string error;
+		if (!ValidateReadOnlySql(fixed_sql, error)) {
+			throw InvalidInputException("AI corrected SQL is not a single read-only SELECT statement: %s", error);
+		}
+	});
 	return fixed_sql;
 }
 
@@ -6832,7 +7011,9 @@ void PromptSchemaFunction(ClientContext &context, TableFunctionInput &input, Dat
 		return;
 	}
 	auto &bind_data = input.bind_data->Cast<PromptSchemaBindData>();
-	auto summary = BuildPromptSchemaContext(context, bind_data.options, true);
+	auto options = bind_data.options;
+	options.require_matches = false;
+	auto summary = BuildPromptSchemaContext(context, options, true);
 	output.data[0].SetValue(0, Value(summary));
 	output.SetChildCardinality(1);
 	state.emitted = true;
@@ -7034,15 +7215,18 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 			}
 			AppendSystemPrompt(options, BuildPromptFixLineSystemPrompt(bind_data.schema_context));
 			auto prompt = BuildPromptFixLinePrompt(bind_data.sql, bind_data.error_message, line_number);
-			auto replacement = StripMarkdownSqlFence(duckdb_ai::Complete(prompt, options).text);
-			std::string error;
-			if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, TrimAscii(replacement)), error)) {
-				throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "
-				                            "statement: %s",
-				                            error);
-			}
+			std::string replacement;
+			duckdb_ai::Complete(prompt, options, [&](const duckdb_ai::CompletionResult &response) {
+				replacement = TrimAscii(StripMarkdownSqlFence(response.text));
+				std::string error;
+				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), error)) {
+					throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "
+					                            "statement: %s",
+					                            error);
+				}
+			});
 			output.data[0].SetValue(0, Value::BIGINT(static_cast<int64_t>(line_number)));
-			output.data[1].SetValue(0, Value(TrimAscii(replacement)));
+			output.data[1].SetValue(0, Value(replacement));
 		}
 		output.SetChildCardinality(1);
 	} catch (InterruptException &) {
@@ -10392,8 +10576,7 @@ void RegisterAiAggregateFunction(ExtensionLoader &loader, const std::string &nam
 	    AggregateFunction(Identifier(name), {}, LogicalType::VARCHAR, AggregateFunction::StateSize<AiAggregateState>,
 	                      AggregateFunction::StateInitialize<AiAggregateState, AiAggregateOperation>,
 	                      AggregateFunction::UnaryScatterUpdate<AiAggregateState, string_t, AiAggregateOperation>,
-	                      AggregateFunction::StateCombine<AiAggregateState, AiAggregateOperation>,
-	                      AggregateFunction::StateFinalize<AiAggregateState, string_t, AiAggregateOperation>,
+	                      AggregateFunction::StateCombine<AiAggregateState, AiAggregateOperation>, AiAggregateFinalize,
 	                      FunctionNullHandling::DEFAULT_NULL_HANDLING, nullptr, bind);
 	function.GetSignature() = AiFunctionSignature({LogicalType::ANY}, LogicalType::VARCHAR, true);
 	function.SetFallible();

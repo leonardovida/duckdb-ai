@@ -34,7 +34,7 @@ class Mock:
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
                     status, payload = owner.embed(texts)
-                data = json.dumps(payload).encode()
+                data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
                 self.send_response(status)
                 if "gzip" in self.headers.get("Accept-Encoding", ""):
                     data = gzip.compress(data)
@@ -126,11 +126,23 @@ def main(duckdb):
 
     # A dated snapshot costs the same as its model. Cache reads have a price per model.
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1000000}
-    for model, cost in (("claude-haiku-4-5-20251001", 0.1), ("claude-opus-5-6", 0.2), ("claude-sonnet-5-6", 0.1)):
+    for model, cost in (
+        ("claude-haiku-4-5-20251001", 0.1),
+        ("claude-opus-5-6", 0.2),
+        ("claude-opus-5-6-20261223", 0.2),
+        ("claude-sonnet-5-6", 0.1),
+    ):
         mock.reply = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": usage}
         query = f"CREATE TABLE t AS SELECT ai_complete('hi', model := '{model}');"
         row = run(query + "SELECT round(estimated_cost_usd, 6) AS cost FROM ai_usage();", "anthropic")[0]
         assert row["cost"] == cost, (model, row)
+
+    # A page in another encoding is one failed row. It must not break the query, or ai_usage() afterwards.
+    for page in ("<h1>Accès refusé</h1>".encode("latin-1"), bytes(range(128, 256)) * 40):
+        mock.reply = page
+        query = "CREATE TABLE t AS SELECT ai_complete('hi', return_result := true) AS r;"
+        row = run(query + "SELECT r.error AS shown, error AS logged FROM t, ai_usage();", "openai")[0]
+        assert "?" in row["shown"] and row["shown"] == row["logged"], row
 
     # A large body is sent at once, instead of after a second of waiting for permission.
     mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}

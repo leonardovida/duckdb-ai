@@ -76,15 +76,27 @@ This applies to:
 
 The worker count is bounded by `duckdb_ai_max_concurrent_requests` or
 `max_concurrent_requests := ...` when configured. Without an explicit cap, the
-extension uses a conservative local worker count for the chunk while the
-provider rate limiter still controls outbound request pacing.
+extension uses eight workers per DuckDB thread and chunk, whatever the number of
+CPU cores, while the provider rate limiter still controls outbound request pacing.
 Configured worker caps must be between 0 and 64; larger values are rejected
 instead of being silently clamped.
 
 SQL-assistant table functions perform one provider call per invocation, plus up
 to `fix_attempts` correction calls when the generated SQL does not bind.
 Aggregate functions use one request for groups that fit `max_context_chars` and
-a bounded parallel map/reduce request tree for larger groups.
+a bounded parallel map/reduce request tree for larger groups. The groups of a
+`GROUP BY` also run at the same time, within the same worker limit.
+
+One case stays sequential: DuckDB finishes the groups one by one when the
+aggregate has its own `ORDER BY`. For many groups, collect the text first:
+
+```sql
+SELECT customer, ai_complete('Summarize these notes:\n' || notes) AS summary
+FROM (
+    SELECT customer, string_agg(note, '\n' ORDER BY created_at) AS notes
+    FROM customer_notes GROUP BY customer
+);
+```
 
 ## Embedding request packing
 
@@ -215,7 +227,7 @@ passes quickly:
 
 | Failure | Default | With `retry_count := n` |
 | --- | --- | --- |
-| HTTP 429 or 5xx | 2 retries | `n` retries |
+| HTTP 408, 429 or 5xx | 2 retries | `n` retries |
 | Connection dropped during the request | 2 retries | `n` retries |
 | HTTP 429 for an exhausted OpenAI balance (`insufficient_quota`) | No retry | `n` retries |
 | Server refused the connection or was not found | No retry | `n` retries |
@@ -229,8 +241,8 @@ to turn retries off. A provider may bill a request that failed on its side, so
 a retry can cost more than one call. `ai_usage()` reports `retries` per call.
 
 Retries use exponential backoff that starts at about one second, with
-jitter. HTTP `Retry-After` headers on provider responses take precedence over
-the configured backoff. Every retry wait, including one requested by
+jitter. HTTP `Retry-After` and `retry-after-ms` headers on provider responses
+take precedence over the configured backoff. Every retry wait, including one requested by
 `Retry-After`, is capped at 60 seconds.
 
 Usage events keep one `operation_id` for all input events produced by a packed
@@ -374,12 +386,15 @@ after reopening the database, see [resumable enrichment](cookbooks/resumable-enr
 Cached responses still record usage events, but their elapsed time is reported
 as `0` because no provider HTTP request was made.
 
-The maximum number of cached entries defaults to `1024`. Set
-`cache_max_entries := ...`, `duckdb_ai_cache_max_entries`, or
-`DUCKDB_AI_CACHE_MAX_ENTRIES` to change the bound. Use `0` to disable
-response-cache storage. Cached response bodies and both retained key copies also
-have a hard 64 MiB per-database bound; entries exceeding that bound are not cached.
-Container overhead is additional.
+The cache holds up to 64 MiB of response bodies and keys per database, plus
+container overhead, and at most 100,000 entries. Set `cache_max_entries := ...`,
+`duckdb_ai_cache_max_entries`, or `DUCKDB_AI_CACHE_MAX_ENTRIES` to change the
+number of entries. Use `0` to disable response-cache storage.
+
+The oldest entries leave first, so a rerun over more rows than fit finds none of
+them. That is about 100,000 short answers, but only a few thousand embeddings.
+`evictions` in `ai_cache_stats()` shows when this happens. For larger tables,
+save the results with [`ai_enrich()`](functions.md#ai_enrichsource-).
 
 `ai_query_data()` also keeps a small in-memory generated-SQL cache for successful
 binds. `ai_clear_cache()` clears the response, generated-SQL, and similarity

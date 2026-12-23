@@ -476,8 +476,7 @@ void ApplyCurrentModelPrice(ModelPrice &price) {
 
 } // namespace
 
-//! The model name without a snapshot date, as in "-20251001" or "-2026-03-17". Snapshots cost the same as the model.
-static std::string WithoutSnapshotDate(const std::string &model) {
+std::string WithoutSnapshotDate(const std::string &model) {
 	for (std::string pattern : {"-dddddddd", "-dddd-dd-dd"}) {
 		if (model.size() <= pattern.size()) {
 			continue;

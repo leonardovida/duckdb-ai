@@ -15,6 +15,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "fmt/format.h"
 
 #include <algorithm>
@@ -125,7 +126,9 @@ constexpr int64_t MAX_DEADLINE_MS = 86400000;
 constexpr int64_t DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE = 512;
 std::once_flag curl_global_init_once;        // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<uint64_t> next_operation_id {1}; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-const size_t DEFAULT_MAX_RESPONSE_CACHE_ENTRIES = 1024;
+// The byte limit bounds memory. A low entry count only makes the rerun of a larger table miss every row, because each
+// entry is evicted shortly before it is needed again.
+const size_t DEFAULT_MAX_RESPONSE_CACHE_ENTRIES = 100000;
 constexpr size_t DEFAULT_MAX_RESPONSE_CACHE_BYTES = 64ULL * 1024ULL * 1024ULL;
 
 struct ProviderRuntimeState : public ObjectCacheEntry {
@@ -1068,6 +1071,8 @@ void ThrowIfClientInterrupted(ClientContext *context) {
 
 struct CurlHeaderCapture {
 	long retry_after_ms = -1;
+	//! Set by retry-after-ms, which wins over Retry-After in any order
+	bool precise = false;
 };
 
 long ParseRetryAfterMs(const std::string &value) {
@@ -1103,8 +1108,16 @@ size_t HeaderCallback(char *buffer, size_t size, size_t nitems, void *userdata) 
 		std::string header(buffer, total);
 		auto lower_header = LowerAscii(header);
 		const std::string prefix = "retry-after:";
-		if (lower_header.compare(0, prefix.size(), prefix) == 0) {
+		const std::string precise_prefix = "retry-after-ms:";
+		if (lower_header.compare(0, prefix.size(), prefix) == 0 && !capture->precise) {
 			capture->retry_after_ms = ParseRetryAfterMs(header.substr(prefix.size()));
+		} else if (lower_header.compare(0, precise_prefix.size(), precise_prefix) == 0) {
+			// OpenAI and Azure also send the delay in milliseconds. Retry-After rounds it up to a second.
+			auto value = std::strtod(header.c_str() + precise_prefix.size(), nullptr);
+			if (value > 0) {
+				capture->retry_after_ms = static_cast<long>(std::min(std::ceil(value), 3600000.0));
+				capture->precise = true;
+			}
 		}
 	} catch (std::exception &) {
 	}
@@ -1471,7 +1484,7 @@ private:
 };
 
 bool IsRetryableHttpStatus(long status) {
-	return status == 429 || status >= 500;
+	return status == 408 || status == 429 || status >= 500;
 }
 
 //! The server accepted the connection and then dropped it, for example during a restart or on a stale keep-alive.
@@ -1529,7 +1542,12 @@ constexpr idx_t MAX_ERROR_BODY_BYTES = 4096;
 
 //! Bounds a response body quoted in an error. Bodies can reach the response size limit and errors are kept in the
 //! usage log, so quoting one whole would hold it in memory once per failed request.
-std::string TruncateErrorBody(const std::string &body) {
+std::string TruncateErrorBody(std::string body) {
+	// A proxy can answer in another encoding. DuckDB rejects such text as a value, so one bad page would otherwise fail
+	// the whole query and every later ai_usage() call.
+	if (!Utf8Proc::IsValid(body.data(), body.size())) {
+		Utf8Proc::MakeValid(&body[0], body.size());
+	}
 	if (body.size() <= MAX_ERROR_BODY_BYTES) {
 		return body;
 	}
@@ -2216,13 +2234,18 @@ std::string ErrorBodySnippet(const ProviderConfig &config, const std::string &bo
 }
 
 //! The next step for a status that means the setup is wrong rather than the input.
-std::string HttpErrorHint(const ProviderConfig &config, long status) {
+std::string HttpErrorHint(const ProviderConfig &config, long status, const std::string &message) {
 	if (status == 401) {
 		return "\nCheck the API key: " +
 		       (config.api_key.empty()
 		            ? "none was sent. Set " + config.api_key_env
 		            : "the provider rejected the key from the duckdb_ai secret or " + config.api_key_env) +
 		       ".";
+	}
+	if (config.provider == "ollama" &&
+	    (message.find("context length") != std::string::npos || message.find("context size") != std::string::npos)) {
+		return "\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or pass request_options := "
+		       "'{\"options\":{\"num_ctx\":16384}}' to ai_complete. A larger context needs more memory.";
 	}
 	if (status == 404 && config.provider == "ollama") {
 		return "\nIf the model is missing, run \"ollama pull " + config.model + "\" in a terminal.";
@@ -2273,7 +2296,7 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 	} else if (!body.empty()) {
 		detail += ": " + TruncateErrorBody(body);
 	}
-	return detail + HttpErrorHint(config, response.status);
+	return detail + HttpErrorHint(config, response.status, message);
 }
 
 void ThrowIfProviderHttpError(const ProviderConfig &config, const HttpResponse &response) {
@@ -2702,6 +2725,17 @@ std::string OllamaFormatJson(const CompletionOptions &options) {
 	return "\"format\":\"json\"";
 }
 
+std::string YyjsonToString(duckdb_yyjson::yyjson_val *value) {
+	size_t length = 0;
+	auto json = duckdb_yyjson::yyjson_val_write(value, 0, &length);
+	if (!json) {
+		throw InvalidInputException("request_options contains a value that cannot be written as JSON");
+	}
+	std::string result(json, length);
+	free(json);
+	return result;
+}
+
 std::string BasicRequestPayload(const ProviderConfig &config, const std::string &prompt,
                                 const CompletionOptions &options) {
 	auto escaped_model = JsonEscape(config.model);
@@ -2748,20 +2782,40 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 		if (!format.empty()) {
 			payload += "," + format;
 		}
-		if (options.has_temperature || options.has_max_tokens) {
-			payload += ",\"options\":{";
-			bool wrote_option = false;
-			if (options.has_temperature) {
-				payload += "\"temperature\":" + JsonDouble(options.temperature);
-				wrote_option = true;
+		// Without this, Ollama drops the start of a prompt that is longer than the context and answers the rest.
+		payload += ",\"truncate\":false";
+		std::string model_options;
+		auto add_option = [&](const std::string &name, const std::string &value) {
+			model_options += (model_options.empty() ? "\"" : ",\"") + JsonEscape(name) + "\":" + value;
+		};
+		if (options.has_temperature) {
+			add_option("temperature", JsonDouble(options.temperature));
+		}
+		if (options.has_max_tokens) {
+			add_option("num_predict", std::to_string(options.max_tokens));
+		}
+		std::string error;
+		auto extra = ReadYyjsonDocument(options.request_options, error);
+		auto native =
+		    extra ? duckdb_yyjson::yyjson_obj_get(duckdb_yyjson::yyjson_doc_get_root(extra.get()), "options") : nullptr;
+		if (native) {
+			if (!duckdb_yyjson::yyjson_is_obj(native)) {
+				throw InvalidInputException("Ollama request_options.options must be a JSON object, for example "
+				                            "'{\"options\":{\"num_ctx\":16384}}'");
 			}
-			if (options.has_max_tokens) {
-				if (wrote_option) {
-					payload += ',';
+			duckdb_yyjson::yyjson_val *key;
+			duckdb_yyjson::yyjson_val *value;
+			size_t index, count;
+			yyjson_obj_foreach(native, index, count, key, value) {
+				auto name = YyjsonString(key);
+				if (name == "temperature" || name == "num_predict") {
+					throw InvalidInputException("Use temperature or max_tokens instead of Ollama option %s", name);
 				}
-				payload += "\"num_predict\":" + std::to_string(options.max_tokens);
+				add_option(name, YyjsonToString(value));
 			}
-			payload += '}';
+		}
+		if (!model_options.empty()) {
+			payload += ",\"options\":{" + model_options + "}";
 		}
 		payload += '}';
 		return payload;
@@ -2881,7 +2935,8 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 		    (name == "model" || name == "messages" || name == "input" || name == "stream" || name == "temperature" ||
 		     name == "max_tokens" || name == "max_completion_tokens" || name == "response_format" || name == "system" ||
 		     name == "prompt_cache_key" || name == "prompt_cache_options" || name == "output_config" ||
-		     name == "options" || name == "format" || name == "prompt" || name == "text")) {
+		     (name == "options" && config.protocol != "ollama_chat") || name == "truncate" || name == "format" ||
+		     name == "prompt" || name == "text")) {
 			throw InvalidInputException("request_options cannot override extension-owned field: %s", name);
 		}
 	}
@@ -2896,9 +2951,18 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 		return payload;
 	}
 	// Keep original JSON bytes, including integer precision and provider-specific objects.
+	payload.pop_back();
+	if (config.protocol == "ollama_chat") {
+		// BasicRequestPayload already merged "options" with the values it owns.
+		yyjson_obj_foreach(root, index, count, key, value) {
+			if (YyjsonString(key) != "options") {
+				payload += ",\"" + JsonEscape(YyjsonString(key)) + "\":" + YyjsonToString(value);
+			}
+		}
+		return payload + "}";
+	}
 	auto first = extra.find('{');
 	auto last = extra.rfind('}');
-	payload.pop_back();
 	return payload + "," + extra.substr(first + 1, last - first - 1) + "}";
 }
 
@@ -3672,6 +3736,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	auto input_price = options.input_token_price_per_million;
 	auto has_output_price = options.has_output_token_price_per_million;
 	auto output_price = options.output_token_price_per_million;
+	auto model = LowerAscii(WithoutSnapshotDate(config.model));
 	if (BuiltinModelPricingEnabled(options)) {
 		ModelPrice price;
 		auto operation = (config.protocol == "openai_decisions" || config.protocol == "gemini_decisions")
@@ -3683,7 +3748,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 		}
 		if (TryFindBuiltinModelPrice(config.provider, config.model, operation, price)) {
 			// Long-context rates apply to the whole request. Leave explicit per-call prices untouched.
-			if (config.provider == "openai" && OpenAIExplicitCacheModel(LowerAscii(config.model)) &&
+			if (config.provider == "openai" && OpenAIExplicitCacheModel(model) &&
 			    result.prompt_tokens > 272000) {
 				price.input_token_price_per_million *= 2;
 				price.output_token_price_per_million *= 1.5;
@@ -3717,7 +3782,6 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	        ? result.prompt_tokens
 	        : std::max<int64_t>(0, std::max<int64_t>(0, result.prompt_tokens - cached_prompt_tokens) -
 	                                   cache_creation_prompt_tokens);
-	auto model = LowerAscii(config.model);
 	auto cached_input_multiplier = config.protocol == "anthropic_messages" ? 0.1 : 0.5;
 	if (config.provider == "anthropic" && (model == "claude-fable-5-1" || model == "claude-fable-5-2" ||
 	                                       model == "claude-mythos-5-1" || model == "claude-mythos-5-2")) {

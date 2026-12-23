@@ -394,6 +394,15 @@ add `BASE_URL 'http://host:11434'` to the secret. `OLLAMA_HOST` accepts the
 same forms as Ollama itself, such as `192.168.1.5`, `localhost:11500` or
 `0.0.0.0`. A missing port means 11434.
 
+Ollama has a limited context, often 4,096 tokens on small machines. A longer
+prompt fails with a clear error instead of losing its beginning. Raise the limit
+for the server with `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, or for one call:
+
+```sql
+SELECT ai_complete('...', provider := 'ollama',
+    request_options := '{"options": {"num_ctx": 16384}}');
+```
+
 Without a model setting, `provider := 'ollama'` uses `llama3.2`, so pull that
 model or set one as shown. For `ai_decide`, also run `ollama pull nimble`
 (Ollama 0.35 or later). `ai_decide` ignores the secret's chat model and uses
