@@ -1,6 +1,7 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "ai_extension.hpp"
+#include "duckdb_ai_chat.hpp"
 #include "duckdb_ai_enrich.hpp"
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_function_docs.hpp"
@@ -78,6 +79,7 @@ namespace {
 
 constexpr int64_t MAX_TOKEN_LIMIT_PER_MINUTE = 10000000000LL;
 constexpr idx_t MAX_PROVIDER_CHUNK_WORKERS = 64;
+constexpr int64_t MAX_DEADLINE_MS = 86400000;
 constexpr size_t MAX_PROMPT_QUERY_CACHE_ENTRIES = 1024;
 constexpr size_t MAX_PROMPT_QUERY_CACHE_BYTES = 64ULL * 1024 * 1024;
 constexpr size_t MAX_SIMILARITY_QUERY_CACHES = 8;
@@ -90,7 +92,7 @@ std::atomic<uint64_t> NEXT_QUERY_ID {1}; // NOLINT(cppcoreguidelines-avoid-non-c
 // ABI-specific (std::string layout differs per standard library), so only enforce it on the
 // toolchains where the expected values are known instead of breaking every other build.
 #if defined(__APPLE__)
-static_assert(sizeof(duckdb_ai::CompletionOptions) == 784 || sizeof(duckdb_ai::CompletionOptions) == 904,
+static_assert(sizeof(duckdb_ai::CompletionOptions) == 968 || sizeof(duckdb_ai::CompletionOptions) == 992,
               "Update CompletionOptionsEqual when CompletionOptions fields change");
 #endif
 
@@ -134,7 +136,13 @@ bool CompletionOptionsEqual(const duckdb_ai::CompletionOptions &left, const duck
 	       left.log_sample_rate == right.log_sample_rate && left.fail_on_error == right.fail_on_error &&
 	       left.on_error == right.on_error && left.response_format == right.response_format &&
 	       left.response_schema == right.response_schema && left.function_name == right.function_name &&
-	       left.query_id == right.query_id && left.model_options == right.model_options;
+	       left.query_id == right.query_id && left.model_options == right.model_options &&
+	       left.has_deadline_ms == right.has_deadline_ms && left.deadline_ms == right.deadline_ms &&
+	       left.fallback == right.fallback && left.tenant == right.tenant &&
+	       left.has_tenant_budget_usd == right.has_tenant_budget_usd &&
+	       left.tenant_budget_usd == right.tenant_budget_usd &&
+	       left.has_tenant_max_concurrent_requests == right.has_tenant_max_concurrent_requests &&
+	       left.tenant_max_concurrent_requests == right.tenant_max_concurrent_requests;
 }
 
 void AddTableColumns(vector<LogicalType> &return_types, vector<Identifier> &names,
@@ -801,11 +809,16 @@ const std::vector<AiOptionSpec> &AiOptions() {
 	    {"fail_on_error", LogicalTypeId::BOOLEAN, true},
 	    {"timeout_seconds", LogicalTypeId::BIGINT, true},
 	    {"connect_timeout_seconds", LogicalTypeId::BIGINT, true},
+	    {"deadline_ms", LogicalTypeId::BIGINT, true},
+	    {"fallback", LogicalTypeId::VARCHAR, false},
 	    {"retry_count", LogicalTypeId::BIGINT, true},
 	    {"retry_backoff_ms", LogicalTypeId::BIGINT, true},
 	    {"max_concurrent_requests", LogicalTypeId::BIGINT, true},
 	    {"min_request_interval_ms", LogicalTypeId::BIGINT, true},
 	    {"token_limit_per_minute", LogicalTypeId::BIGINT, true},
+	    {"tenant", LogicalTypeId::VARCHAR, true},
+	    {"tenant_budget_usd", LogicalTypeId::DOUBLE, true},
+	    {"tenant_max_concurrent_requests", LogicalTypeId::BIGINT, true},
 	    {"cache", LogicalTypeId::BOOLEAN, true},
 	    {"cache_namespace", LogicalTypeId::VARCHAR, true},
 	    {"cache_ttl_seconds", LogicalTypeId::BIGINT, true},
@@ -1280,6 +1293,44 @@ bool ApplyCompletionValueOption(duckdb_ai::CompletionOptions &options, const std
 		options.has_connect_timeout_seconds = true;
 		return true;
 	}
+	if (name == "deadline_ms") {
+		options.deadline_ms = OptionBigIntValue(value, function_name, name);
+		if (options.deadline_ms <= 0 || options.deadline_ms > MAX_DEADLINE_MS) {
+			throw BinderException("%s option \"deadline_ms\" must be between 1 and %lld", function_name,
+			                      static_cast<long long>(MAX_DEADLINE_MS));
+		}
+		options.has_deadline_ms = true;
+		return true;
+	}
+	if (name == "fallback") {
+		options.fallback = OptionStringValue(value, function_name, name);
+		return true;
+	}
+	if (name == "tenant") {
+		options.tenant = OptionStringValue(value, function_name, name);
+		if (options.tenant.empty()) {
+			throw BinderException("%s option \"tenant\" must not be empty", function_name);
+		}
+		return true;
+	}
+	if (name == "tenant_budget_usd") {
+		options.tenant_budget_usd = OptionDoubleValue(value, function_name, name);
+		if (!std::isfinite(options.tenant_budget_usd) || options.tenant_budget_usd < 0) {
+			throw BinderException("%s option \"tenant_budget_usd\" must be greater than or equal to 0", function_name);
+		}
+		options.has_tenant_budget_usd = true;
+		return true;
+	}
+	if (name == "tenant_max_concurrent_requests") {
+		options.tenant_max_concurrent_requests = OptionBigIntValue(value, function_name, name);
+		if (options.tenant_max_concurrent_requests < 0 ||
+		    options.tenant_max_concurrent_requests > static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS)) {
+			throw BinderException("%s option \"tenant_max_concurrent_requests\" must be between 0 and %llu",
+			                      function_name, static_cast<unsigned long long>(MAX_PROVIDER_CHUNK_WORKERS));
+		}
+		options.has_tenant_max_concurrent_requests = true;
+		return true;
+	}
 	if (name == "fail_on_error") {
 		options.fail_on_error = OptionBoolValue(value, function_name, name);
 		options.on_error = options.fail_on_error ? "fail" : "null";
@@ -1329,10 +1380,11 @@ void ApplyNamedOption(ClientContext &context, duckdb_ai::CompletionOptions &opti
                       const std::string &name) {
 	if (name == "return_result") {
 		static const std::set<std::string> supported = {
-		    "ai_complete",  "ai_provider_call",   "ai_complete_json", "ai_extract_record", "ai_decide",
-		    "ai_jev",       "ai_embed",           "ai_similarity",    "ai_score",          "ai_rerank",
-		    "ai_classify",  "ai_classify_labels", "ai_filter",        "ai_summarize",      "ai_sentiment",
-		    "ai_translate", "ai_redact",          "ai_fix_grammar",   "ai_extract",        "ai_sql"};
+		    "ai_chat",      "ai_complete",  "ai_provider_call",   "ai_complete_json", "ai_extract_record",
+		    "ai_decide",    "ai_jev",       "ai_embed",           "ai_similarity",    "ai_score",
+		    "ai_rerank",    "ai_classify",  "ai_classify_labels", "ai_filter",        "ai_summarize",
+		    "ai_sentiment", "ai_translate", "ai_redact",          "ai_fix_grammar",   "ai_extract",
+		    "ai_sql"};
 		if (!supported.count(options.function_name)) {
 			throw BinderException("%s does not support return_result", options.function_name);
 		}
@@ -1343,6 +1395,11 @@ void ApplyNamedOption(ClientContext &context, duckdb_ai::CompletionOptions &opti
 	LogicalType target_type;
 	if (!TryGetOptionType(name, target_type)) {
 		ThrowUnsupportedOption(options.function_name, name);
+	}
+	if (name == "fallback" && (options.function_name == "ai_provider_call" || options.function_name == "ai_decide" ||
+	                           options.function_name == "ai_jev")) {
+		throw BinderException("%s does not support fallback, because its request is written for one provider",
+		                      options.function_name);
 	}
 	if (IsNullOption(context, expr)) {
 		return;
@@ -1534,6 +1591,15 @@ void ApplySettingsWithPrefix(ClientContext &context, const std::string &prefix, 
 	ApplyBoolSetting(context, prefix + "_prompt_cache", options.prompt_cache, options.has_prompt_cache);
 	ApplyOptionalBigIntRangeSetting(context, prefix + "_connect_timeout_seconds", options.connect_timeout_seconds,
 	                                options.has_connect_timeout_seconds, 1, 31536000);
+	ApplyOptionalBigIntRangeSetting(context, prefix + "_deadline_ms", options.deadline_ms, options.has_deadline_ms, 1,
+	                                MAX_DEADLINE_MS);
+	ApplyStringSetting(context, prefix + "_fallback", options.fallback);
+	ApplyStringSetting(context, prefix + "_tenant", options.tenant);
+	ApplyNonNegativeDoubleSetting(context, prefix + "_tenant_budget_usd", options.tenant_budget_usd,
+	                              options.has_tenant_budget_usd);
+	ApplyOptionalBigIntRangeSetting(context, prefix + "_tenant_max_concurrent_requests",
+	                                options.tenant_max_concurrent_requests, options.has_tenant_max_concurrent_requests,
+	                                0, static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS));
 	ApplyTimeoutSetting(context, prefix + "_timeout_seconds", options);
 }
 
@@ -1637,7 +1703,7 @@ unique_ptr<BaseSecret> CreateAiProviderSecretFromConfig(ClientContext &, CreateS
 	return std::move(secret);
 }
 
-void ApplyAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptions &options) {
+void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptions &options) {
 	auto &secret_manager = SecretManager::Get(context);
 	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
 
@@ -1720,6 +1786,45 @@ void ApplyAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptions 
 	if (options.api_key.empty() && TryReadSecretString(secret, "api_key", options.api_key)) {
 		options.api_key_base_url.clear();
 		TryReadSecretString(secret, "base_url", options.api_key_base_url);
+	}
+}
+
+//! Resolves the profile, endpoint and key of a call, and those of its fallback models.
+void ApplyAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptions &options) {
+	ApplyOneAiProviderSecret(context, options);
+	if (options.fallback.empty()) {
+		return;
+	}
+	auto fallbacks = std::make_shared<std::vector<duckdb_ai::CompletionOptions>>();
+	// A list such as ['backup', 'local'] arrives as the text "[backup, local]".
+	auto names = options.fallback;
+	StringUtil::Trim(names);
+	if (names.size() > 1 && names.front() == '[' && names.back() == ']') {
+		names = names.substr(1, names.size() - 2);
+	}
+	for (auto &name : StringUtil::Split(names, ',')) {
+		StringUtil::Trim(name);
+		if (name.empty()) {
+			continue;
+		}
+		duckdb_ai::CompletionOptions fallback;
+		fallback.function_name = options.function_name;
+		fallback.secret_name = name;
+		try {
+			ApplyOneAiProviderSecret(context, fallback);
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			throw InvalidInputException("%s\nfallback takes the names of external models or secrets. SELECT name FROM "
+			                            "ai_models() lists the models.",
+			                            duckdb_ai::ErrorMessage(ex));
+		}
+		// The external model clears its name once it is resolved. Keep it for error messages.
+		fallback.secret_name = name;
+		fallbacks->push_back(std::move(fallback));
+	}
+	if (!fallbacks->empty()) {
+		options.fallbacks = std::move(fallbacks);
 	}
 }
 
@@ -1952,6 +2057,11 @@ struct ModelResultWriter {
 		}
 		auto &children = StructVector::GetEntries(output);
 		children[1].SetValue(row, error.empty() ? Value(LogicalType::VARCHAR) : Value(error));
+		if (options.answered_by && !options.answered_by->provider.empty()) {
+			children[2].SetValue(row, Value(options.answered_by->provider));
+			children[3].SetValue(row, Value(options.answered_by->model));
+			return;
+		}
 		// Adjacent rows typically share configuration. Keep only the public identity, never credentials.
 		if (!has_identity || options.provider != provider || options.model != model) {
 			provider = options.provider;
@@ -2392,6 +2502,9 @@ std::vector<JOB> PrepareProviderJobs(ClientContext &context, DataChunk &args, co
 			fail(row, job.options, ex);
 			continue;
 		}
+		if (job.options.return_result && job.options.fallbacks) {
+			job.options.answered_by = std::make_shared<duckdb_ai::ModelIdentity>();
+		}
 		jobs.push_back(std::move(job));
 	}
 	return jobs;
@@ -2610,6 +2723,49 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 			continue;
 		}
 		result_data[job.row] = StringVector::AddString(result, job.output);
+	}
+}
+
+//! A conversation keeps its own type, so that role and content stay separate and are never read from text.
+void ResolveChatArguments(ResolveScalarFunctionTypesInput &input) {
+	auto &function = input.GetBoundFunction();
+	ResolveTextArgumentTypes(function, 0);
+	if (!input.GetArgumentCount()) {
+		return;
+	}
+	auto &type = input.GetArgumentType(0);
+	if (type.id() == LogicalTypeId::UNKNOWN) {
+		throw ParameterNotResolvedException();
+	}
+	duckdb_ai::CheckConversationType(type, "ai_chat");
+	function.GetArguments()[0] = type.id() == LogicalTypeId::SQLNULL ? LogicalType(LogicalType::VARCHAR) : type;
+}
+
+struct ProviderChatJob : public ProviderJobBase {
+	Value conversation;
+	std::string output;
+};
+
+void AiChatFunction(DataChunk &args, ExpressionState &state, Vector &output) {
+	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
+	auto &bind_data = func_expr.BindInfo()->Cast<AiCompletionBindData>();
+
+	output.SetVectorType(VectorType::FLAT_VECTOR);
+	ModelResultWriter writer(output, bind_data.options.return_result);
+	auto result_data = FlatVector::GetDataMutable<string_t>(writer.values);
+	auto jobs = PrepareProviderJobs<ProviderChatJob>(state.GetContext(), args, bind_data, writer,
+	                                                 [&](idx_t row, ProviderChatJob &job) {
+		                                                 job.conversation = args.data[0].GetValue(row);
+		                                                 return !job.conversation.IsNull();
+	                                                 });
+	RunProviderJobs(jobs, [&](ProviderChatJob &job) {
+		auto text = duckdb_ai::ApplyConversation(job.conversation, job.options);
+		job.output = duckdb_ai::Complete(text, job.options).text;
+	});
+	for (auto &job : jobs) {
+		if (writer.Available(job)) {
+			result_data[job.row] = StringVector::AddString(writer.values, job.output);
+		}
 	}
 }
 
@@ -6367,6 +6523,7 @@ std::string PromptQueryCacheKey(const std::string &question, const std::string &
 	AppendPromptQueryCacheKeyPart(key, std::to_string(std::hash<std::string> {}(config.api_key)));
 	AppendPromptQueryCacheKeyPart(key, options.secret_name);
 	AppendPromptQueryCacheKeyPart(key, options.cache_namespace);
+	AppendPromptQueryCacheKeyPart(key, options.tenant);
 	AppendPromptQueryCacheKeyPart(key, options.model_options);
 	AppendPromptQueryCacheKeyPart(key, question);
 	AppendPromptQueryCacheKeyPart(key, schema_context);
@@ -9707,6 +9864,44 @@ void SpendFunction(ClientContext &context, TableFunctionInput &input, DataChunk 
 	scan.emitted = true;
 }
 
+unique_ptr<FunctionData> TenantsBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
+                                     vector<Identifier> &names) {
+	AddTableColumns(types, names,
+	                {{"tenant", LogicalType::VARCHAR},
+	                 {"requests", LogicalType::UBIGINT},
+	                 {"in_flight", LogicalType::UBIGINT},
+	                 {"spent_usd", LogicalType::DOUBLE},
+	                 {"reserved_usd", LogicalType::DOUBLE},
+	                 {"rejected", LogicalType::UBIGINT}});
+	return nullptr;
+}
+
+struct TenantsScanData : public GlobalTableFunctionState {
+	std::vector<duckdb_ai::TenantStats> tenants;
+	idx_t offset = 0;
+};
+
+unique_ptr<GlobalTableFunctionState> TenantsInit(ClientContext &context, TableFunctionInitInput &) {
+	auto result = make_uniq<TenantsScanData>();
+	result->tenants = duckdb_ai::GetTenantStats(context);
+	return std::move(result);
+}
+
+void TenantsFunction(ClientContext &, TableFunctionInput &input, DataChunk &output) {
+	auto &scan = input.global_state->Cast<TenantsScanData>();
+	idx_t count = 0;
+	for (; count < STANDARD_VECTOR_SIZE && scan.offset < scan.tenants.size(); count++, scan.offset++) {
+		auto &tenant = scan.tenants[scan.offset];
+		output.data[0].SetValue(count, Value(tenant.tenant));
+		output.data[1].SetValue(count, Value::UBIGINT(tenant.requests));
+		output.data[2].SetValue(count, Value::UBIGINT(tenant.active_requests));
+		output.data[3].SetValue(count, Value::DOUBLE(tenant.spend.reported_usd + tenant.spend.estimated_usd));
+		output.data[4].SetValue(count, Value::DOUBLE(tenant.spend.reserved_usd));
+		output.data[5].SetValue(count, Value::UBIGINT(tenant.spend.rejected));
+	}
+	output.SetChildCardinality(count);
+}
+
 unique_ptr<FunctionData> AiCacheStatsBind(ClientContext &, TableFunctionBindInput &, vector<LogicalType> &types,
                                           vector<Identifier> &names) {
 	for (auto name : {"entries", "bytes", "max_bytes", "in_flight", "hits", "misses", "coalesced",
@@ -9939,6 +10134,22 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 	           Value::BIGINT(0));
 	AddSetting(config, prefix + "_connect_timeout_seconds",
 	           "Connection timeout for each provider request in seconds (1 to 31536000); -1 uses the default",
+	           LogicalType::BIGINT, Value::BIGINT(-1));
+	AddSetting(config, prefix + "_deadline_ms",
+	           "Most milliseconds one model call may take, including waiting, retries and fallback models; -1 has no "
+	           "deadline",
+	           LogicalType::BIGINT, Value::BIGINT(-1));
+	AddSetting(config, prefix + "_fallback",
+	           "External models or secrets to try in order when a model fails, for example 'backup,local'",
+	           LogicalType::VARCHAR, Value(""));
+	AddSetting(config, prefix + "_tenant",
+	           "Customer of this connection: gives its calls their own budget, request slots and cached responses",
+	           LogicalType::VARCHAR, Value(""));
+	AddSetting(config, prefix + "_tenant_budget_usd",
+	           "Most USD that priced requests of one tenant may cost until the database is closed; -1 disables",
+	           LogicalType::DOUBLE, Value::DOUBLE(-1));
+	AddSetting(config, prefix + "_tenant_max_concurrent_requests",
+	           "Maximum provider requests in flight at once for one tenant (0 to 64); 0 and -1 remove the limit",
 	           LogicalType::BIGINT, Value::BIGINT(-1));
 	AddSetting(
 	    config, prefix + "_retry_count",
@@ -10638,9 +10849,63 @@ CompletionOptions EvalOptions(ClientContext &context, const string &provider, co
 	options.has_log_include_text = true;
 	options.log_include_text = false;
 	options.fail_on_error = true;
+	// Another model must not answer for the candidate.
+	options.fallback.clear();
 	StampProviderFunction(options, decision ? "ai_eval_decision" : "ai_eval");
 	ApplyAiProviderSecret(context, options);
 	return options;
+}
+
+CompletionOptions ChatStreamOptions(ClientContext &context, const named_argument_map_t &parameters) {
+	CompletionOptions options;
+	ApplySettings(context, options, AiModelSettingKind::COMPLETION);
+	StampProviderFunction(options, "ai_chat_stream");
+	for (auto &parameter : parameters) {
+		auto name = LowerAscii(parameter.first);
+		if (!ApplyCompletionValueOption(options, "ai_chat_stream", name, parameter.second, true, false)) {
+			ThrowUnsupportedOption("ai_chat_stream", name);
+		}
+	}
+	return options;
+}
+
+void ResolveChatSecret(ClientContext &context, CompletionOptions &options) {
+	ApplyAiProviderSecret(context, options);
+}
+
+namespace {
+
+//! One worker per open stream, separate from the workers that rows share: a stream keeps its thread until the answer is
+//! complete.
+struct ChatStreamExecutorState : public ProviderExecutorState {
+	static std::string ObjectType() {
+		return "duckdb_ai_chat_stream_executor";
+	}
+
+	std::string GetObjectType() override {
+		return ObjectType();
+	}
+
+	std::atomic<idx_t> streams {0};
+};
+
+} // namespace
+
+void RunChatStream(ClientContext &context, const std::function<void()> &task) {
+	auto &executor = *ObjectCache::GetObjectCache(context).GetOrCreate<ChatStreamExecutorState>(
+	    ChatStreamExecutorState::ObjectType());
+	auto run = [&executor, task]() {
+		task();
+		executor.streams--;
+	};
+	auto streams = ++executor.streams;
+	try {
+		executor.EnsureWorkers(streams);
+		executor.Submit(run);
+	} catch (...) {
+		executor.streams--;
+		throw;
+	}
 }
 
 void RunTrialTasks(const CompletionOptions &options, idx_t count, const std::function<void(idx_t)> &callback) {
@@ -10701,6 +10966,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	ParserExtension::Register(config, ExternalModelParserExtension());
 
 	RegisterCompletionFunction(loader, "ai_complete", AiScalarBind<AiCompleteBind>);
+	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction("ai_chat", {LogicalType::ANY}, LogicalType::VARCHAR,
+	                                                               AiChatFunction, AiScalarBind<AiCompleteBind>,
+	                                                               ResolveChatArguments));
+	auto chat_stream = duckdb_ai::ChatStreamFunction();
+	AddCompletionNamedParameters(chat_stream, true, false);
+	duckdb_ai::RegisterDocumentedFunction(loader, std::move(chat_stream));
 	RegisterCompletionFunction(loader, "ai_provider_call", AiScalarBind<AiProviderCallBind>);
 	for (auto name : {"ai_decide", "ai_jev", "ai_decision_request_json", "ai_decision_plan"}) {
 		duckdb_ai::RegisterDocumentedFunction(
@@ -10854,6 +11125,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	duckdb_ai::RegisterDocumentedFunction(loader,
 	                                      TableFunction("ai_budget", {}, SpendFunction, SpendBind, AiClearUsageInit));
+	duckdb_ai::RegisterDocumentedFunction(loader,
+	                                      TableFunction("ai_tenants", {}, TenantsFunction, TenantsBind, TenantsInit));
 	duckdb_ai::RegisterDocumentedFunction(loader,
 	                                      TableFunction("ai_usage", {}, AiUsageFunction, AiUsageBind, AiUsageInit));
 	duckdb_ai::RegisterDocumentedFunction(

@@ -21,6 +21,8 @@ def blocks(name):
 
 def run(duckdb):
     calls = []
+    bodies = []
+    down = set()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -29,10 +31,20 @@ def run(duckdb):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             calls.append(self.path)
+            bodies.append(body)
+            if self.path in down:
+                self.send_error(503)
+                return
             if self.path == "/v1/systemone":
                 assert body["model"] == "nimble"
                 probability = 0.98 if "refund" in body["state"] else 0.02
                 result = {"answers": {"q0": {"type": "noul", "noul": probability}}}
+            elif self.path == "/v1/embeddings":
+                texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+                data = [{"index": i, "embedding": [1, int("late" in text)]} for i, text in enumerate(texts)]
+                result = {"data": data, "usage": {"prompt_tokens": 1, "total_tokens": 1}}
+            elif self.path == "/v1/messages":
+                result = {"content": [{"type": "text", "text": "backup"}], "stop_reason": "end_turn"}
             else:
                 text = body["messages"][-1]["content"].lower()
                 message = {"role": "assistant", "content": "billing" if "charged" in text else "support"}
@@ -53,13 +65,17 @@ def run(duckdb):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         base = f"http://127.0.0.1:{server.server_port}"
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", "OPENAI_", "OLLAMA_"))}
+        env = {
+            k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", "OPENAI_", "OLLAMA_", "ANTHROPIC_"))
+        }
         env.update(
             DUCKDB_AGENT_MODE="0",
             DUCKDB_AI_ALLOWED_HOSTS="127.0.0.1",
             OPENAI_API_KEY="mock",
             OPENAI_BASE_URL=base + "/v1",
             OLLAMA_BASE_URL=base,
+            ANTHROPIC_API_KEY="mock",
+            ANTHROPIC_BASE_URL=base + "/v1",
         )
 
         def query(sql):
@@ -144,6 +160,43 @@ def run(duckdb):
             limited = settings.replace("= 20;", "= 0;")
             blocked = query("SET duckdb_ai_provider = 'ollama';" + limited + request)[0][0]
             assert blocked["team"] is None and "max_requests_per_query" in blocked["error"], blocked
+
+            # The chatbot guide: search, answer, save and stream, with the first model up and then down.
+            tables, models, ask, reply, save, watch = blocks("docs/cookbooks/customer-chat.md")
+            python = re.search(r'"(SELECT delta .*?)"', (ROOT / "docs/cookbooks/customer-chat.md").read_text())[1]
+            values = {"tenant": "'acme'", "conversation": "7", "question": "'My order is late.'"}
+            values.update(answer="'It ships today.'", error="NULL", model="'m'")
+            values["messages"] = "[{role: 'user', content: 'I was charged twice.'}]"
+
+            def bound(sql):
+                """Run a statement of the guide with parameters, as a client does."""
+                names = list(dict.fromkeys(re.findall(r"\$(\w+)", sql)))
+                arguments = ", ".join(f"{name} := {values[name]}" for name in names)
+                return f"PREPARE q AS {sql.strip().rstrip(';')}; EXECUTE q({arguments}); DEALLOCATE q;"
+
+            articles = """INSERT INTO articles VALUES ('acme', 3, 'Late orders ship today.', [1, 1]),
+                ('acme', 4, 'Passwords', [1, 0]), ('globex', 5, 'Secret of another customer', [1, 1]);
+                INSERT INTO messages (tenant, conversation_id, turn, role, content)
+                    VALUES ('globex', 7, 1, 'user', 'Question of another customer');"""
+            setup = tables + models + articles + bound(ask)
+            calls.clear()
+            bodies.clear()
+            _, answer, saved, stats = query(
+                setup + bound(reply) + bound(save) + "SELECT turn, role, content FROM messages "
+                "WHERE tenant = 'acme' ORDER BY turn;" + watch
+            )
+            assert answer == [{"answer": "support", "error": None, "model": "gpt-5.6-luna"}], answer
+            assert calls == ["/v1/embeddings", "/v1/chat/completions"], calls
+            system, message = bodies[-1]["messages"]
+            assert system["role"] == "system" and message["role"] == "user", bodies[-1]
+            question, sources = message["content"].split("\nSources:\n")
+            assert question == "My order is late." and sources == "[3] Late orders ship today.\n[4] Passwords", message
+            assert [(r["turn"], r["role"]) for r in saved] == [(1, "user"), (2, "assistant")], saved
+            assert [r["tenant"] for r in stats] == ["acme"], stats
+            down.add("/v1/chat/completions")
+            _, answer, pieces = query(setup + bound(reply) + bound(python))
+            assert answer == [{"answer": "backup", "error": None, "model": "claude-haiku-5-5"}], answer
+            assert pieces == [{"delta": "backup"}], pieces
         finally:
             server.shutdown()
             thread.join(timeout=5)
