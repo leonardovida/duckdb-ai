@@ -55,6 +55,8 @@ SELECT * FROM ai_usage();
 | --- | --- | --- |
 | [`ai_enrich(source, ...)`](#ai_enrichsource-) | Table | Runs one of the row functions below over a table and saves the results, calling the model only for new, changed or failed rows. |
 | [`ai_complete(prompt[, model[, provider]])`](#ai_completeprompt-model-provider) | Scalar | Calls a completion model and returns text. |
+| [`ai_chat(messages[, model[, provider]])`](#ai_chatmessages-model-provider) | Scalar | Answers a conversation with user and assistant turns. |
+| [`ai_chat_stream(messages, ...)`](#ai_chat_streammessages-) | Table | Answers one conversation in pieces while the model writes it. |
 | [`ai_decide(state, questions[, ...])`](#ai_decidestate-questions-) | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
 | [`ai_jev(text, questions[, ...])`](#ai_jevtext-questions-) | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
 | [`ai_provider_call(request_json, provider := ...)`](#native-provider-json) | Scalar | Sends a native JSON body and returns full JSON or buffered SSE events. |
@@ -100,6 +102,7 @@ SELECT * FROM ai_usage();
 | [`ai_usage_summary()`](#ai_usage_summary) | Table | Returns query-level calls, batches, retries, cache hits, cost, and dropped-event counters. |
 | [`ai_usage_totals()`](#ai_usage_totals) | Table | Returns lifetime provider counters independent of event-buffer eviction. |
 | [`ai_budget()`](#ai_budget) | Table | Inspect the shared USD limit, outstanding reservations and estimated spend. |
+| [`ai_tenants()`](#ai_tenants) | Table | Inspect requests, cost and rejections per customer. |
 | [`ai_cache_stats()`](#ai_cache_stats) | Table | Inspect response cache reuse, size and evictions. |
 | [`ai_decision_plan(state, questions[, ...])`](#ai_decision_planstate-questions-) | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
 | [`ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])`](#ai_estimate_costprovider-model-task-input_tokens-output_tokens-cache_reads-cache_writes) | Scalar | Estimate the USD cost of a single request using catalog rates. |
@@ -147,7 +150,7 @@ SELECT * FROM ai_usage();
 
 Pass `return_result := true` to keep the normal SQL value and capture a
 diagnostic on each failed row. This is a constant option. It works with
-`ai_decide`, `ai_jev`, `ai_complete`, `ai_complete_json`, `ai_provider_call`,
+`ai_decide`, `ai_jev`, `ai_chat`, `ai_complete`, `ai_complete_json`, `ai_provider_call`,
 `ai_extract_record`, `ai_embed`, `ai_similarity`, `ai_score`, `ai_rerank`,
 `ai_classify`, `ai_classify_labels`, `ai_filter`, `ai_summarize`, `ai_sentiment`,
 `ai_translate`, `ai_fix_grammar`, `ai_redact`, `ai_extract` and `ai_sql`.
@@ -612,6 +615,78 @@ SELECT ai_complete(
 ```
 
 Result: `VARCHAR`
+
+#### `ai_chat(messages[, model[, provider]])`
+
+Description: Answers a conversation. `messages` is a list of STRUCT values with
+the fields `role` and `content`, in order. Each turn is sent with its own role,
+so text that a user writes cannot pass as an answer of the assistant. Other
+fields are ignored. Available after 0.12.0.
+
+Example:
+
+```sql
+SELECT conversation_id,
+       ai_chat(list({role: role, content: content} ORDER BY turn),
+               system_prompt := 'You help customers. Be brief.') AS answer
+FROM messages
+GROUP BY conversation_id;
+```
+
+- The roles are `user`, `assistant` and `system`. `developer` is the same as
+  `system`.
+- The last message must come from the user.
+- System messages are allowed only before the first turn, after `system_prompt`.
+  A system message in the middle is an error, because stored user data must not
+  become an instruction.
+- Messages with an empty or NULL `content` are left out. A NULL list returns NULL.
+- `messages` can also be the same list as JSON text or JSON.
+- With `prompt_cache := true`, Anthropic also caches the conversation up to the
+  newest turn. OpenAI caches it without a setting.
+
+All [completion options](#named-options) apply, such as `return_result`,
+`fallback` and `deadline_ms`. The [chatbot guide](cookbooks/customer-chat.md)
+shows history, search and limits per customer.
+
+Result: `VARCHAR`
+
+#### `ai_chat_stream(messages, ...)`
+
+Description: Answers one conversation and returns the text in pieces while the
+model writes it. Use it when your application shows the text to a person.
+Everywhere else, use `ai_chat`. Available after 0.12.0.
+
+Example:
+
+```sql
+SELECT delta FROM ai_chat_stream(
+    [{role: 'user', content: 'Where is my order?'}],
+    system_prompt := 'You help customers.'
+);
+```
+
+`messages` is the same as for `ai_chat`, but must be a constant, a query
+parameter or `getvariable('name')`. A NULL list returns no rows. The function
+accepts the completion options without `return_result`.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `delta_index` | `BIGINT` | Position of the piece, from 0. |
+| `delta` | `VARCHAR` | The next piece of text. Join all pieces to get the answer. |
+| `error` | `VARCHAR` | With `on_error := 'capture'` or `'null'`: why the answer stopped, in the last row. |
+| `provider`, `model` | `VARCHAR` | The model that answers. |
+
+- Whether a person sees the pieces early depends on the client. In Python, read
+  with `fetchone()`. Clients that use `duckdb_fetch_chunk` of the C API need
+  `SET streaming_buffer_size = '1 byte'`. The DuckDB shell and a
+  [Quack server](quack-server.md) return all pieces at the end.
+- `WHERE`, `ORDER BY`, joins and aggregates also collect the pieces.
+- Closing the result stops the request. The provider can still charge for it.
+- Retries and `fallback` work until the first piece. Text that was shown is not
+  sent again.
+- An answer can end with an error after many pieces, for example when it reaches
+  `max_tokens`. Handle the error of the query as well as the rows.
+- An answer from the response cache arrives as one piece.
 
 #### `ai_try_complete(prompt[, model[, provider]])`
 
@@ -2133,6 +2208,33 @@ intact. The ledger only tracks attempts made while enabled and lasts until
 the database instance closes. Configuration changes require trusted SQL
 clients or a locked configuration.
 
+#### `ai_tenants()`
+
+Description: Returns one row per customer for calls that set `tenant`. Available
+after 0.12.0.
+
+Example:
+
+```sql
+SET GLOBAL duckdb_ai_tenant_max_concurrent_requests = 4;
+SET GLOBAL duckdb_ai_tenant_budget_usd = 5;
+SELECT ai_complete('Where is my order?', tenant := 'acme');
+SELECT * FROM ai_tenants();
+```
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `tenant` | `VARCHAR` | The value of `tenant`. |
+| `requests` | `UBIGINT` | Requests sent to a provider, with retries. |
+| `in_flight` | `UBIGINT` | Requests that wait for an answer now. |
+| `spent_usd` | `DOUBLE` | Cost of the finished requests, estimated where the provider reported no tokens. Counted while a budget is set. |
+| `reserved_usd` | `DOUBLE` | Estimated cost of the requests in flight. |
+| `rejected` | `UBIGINT` | Requests that a budget stopped. |
+
+The tenant budget works like [`ai_budget()`](#ai_budget): it counts in memory,
+starts again when the database closes and needs a model with a built-in price.
+A call without `tenant` has no tenant limits.
+
 #### `ai_cache_stats()`
 
 Inspect the database's in-memory response cache without exposing its
@@ -2578,6 +2680,11 @@ not from direct API key arguments.
 | `base_url` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider or gateway base URL override. |
 | `timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP timeout. Must be greater than 0. |
 | `connect_timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP connection timeout from 1 to 31536000 seconds. It must be less than or equal to the total timeout when a provider call runs. |
+| `deadline_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Most milliseconds that one model call can take, with waiting, retries and fallback models. From 1 to 86400000. See [deadlines](runtime-behavior.md#deadlines). Available after 0.12.0. |
+| `fallback` | `VARCHAR` or `VARCHAR[]` | Completion, SQL assistant, aggregate | [External models](#create-external-model-and-ai_models) or secrets to try in order when a model fails, for example `'backup,local'`. See [fallback models](runtime-behavior.md#fallback-models). Available after 0.12.0. |
+| `tenant` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | The customer of this call. Calls of one tenant share a budget, request slots and cached answers. See [ai_tenants](#ai_tenants). Available after 0.12.0. |
+| `tenant_budget_usd` | `DOUBLE` | Completion, embedding, SQL assistant, aggregate | Most USD that the requests of one tenant can cost until the database closes. `0` blocks new calls. |
+| `tenant_max_concurrent_requests` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Requests of one tenant at the same time, from 0 to 64. `0` removes the limit. |
 | `retry_count` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Retry count from 0 to 10 for curl failures and retryable HTTP status codes. Retries honor `Retry-After` on 429/5xx responses when present. Without it, [brief failures are retried twice](runtime-behavior.md#cancellation-and-retries). |
 | `retry_backoff_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Base retry backoff from 0 to 60000 milliseconds; exponential jitter is added per retry. |
 | `max_concurrent_requests` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Per-database request concurrency cap from 0 to 64. |
@@ -2733,6 +2840,11 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_retry_count` | `BIGINT` | Retries from 0 to 10 for transport failures and retryable HTTP statuses. `-1`, the default, [retries brief failures twice](runtime-behavior.md#cancellation-and-retries). |
 | `duckdb_ai_retry_backoff_ms` | `BIGINT` | Base retry backoff from 0 to 60000 milliseconds. |
 | `duckdb_ai_budget_usd` | `DOUBLE` | Shared database spending limit for priced requests. `-1` disables it and `0` blocks new calls. See [ai_budget](#ai_budget). |
+| `duckdb_ai_deadline_ms` | `BIGINT` | Default [`deadline_ms`](runtime-behavior.md#deadlines). `-1` has no deadline. |
+| `duckdb_ai_fallback` | `VARCHAR` | Default [`fallback`](runtime-behavior.md#fallback-models), for example `'backup,local'`. |
+| `duckdb_ai_tenant` | `VARCHAR` | Default `tenant`. Set it per connection with `SET SESSION`, and again when a pooled connection changes customer. |
+| `duckdb_ai_tenant_budget_usd` | `DOUBLE` | Spending limit for each tenant. `-1` disables it and `0` blocks new calls. See [ai_tenants](#ai_tenants). |
+| `duckdb_ai_tenant_max_concurrent_requests` | `BIGINT` | Concurrent requests for each tenant, from 0 to 64. `0` and `-1` remove the limit. |
 | `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |
 | `duckdb_ai_stop_after_failures` | `BIGINT` | Stop new calls after consecutive terminal network, authentication, rate limit or server failures in one query. `0` disables this. See [query limits](runtime-behavior.md#limit-requests-per-query). |
 | `duckdb_ai_max_concurrent_requests` | `BIGINT` | Concurrent provider requests from 0 to 64. `0` removes the explicit cap; each chunk then uses up to 8 workers. |

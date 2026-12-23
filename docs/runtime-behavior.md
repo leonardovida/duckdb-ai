@@ -29,10 +29,11 @@ arguments: static instructions and schema context are placed in the system
 message when the selected provider protocol supports it, while row-specific text
 stays in the user message.
 
-Multi-turn chat transcripts are deliberately outside the scalar function
-surface. Store or serialize the conversation in your own table and pass the
-conversation summary or transcript as the prompt when you need row-wise SQL
-enrichment.
+For a conversation, use [`ai_chat`](functions.md#ai_chatmessages-model-provider).
+It sends each stored turn as its own message with its own role. Do not join the
+turns into one prompt: a user can then write a line that looks like an answer of
+the assistant, and the provider cannot reuse the earlier turns from its prompt
+cache.
 
 ## Runtime state scope
 
@@ -47,8 +48,10 @@ The affected state includes:
 - bounded query-local embeddings used to deduplicate `ai_similarity()` inputs,
 - generated SQL cache entries for successful `ai_query_data()` binds,
 - `duckdb_ai_max_concurrent_requests`,
-- `duckdb_ai_min_request_interval_ms`, and
-- `duckdb_ai_token_limit_per_minute`.
+- `duckdb_ai_min_request_interval_ms`,
+- `duckdb_ai_token_limit_per_minute`, and
+- the budgets and request counts of each tenant, and the recent failures of
+  models that have a fallback.
 
 Evaluation checkpoints and holdout results are stored in the user's
 database. See [evaluation architecture](evaluation-architecture.md) for
@@ -248,6 +251,67 @@ request. Hierarchical aggregate children additionally carry a
 event's retry count. `ai_usage_summary()` exposes both row-event calls and
 distinct request batches, plus bounded-buffer drop counters.
 
+## Deadlines
+
+`timeout_seconds` limits one HTTP request. A call can take longer, because it can
+wait for a free request slot and retry. `deadline_ms` limits the whole call
+(available after 0.12.0):
+
+```sql
+SELECT ai_complete('Where is my order?', deadline_ms := 8000, on_error := 'null');
+```
+
+- The time covers waiting, retries and fallback models. A retry that cannot
+  start in time is not made.
+- It applies to one model call. A query over 100 rows makes 100 calls, and each
+  has its own deadline from the moment it starts. For the whole query, use
+  DuckDB's `max_execution_time`.
+- Reaching it is an error of the call, so `on_error` and `return_result` work.
+  `max_execution_time` instead stops the query, and nothing is returned.
+
+Set it for a connection or for all with `duckdb_ai_deadline_ms`, or with the
+`DUCKDB_AI_DEADLINE_MS` environment variable.
+
+## Fallback models
+
+`fallback` names the models to try when the first one fails (available after
+0.12.0). Each name is an
+[external model](functions.md#create-external-model-and-ai_models) or a secret:
+
+```sql
+CREATE EXTERNAL MODEL backup WITH (
+    provider = 'anthropic', model = 'claude-haiku-5-5', model_type = 'completion'
+);
+SELECT ai_complete('Where is my order?', provider := 'openai', fallback := 'backup');
+```
+
+| What happens | Next model? |
+| --- | --- |
+| HTTP error, timeout, refused or dropped connection, rejected key | Yes |
+| The model declines to answer | Yes |
+| The answer is cut off at `max_tokens`, or does not match a schema or label | No |
+| The first model has no key or an unknown provider name | No, so that a wrong setup is noticed |
+| A budget, `duckdb_ai_max_requests_per_query` or another local limit | No |
+| `ai_chat_stream` has already returned text | No |
+
+- A model that has a next one is not retried automatically, because the next
+  model answers sooner. An explicit `retry_count` is respected.
+- With `deadline_ms`, each model gets an equal share of the time that is left. Of
+  8 seconds, the first of two models gets 4.
+- After three failures in a row (connection, timeout, HTTP 429 or 5xx), a model
+  moves to the end of the list. Every 30 seconds one call tries it again. An
+  outage therefore slows down a few calls and not every call.
+- Prompt, output limits and response format stay the same. `request_options` is
+  not sent to the fallback, because its fields belong to one provider.
+- `return_result := true` returns the provider and model that answered. Each
+  failed attempt has its own row in `ai_usage()`.
+- Every model in the list receives the prompt. Use only providers that may see
+  this data. `allowed_hosts` applies to all of them.
+
+`fallback` does not apply to `ai_provider_call`, decision functions or
+embeddings, since vectors of different models cannot be compared. Set it for
+all other functions with `duckdb_ai_fallback` or `DUCKDB_AI_FALLBACK`.
+
 ## HTTP connection behavior
 
 The extension initializes libcurl once per process, reuses a thread-local easy
@@ -300,7 +364,8 @@ SELECT * FROM ai_clear_cache();
 The response cache is in-memory and scoped to the current DuckDB database
 instance. It is keyed by provider, model, endpoint, request payload, and
 response-relevant options, including the optional `cache_namespace`. Change it
-when a model alias, a policy or a prompt revision changes. A namespace is a
+when a model alias, a policy or a prompt revision changes. Calls with a
+different `tenant` never share a cached answer. A namespace is a
 cache partition, not an access boundary. API keys are not stored directly in
 cache keys.
 

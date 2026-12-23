@@ -2,9 +2,12 @@
 
 #include "duckdb/common/typedefs.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -38,6 +41,18 @@ struct ProviderCapabilities {
 	double token_estimate_multiplier = 1;
 	int64_t embedding_dimensions;
 	bool native_batch_jobs;
+};
+
+//! One user or assistant turn of a conversation. System turns become part of the system prompt.
+struct ChatMessage {
+	std::string role;
+	std::string content;
+};
+
+//! A provider and model as shown to users. Never a credential or endpoint.
+struct ModelIdentity {
+	std::string provider;
+	std::string model;
 };
 
 //! Per-call completion, embedding, retry, rate-limit, logging, and cost-estimation options.
@@ -89,6 +104,25 @@ struct CompletionOptions {
 	bool prompt_cache = false;
 	bool has_connect_timeout_seconds = false;
 	int64_t connect_timeout_seconds = 0;
+	bool has_deadline_ms = false;
+	int64_t deadline_ms = 0;
+	//! When deadline_ms ends for the call in progress. Waiting for a slot, retries and requests all stop there.
+	std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max();
+	//! Comma-separated profiles to try when the model fails, and the same profiles after secrets were resolved.
+	std::string fallback;
+	std::shared_ptr<const std::vector<CompletionOptions>> fallbacks;
+	//! Filled with the model that gave the answer, when the caller reports it.
+	std::shared_ptr<ModelIdentity> answered_by;
+	//! The customer this call belongs to. Its budget, request slots and cached responses are its own.
+	std::string tenant;
+	bool has_tenant_budget_usd = false;
+	double tenant_budget_usd = 0;
+	bool has_tenant_max_concurrent_requests = false;
+	int64_t tenant_max_concurrent_requests = 0;
+	//! The conversation to send. The prompt then holds the same text, for token estimates, limits and logs.
+	std::shared_ptr<const std::vector<ChatMessage>> messages;
+	//! Streams the answer: called with each new piece of text, on the thread that runs the request.
+	std::function<void(const std::string &)> on_text;
 	std::string allowed_hosts;
 	std::string log_endpoint;
 	std::string log_format;
@@ -158,6 +192,16 @@ struct SpendStats {
 };
 
 SpendStats GetSpendStats(ClientContext &context);
+
+//! What one tenant used since the database was opened, exposed through ai_tenants().
+struct TenantStats {
+	std::string tenant;
+	uint64_t requests = 0;
+	uint64_t active_requests = 0;
+	SpendStats spend;
+};
+
+std::vector<TenantStats> GetTenantStats(ClientContext &context);
 
 //! In-process usage record exposed through ai_usage().
 struct UsageEvent {
@@ -254,11 +298,7 @@ struct JsonExtractedValue {
 ProviderConfig ResolveProvider(const std::string &provider, const std::string &model);
 //! Resolve provider configuration from a full option set.
 ProviderConfig ResolveProvider(const CompletionOptions &options);
-//! For local previews and result attribution. Never returns a credential or endpoint.
-struct ModelIdentity {
-	std::string provider;
-	std::string model;
-};
+//! For local previews and result attribution.
 ModelIdentity DescribeModel(const CompletionOptions &options);
 
 //! The outcome of resolving a call without making it. Holds the source of the key, never the key.
@@ -338,6 +378,14 @@ void RecordEmbeddingCacheHit(const std::string &input, int64_t dimensions, const
 std::string ControlPlaneRequest(const std::string &path, const std::string &payload, const CompletionOptions &options);
 //! Return the effective max_concurrent_requests value from options or env.
 int64_t EffectiveMaxConcurrentRequests(const CompletionOptions &options);
+//! While it exists, requests on this thread stop as soon as cancelled is set, like an interrupted query.
+class RequestCancelScope {
+public:
+	explicit RequestCancelScope(const std::atomic<bool> &cancelled);
+	~RequestCancelScope();
+	RequestCancelScope(const RequestCancelScope &) = delete;
+	RequestCancelScope &operator=(const RequestCancelScope &) = delete;
+};
 //! Initialize provider runtime dependencies such as libcurl.
 void InitializeProviderRuntime();
 

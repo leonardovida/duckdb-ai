@@ -109,6 +109,7 @@ has the recommended settings and SQL for each.
 | [Route cases by confidence](docs/cookbooks/decision-routing.md) | `ai_decide` | Choices and probabilities in a `STRUCT` |
 | [Extract fields from documents](docs/cookbooks/structured-triage-records.md) | `ai_extract_record` | Typed fields from a JSON Schema |
 | [Search by meaning](docs/cookbooks/support-ticket-similarity.md) | `ai_embed`, `ai_similarity` | Vectors and similarity scores |
+| [Build a chatbot for your customers](docs/cookbooks/customer-chat.md) | `ai_chat`, `ai_chat_stream` | Answers with sources and limits per customer |
 | [Ask about tables](docs/cookbooks/sql-assistant.md) | `ai_schema_prompt`, `ai_sql` | Schema context and SQL to review |
 | [Choose a model on my data](docs/cookbooks/automatic-evals.md) | `ai_eval`, `ai_auto` | A qualified route and per-row results |
 | [Review agent behavior](docs/cookbooks/trace-evaluations.md) | `ai_trace_questions`, `ai_eval_report` | Sampled questions and outcome scores |

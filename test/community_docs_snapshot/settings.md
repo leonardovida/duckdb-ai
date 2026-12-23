@@ -9,7 +9,9 @@
 | duckdb_ai_cache_ttl_seconds              | Maximum age of cached responses in seconds (0 to 31536000); 0 never expires, -1 uses the default                            | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_completion_model               | Default model for ai_complete, ai_complete_json, ai_complete_record, ai_rerank and ai_score                                 | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_connect_timeout_seconds        | Connection timeout for each provider request in seconds (1 to 31536000); -1 uses the default                                | BIGINT     | GLOBAL | []      | -1          |
+| duckdb_ai_deadline_ms                    | Most milliseconds one model call may take, including waiting, retries and fallback models; -1 has no deadline               | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_embedding_model                | Default embedding model for ai_embed, ai_similarity and the classifier functions                                            | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_fallback                       | External models or secrets to try in order when a model fails, for example 'backup,local'                                   | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_input_token_price_per_million  | Input token price in USD per million tokens for estimated_cost_usd; -1 disables manual pricing                              | DOUBLE     | GLOBAL | []      | -1.0        |
 | duckdb_ai_log_endpoint                   | HTTP endpoint that receives usage logs; prompt text is excluded unless log_include_text is set                              | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_log_format                     | Usage log payload format: generic_json or otlp_json                                                                         | VARCHAR    | GLOBAL | []      |             |
@@ -32,6 +34,9 @@
 | duckdb_ai_sql_assistant_model            | Default model for ai_sql, ai_query_data, ai_explain_sql and ai_fix_sql                                                      | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_stop_after_failures            | Stop new model calls after consecutive provider failures in a query (0 disables)                                            | BIGINT     | GLOBAL | []      | 0           |
 | duckdb_ai_task_model                     | Default model for text tasks such as ai_classify, ai_summarize, ai_translate and ai_filter                                  | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_tenant                         | Customer of this connection: gives its calls their own budget, request slots and cached responses                           | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_tenant_budget_usd              | Most USD that priced requests of one tenant may cost until the database is closed; -1 disables                              | DOUBLE     | GLOBAL | []      | -1.0        |
+| duckdb_ai_tenant_max_concurrent_requests | Maximum provider requests in flight at once for one tenant (0 to 64); 0 and -1 remove the limit                             | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_timeout_seconds                | Timeout for each provider request in seconds; 0 uses the extension default                                                  | BIGINT     | GLOBAL | []      | 0           |
 | duckdb_ai_token_limit_per_minute         | Cap on estimated provider tokens per rolling minute (0 to 10000000000); 0 removes the cap, -1 uses the default              | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_use_builtin_model_prices       | Estimate cost from the built-in ai_model_prices() catalog when no manual price is set                                       | BOOLEAN    | GLOBAL | []      | NULL        |

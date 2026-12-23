@@ -53,11 +53,14 @@ A person is waiting, so bound the time and the number of calls. Run this on
 each connection, with an ID for the current customer:
 
 ```sql
-SET SESSION duckdb_ai_log_tags = 'customer=42';
-SET duckdb_ai_timeout_seconds = 10;
-SET duckdb_ai_retry_count = 1;
+SET SESSION duckdb_ai_tenant = 'customer-42';
+SET duckdb_ai_deadline_ms = 10000;
+SET duckdb_ai_tenant_max_concurrent_requests = 4;
 SET duckdb_ai_max_requests_per_query = 20;
 ```
+
+`duckdb_ai_deadline_ms` limits each call with its retries. The tenant settings
+keep one busy customer from slowing down the others (both after 0.12.0).
 
 Then handle a failure in your code instead of letting the query fail:
 
@@ -73,18 +76,21 @@ FROM (
   `DUCKDB_AI_ALLOWED_HOSTS` so that a query cannot send data elsewhere.
 - **Pass user text as a query parameter.** Do not build SQL from it.
 - **Do not let customers run free SQL** on a connection that has your keys.
-  `log_tags` attributes usage. It is not an access control.
-- **Set the tag again whenever a pooled connection changes customer.**
+  `tenant` separates limits, cached answers and usage. It is not an access control.
+- **Set the tenant again whenever a pooled connection changes customer**, or pass
+  `tenant := $customer` with each call.
+- **Name a second model** with [`fallback`](runtime-behavior.md#fallback-models)
+  when an answer matters more than which model gives it.
 - **Keep long work out of the request.** Put it in a pipeline and show the result.
 
-`SELECT tags, sum(estimated_cost_usd) FROM ai_usage() GROUP BY tags;` shows the
-estimated cost per customer. The buffer keeps 1,024 events, so
-[save it regularly](cookbooks/usage-cost-observability.md). There is no limit
-per customer: `duckdb_ai_budget_usd` covers the whole database and starts again
-after a restart.
+`duckdb_ai_tenant_budget_usd` limits the cost of each customer, and
+[`ai_tenants()`](functions.md#ai_tenants) shows it. Both count in memory and start
+again after a restart. For a monthly limit, [save the usage events
+regularly](cookbooks/usage-cost-observability.md): `ai_usage()` keeps 1,024 events,
+with the customer in `tags`.
 
-For a chat screen that shows text as it is written, call the provider from your
-application. SQL returns the answer only when it is complete.
+For a chat, follow [the chatbot guide](cookbooks/customer-chat.md). It covers
+history, search with sources and text that appears while it is written.
 
 ## Dashboards
 

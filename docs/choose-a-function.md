@@ -20,6 +20,7 @@ when they come from the same message.
 | Choices, confidence or a probability | [`ai_decide`](functions.md#ai_decidestate-questions-) | `STRUCT` with named fields |
 | Fields defined by a JSON Schema | [`ai_extract_record`](functions.md#ai_extract_recordtext-response_schema-model-provider) | Typed `STRUCT` |
 | Generated text | [`ai_complete`](functions.md#ai_completeprompt-model-provider) or [`ai_summarize`](functions.md#ai_summarizetext-model-provider) | `VARCHAR` |
+| The next answer in a conversation | [`ai_chat`](functions.md#ai_chatmessages-model-provider), after 0.12.0 | `VARCHAR` |
 | A vector for repeated searches | [`ai_embed`](functions.md#ai_embedtext-model-provider) | `DOUBLE[]` |
 | A query to inspect before running | [`ai_sql`](functions.md#sql-assistant-functions) | SQL text |
 

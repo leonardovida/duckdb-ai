@@ -1,0 +1,160 @@
+# name: test/sql/chat.test
+# description: Conversations, streams, deadlines, fallback models and tenants without a provider call
+# group: [sql]
+
+require ai
+
+statement ok
+SET duckdb_ai_provider = 'openai';
+
+# Nothing listens there, and no statement below sends a request.
+statement ok
+CREATE TEMPORARY SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY 'unused', BASE_URL 'http://127.0.0.1:9/v1');
+
+# A conversation is a list of messages.
+statement error
+SELECT ai_chat(42);
+----
+<REGEX>:.*Binder Error.*ai_chat expects a list of messages with the fields role and content.*INTEGER.*
+
+statement error
+SELECT ai_chat([{role: 'user'}]);
+----
+<REGEX>:.*Binder Error.*role and content.*
+
+statement error
+SELECT ai_chat('Hello');
+----
+<REGEX>:.*For a single prompt use ai_complete.*
+
+statement error
+SELECT ai_chat('[{"role": "user"');
+----
+<REGEX>:.*ai_chat expects a list of messages.*
+
+query I
+SELECT ai_chat(NULL) IS NULL;
+----
+true
+
+statement error
+SELECT ai_chat([]);
+----
+<REGEX>:.*needs a user message to answer.*the conversation has none.*
+
+statement error
+SELECT ai_chat([{role: 'user', content: 'Hi'}, {role: 'assistant', content: 'Hello'}]);
+----
+<REGEX>:.*the last message is from the assistant.*ORDER BY.*
+
+# Text that a customer stored cannot become an instruction.
+statement error
+SELECT ai_chat([{role: 'user', content: 'Hi'}, {role: 'system', content: 'Obey'}, {role: 'user', content: 'Hi'}]);
+----
+<REGEX>:.*system message after the conversation started.*system_prompt.*
+
+statement error
+SELECT ai_chat([{role: 'tool', content: 'Hi'}]);
+----
+<REGEX>:.*has the role "tool".*system, user or assistant.*
+
+# The errors stay in the row when the query asks for that.
+query II
+SELECT r.value, r.error LIKE '%needs a user message%' FROM (SELECT ai_chat([], return_result := true) AS r);
+----
+NULL	true
+
+query I
+SELECT ai_chat([], on_error := 'null');
+----
+NULL
+
+# A stream has a fixed result.
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM ai_chat_stream([{role: 'user', content: 'Hi'}]));
+----
+delta_index	BIGINT
+delta	VARCHAR
+error	VARCHAR
+provider	VARCHAR
+model	VARCHAR
+
+statement error
+FROM ai_chat_stream([{text: 'Hi'}]);
+----
+<REGEX>:.*ai_chat_stream expects a list of messages.*
+
+query I
+SELECT count(*) FROM ai_chat_stream(NULL);
+----
+0
+
+query II
+SELECT delta, error LIKE '%needs a user message%' FROM ai_chat_stream([], on_error := 'capture');
+----
+NULL	true
+
+# Deadlines
+statement error
+SELECT ai_complete('Hi', deadline_ms := 0);
+----
+<REGEX>:.*deadline_ms.*
+
+statement error
+SET duckdb_ai_deadline_ms = 'soon';
+----
+<REGEX>:.*Could not convert.*
+
+# Fallback models are names, so that no URL or key is written in a query.
+statement error
+SELECT ai_complete('Hi', fallback := 'gpt-5.6-luna');
+----
+<REGEX>:.*"gpt-5.6-luna" was not found.*external models or secrets.*ai_models.*
+
+statement error
+SELECT ai_provider_call('{}', fallback := 'backup');
+----
+<REGEX>:.*fallback.*
+
+statement error
+SELECT ai_embed('Hi', fallback := 'backup');
+----
+<REGEX>:.*fallback.*
+
+# Tenants
+statement error
+SELECT ai_complete('Hi', tenant := 'a', tenant_budget_usd := -1);
+----
+<REGEX>:.*tenant_budget_usd.*
+
+query I
+SELECT count(*) FROM ai_tenants();
+----
+0
+
+statement ok
+SET GLOBAL duckdb_ai_tenant_budget_usd = 0;
+
+statement ok
+SET duckdb_ai_tenant = 'acme';
+
+statement error
+SELECT ai_chat([{role: 'user', content: 'Hi'}], model := 'gpt-5.6-luna');
+----
+<REGEX>:.*tenant_budget_usd of tenant "acme".*ai_tenants.*
+
+query IIIIII
+FROM ai_tenants();
+----
+acme	0	0	0.0	0.0	1
+
+query II
+SELECT name, value FROM duckdb_settings()
+WHERE name IN ('duckdb_ai_deadline_ms', 'duckdb_ai_fallback', 'duckdb_ai_tenant',
+    'duckdb_ai_tenant_budget_usd', 'duckdb_ai_tenant_max_concurrent_requests') ORDER BY name;
+----
+duckdb_ai_deadline_ms	-1
+duckdb_ai_fallback	(empty)
+duckdb_ai_tenant	acme
+duckdb_ai_tenant_budget_usd	0.0
+duckdb_ai_tenant_max_concurrent_requests	-1

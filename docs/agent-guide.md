@@ -161,6 +161,10 @@ row function. Follow these steps:
 4. Do not add `refresh := true` or raise `max_calls` to get past an error
    without asking. Both can send every row again.
 
+- For an application, set `deadline_ms`, `tenant` and `fallback` instead of
+  writing retry loops, and use `ai_chat` for a conversation (after 0.12.0). Start
+  from [the chatbot guide](cookbooks/customer-chat.md). Never join chat turns into
+  one prompt string.
 - Model functions run once per input row. Bound the input in a subquery, for
   example `FROM (SELECT * FROM t ORDER BY id LIMIT 100)`. An outer `OFFSET` can
   still evaluate model calls for the rows it skips, so paginate inside the

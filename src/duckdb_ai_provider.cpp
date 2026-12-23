@@ -100,6 +100,17 @@ struct UsageLogJob {
 	long retry_backoff_ms;
 };
 
+struct TenantRequests {
+	uint64_t total = 0;
+	int64_t active = 0;
+};
+
+//! Consecutive outages of one model. Only calls that have a fallback read and update it.
+struct ModelHealth {
+	int64_t failures = 0;
+	std::chrono::steady_clock::time_point retry_at;
+};
+
 struct ProviderRuntimeState;
 void StopUsageLogWorker(ProviderRuntimeState &state);
 
@@ -111,6 +122,7 @@ constexpr size_t DEFAULT_MAX_HTTP_RESPONSE_BYTES = 64ULL * 1024ULL * 1024ULL;
 constexpr size_t MAX_HTTP_RESPONSE_BYTES_LIMIT = 1024ULL * 1024ULL * 1024ULL;
 constexpr int64_t MAX_TOKEN_LIMIT_PER_MINUTE = 10000000000LL;
 constexpr int64_t MAX_PROVIDER_CHUNK_WORKERS = 64;
+constexpr int64_t MAX_DEADLINE_MS = 86400000;
 constexpr int64_t DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE = 512;
 std::once_flag curl_global_init_once;        // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<uint64_t> next_operation_id {1}; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
@@ -142,6 +154,7 @@ struct ProviderRuntimeState : public ObjectCacheEntry {
 
 	std::mutex spend_mutex;
 	SpendStats spend;
+	std::unordered_map<std::string, SpendStats> tenant_spend;
 
 	std::mutex provider_control_mutex;
 	std::condition_variable provider_control_cv;
@@ -150,6 +163,8 @@ struct ProviderRuntimeState : public ObjectCacheEntry {
 	std::chrono::steady_clock::time_point last_provider_request_start;
 	std::deque<std::pair<std::chrono::steady_clock::time_point, int64_t>> provider_token_window;
 	int64_t provider_token_window_tokens = 0;
+	std::unordered_map<std::string, TenantRequests> tenant_requests;
+	std::unordered_map<std::string, ModelHealth> model_health;
 
 	std::mutex response_cache_mutex;
 	ResponseCacheStats cache_stats;
@@ -193,6 +208,9 @@ CompletionOptions RequestOperationOptions(const CompletionOptions &options) {
 		}
 		auto prefix = result.query_id.empty() ? std::string("ai") : result.query_id;
 		result.operation_id = prefix + ":op:" + std::to_string(next_operation_id.fetch_add(1));
+	}
+	if (result.has_deadline_ms && result.deadline == std::chrono::steady_clock::time_point::max()) {
+		result.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(result.deadline_ms);
 	}
 	return result;
 }
@@ -608,6 +626,10 @@ std::string PromptCacheKey(const ProviderConfig &config, const CompletionOptions
 		static_prefix += "\nschema:";
 		static_prefix += options.response_schema;
 	}
+	if (options.messages) {
+		// Every turn of a conversation shares its first message, and other conversations do not.
+		static_prefix += "\nchat:" + options.messages->front().content;
+	}
 	if (static_prefix.empty()) {
 		return "";
 	}
@@ -651,6 +673,12 @@ void SnapshotEnvironmentOptionsInternal(CompletionOptions &options) {
 	if (!options.has_connect_timeout_seconds &&
 	    TryReadEnvInt64("DUCKDB_AI_CONNECT_TIMEOUT_SECONDS", options.connect_timeout_seconds, 1, 31536000)) {
 		options.has_connect_timeout_seconds = true;
+	}
+	if (!options.has_deadline_ms && TryReadEnvInt64("DUCKDB_AI_DEADLINE_MS", options.deadline_ms, 1, MAX_DEADLINE_MS)) {
+		options.has_deadline_ms = true;
+	}
+	if (options.fallback.empty()) {
+		options.fallback = GetEnv("DUCKDB_AI_FALLBACK");
 	}
 	if (!options.has_retry_count && TryReadEnvInt64("DUCKDB_AI_RETRY_COUNT", options.retry_count, 0, 10)) {
 		options.has_retry_count = true;
@@ -723,6 +751,7 @@ std::string ResponseCacheKeyPrefix(const std::string &operation, const ProviderC
 		key += ':';
 		key += value;
 	};
+	append(options.tenant);
 	append(options.cache_namespace);
 	append(operation);
 	append(config.provider);
@@ -800,6 +829,27 @@ void StoreCachedResponseLocked(ProviderRuntimeState &state, const std::string &c
 bool ClientInterrupted(ClientContext *context);
 void ThrowIfClientInterrupted(ClientContext *context);
 
+//! The call used up deadline_ms. This is a failure of the call, so on_error applies, unlike an interrupted query.
+class DeadlineException : public IOException {
+public:
+	explicit DeadlineException(const CompletionOptions &options)
+	    : IOException("AI call reached deadline_ms (%lld) while it waited for a free request slot or an identical "
+	                  "request. Raise deadline_ms or the request limits.",
+	                  static_cast<long long>(options.deadline_ms)) {
+	}
+};
+
+//! The next moment to look again while waiting: soon enough to notice a cancelled query, and never past the deadline.
+std::chrono::steady_clock::time_point NextCheck(const CompletionOptions &options) {
+	return std::min(options.deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(100));
+}
+
+void ThrowIfDeadlinePassed(const CompletionOptions &options) {
+	if (std::chrono::steady_clock::now() >= options.deadline) {
+		throw DeadlineException(options);
+	}
+}
+
 //! A lookup either returns a hit, joins an in-flight call, or owns the miss. Reserving the
 //! miss under the lookup lock closes the race with a concurrent provider response. An owner
 //! must release all waiters even when validation, cancellation or another batch aborts early.
@@ -851,8 +901,9 @@ struct ResponseLookup {
 	HttpResponse Wait(const CompletionOptions &options) {
 		D_ASSERT(!owner && pending);
 		std::unique_lock<std::mutex> lock(state.response_cache_mutex);
-		while (!pending->cv.wait_for(lock, std::chrono::milliseconds(100), [&]() { return pending->done; })) {
+		while (!pending->cv.wait_until(lock, NextCheck(options), [&]() { return pending->done; })) {
 			ThrowIfClientInterrupted(options.client_context);
+			ThrowIfDeadlinePassed(options);
 		}
 		if (!pending->error.empty()) {
 			throw IOException("%s", pending->error);
@@ -946,6 +997,9 @@ struct ResponseWriteState {
 	std::string body;
 	size_t max_bytes;
 	bool limit_exceeded = false;
+	//! Sees the body as it arrives. What it throws is rethrown once curl has returned.
+	const std::function<void(const char *, size_t)> *on_data = nullptr;
+	std::exception_ptr on_data_error;
 };
 
 size_t WriteCallback(char *ptr, size_t size, size_t nmemb, void *userdata) {
@@ -966,6 +1020,14 @@ size_t WriteCallback(char *ptr, size_t size, size_t nmemb, void *userdata) {
 		response->limit_exceeded = true;
 		return 0;
 	}
+	if (response->on_data) {
+		try {
+			(*response->on_data)(ptr, incoming_bytes);
+		} catch (...) {
+			response->on_data_error = std::current_exception();
+			return 0;
+		}
+	}
 	return incoming_bytes;
 }
 
@@ -976,9 +1038,16 @@ void ValidateHttpHeader(const std::string &header) {
 	}
 }
 
+//! Set by RequestCancelScope for the requests of the current thread.
+// NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables)
+thread_local const std::atomic<bool> *request_cancelled = nullptr;
+
 //! A cancelled query and one past DuckDB's max_execution_time both stop provider work: waits, retries and requests in
 //! flight. The checks read the clock, since a single model call can outlast the deadline on its own.
 bool ClientInterrupted(ClientContext *context) {
+	if (request_cancelled && request_cancelled->load()) {
+		return true;
+	}
 	if (!context) {
 		return false;
 	}
@@ -992,6 +1061,9 @@ bool ClientInterrupted(ClientContext *context) {
 
 //! Throws the interrupt with DuckDB's own message, which says whether the query was cancelled or timed out.
 void ThrowIfClientInterrupted(ClientContext *context) {
+	if (request_cancelled && request_cancelled->load()) {
+		throw InterruptException();
+	}
 	if (context) {
 		context->BlockingInterruptCheck();
 	}
@@ -1316,9 +1388,9 @@ public:
 	ProviderRequestGuard(const CompletionOptions &options, int64_t estimated_tokens, QueryRequestLimits *limits)
 	    : state(RuntimeState(options)), max_concurrent_requests(MaxConcurrentRequests(options)),
 	      min_request_interval_ms(MinRequestIntervalMs(options)), token_limit_per_minute(TokenLimitPerMinute(options)),
-	      request_tokens(TokenReservation(estimated_tokens, token_limit_per_minute)),
-	      client_context(options.client_context) {
-		if (max_concurrent_requests <= 0 && min_request_interval_ms <= 0 && token_limit_per_minute <= 0) {
+	      request_tokens(TokenReservation(estimated_tokens, token_limit_per_minute)) {
+		if (max_concurrent_requests <= 0 && min_request_interval_ms <= 0 && token_limit_per_minute <= 0 &&
+		    options.tenant.empty()) {
 			if (limits) {
 				limits->Check(true);
 			}
@@ -1326,12 +1398,18 @@ public:
 		}
 
 		std::unique_lock<std::mutex> lock(state.provider_control_mutex);
+		// References to elements of an unordered_map stay valid when it grows.
+		tenant_requests = options.tenant.empty() ? nullptr : &state.tenant_requests[options.tenant];
 		while (true) {
-			ThrowIfClientInterrupted(client_context);
+			ThrowIfClientInterrupted(options.client_context);
+			ThrowIfDeadlinePassed(options);
 			auto now = std::chrono::steady_clock::now();
 			PruneProviderTokenWindow(state, now);
 			auto concurrency_ready =
-			    max_concurrent_requests <= 0 || state.active_provider_requests < max_concurrent_requests;
+			    (max_concurrent_requests <= 0 || state.active_provider_requests < max_concurrent_requests) &&
+			    (!tenant_requests || !options.has_tenant_max_concurrent_requests ||
+			     options.tenant_max_concurrent_requests <= 0 ||
+			     tenant_requests->active < options.tenant_max_concurrent_requests);
 			auto rate_ready =
 			    min_request_interval_ms <= 0 || !state.has_last_provider_request_start ||
 			    now >= state.last_provider_request_start + std::chrono::milliseconds(min_request_interval_ms);
@@ -1345,8 +1423,9 @@ public:
 			if (ready) {
 				break;
 			}
+			auto next_check = NextCheck(options);
 			if (!concurrency_ready) {
-				state.provider_control_cv.wait_for(lock, std::chrono::milliseconds(100));
+				state.provider_control_cv.wait_until(lock, next_check);
 			} else {
 				std::chrono::steady_clock::time_point wake_at;
 				bool has_wake_at = false;
@@ -1362,14 +1441,14 @@ public:
 				if (!token_ready && !state.provider_token_window.empty()) {
 					set_wake_at(state.provider_token_window.front().first + std::chrono::minutes(1));
 				}
-				if (has_wake_at) {
-					state.provider_control_cv.wait_until(lock, std::min(wake_at, now + std::chrono::milliseconds(100)));
-				} else {
-					state.provider_control_cv.wait_for(lock, std::chrono::milliseconds(100));
-				}
+				state.provider_control_cv.wait_until(lock, has_wake_at ? std::min(wake_at, next_check) : next_check);
 			}
 		}
 		state.active_provider_requests++;
+		if (tenant_requests) {
+			tenant_requests->active++;
+			tenant_requests->total++;
+		}
 		auto request_start = std::chrono::steady_clock::now();
 		if (min_request_interval_ms > 0) {
 			state.last_provider_request_start = request_start;
@@ -1388,6 +1467,9 @@ public:
 		}
 		std::lock_guard<std::mutex> lock(state.provider_control_mutex);
 		state.active_provider_requests--;
+		if (tenant_requests) {
+			tenant_requests->active--;
+		}
 		state.provider_control_cv.notify_all();
 	}
 
@@ -1397,7 +1479,7 @@ private:
 	int64_t min_request_interval_ms;
 	int64_t token_limit_per_minute;
 	int64_t request_tokens;
-	ClientContext *client_context;
+	TenantRequests *tenant_requests = nullptr;
 	bool acquired = false;
 };
 
@@ -1510,7 +1592,9 @@ std::string UrlOrigin(const std::string &url) {
 HttpResponse HttpPost(const std::string &url, const std::string &payload, const std::vector<std::string> &headers,
                       long timeout_seconds, bool throw_http_errors = true, long retry_count = 0,
                       long retry_backoff_ms = 1000, ClientContext *client_context = nullptr,
-                      long connect_timeout_seconds = 0, bool get_request = false) {
+                      long connect_timeout_seconds = 0, bool get_request = false,
+                      std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max(),
+                      const std::function<void(const char *, size_t)> &on_data = nullptr) {
 	EnsureCurlGlobalInit();
 	// Resolve this before the header list exists: it throws on a malformed environment value.
 	if (connect_timeout_seconds <= 0) {
@@ -1520,6 +1604,7 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 	for (long attempt = 0; attempt <= retry_count; attempt++) {
 		auto curl = ThreadLocalCurlHandle();
 		ResponseWriteState response(MaxHttpResponseBytes());
+		response.on_data = on_data ? &on_data : nullptr;
 		CurlHeaderCapture header_capture;
 		CurlProgressState progress_state {client_context};
 		struct curl_slist *header_list = nullptr;
@@ -1562,9 +1647,18 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		curl_easy_setopt(curl, CURLOPT_HEADERDATA, &header_capture);
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
+		if (deadline != std::chrono::steady_clock::time_point::max()) {
+			auto left =
+			    std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+			if (left.count() < static_cast<int64_t>(timeout_seconds) * 1000) {
+				// Zero means no limit to curl.
+				curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, static_cast<long>(std::max<int64_t>(1, left.count())));
+			}
+		}
 		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 		// Embedding responses are large and compress well. An empty string offers every encoding curl was built with.
-		curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+		// A streamed answer is not compressed, because a gateway can hold text back to fill a compressed block.
+		curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, on_data ? nullptr : "");
 		// A slow model sends nothing for minutes, long enough for a NAT gateway to forget an idle connection.
 		curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
@@ -1583,6 +1677,9 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		curl_slist_free_all(header_list);
 
 		total_elapsed_ms += std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+		if (response.on_data_error) {
+			std::rethrow_exception(response.on_data_error);
+		}
 		if (response.limit_exceeded) {
 			throw InvalidInputException("AI HTTP response exceeded DUCKDB_AI_MAX_RESPONSE_BYTES (%llu bytes)",
 			                            static_cast<unsigned long long>(response.max_bytes));
@@ -1689,7 +1786,8 @@ public:
 	                 bool embedding_p)
 	    : runtime(RuntimeState(options)), embedding(embedding_p) {
 		auto limit = BudgetLimit(options.client_context);
-		if (limit < 0) {
+		auto tenant_limit = options.tenant.empty() || !options.has_tenant_budget_usd ? -1 : options.tenant_budget_usd;
+		if (limit < 0 && tenant_limit < 0) {
 			return;
 		}
 		auto decision = IsDecisionProtocol(config.protocol);
@@ -1702,18 +1800,36 @@ public:
 		                  : EstimateCatalogCost(config.provider, config.model, task,
 		                                        MaxValue<int64_t>(1, estimated_tokens - output), output, 0, 0);
 		std::lock_guard<std::mutex> lock(runtime.spend_mutex);
-		auto &ledger = runtime.spend;
+		tenant_ledger = options.tenant.empty() ? nullptr : &runtime.tenant_spend[options.tenant];
+		auto reject = [&](const std::string &message) {
+			runtime.spend.rejected++;
+			if (tenant_ledger) {
+				tenant_ledger->rejected++;
+			}
+			throw InvalidInputException("%s", message);
+		};
 		if (!std::isfinite(amount) || amount < 0) {
-			ledger.rejected++;
-			throw InvalidInputException("duckdb_ai_budget_usd requires a priced model and a typed or standard request");
+			reject(std::string(limit < 0 ? "tenant_budget_usd" : "duckdb_ai_budget_usd") +
+			       " requires a priced model and a typed or standard request");
 		}
-		if (limit == 0 || ledger.reported_usd + ledger.estimated_usd + ledger.reserved_usd + amount > limit) {
-			ledger.rejected++;
-			throw InvalidInputException("Request exceeds the remaining duckdb_ai_budget_usd");
+		auto exceeds = [&](const SpendStats &ledger, double budget) {
+			return budget >= 0 &&
+			       (budget == 0 || ledger.reported_usd + ledger.estimated_usd + ledger.reserved_usd + amount > budget);
+		};
+		if (exceeds(runtime.spend, limit)) {
+			reject("Request exceeds the remaining duckdb_ai_budget_usd");
+		}
+		if (tenant_ledger && exceeds(*tenant_ledger, tenant_limit)) {
+			reject("Request exceeds the remaining tenant_budget_usd of tenant \"" + options.tenant +
+			       "\". SELECT * FROM ai_tenants() shows what it used.");
 		}
 		reserved = amount;
-		ledger.reserved_usd += reserved;
-		ledger.in_flight++;
+		for (auto ledger : {&runtime.spend, tenant_ledger}) {
+			if (ledger) {
+				ledger->reserved_usd += reserved;
+				ledger->in_flight++;
+			}
+		}
 	}
 
 	SpendReservation(const SpendReservation &) = delete;
@@ -1735,26 +1851,38 @@ private:
 			return;
 		}
 		std::lock_guard<std::mutex> lock(runtime.spend_mutex);
-		auto &ledger = runtime.spend;
-		ledger.in_flight--;
-		ledger.reserved_usd = ledger.in_flight ? MaxValue<double>(0, ledger.reserved_usd - reserved) : 0;
-		if (amount >= 0 && std::isfinite(amount)) {
-			ledger.reported_usd += amount;
-		} else {
-			ledger.estimated_usd += reserved;
-			ledger.unconfirmed++;
+		for (auto ledger : {&runtime.spend, tenant_ledger}) {
+			if (!ledger) {
+				continue;
+			}
+			ledger->in_flight--;
+			ledger->reserved_usd = ledger->in_flight ? MaxValue<double>(0, ledger->reserved_usd - reserved) : 0;
+			if (amount >= 0 && std::isfinite(amount)) {
+				ledger->reported_usd += amount;
+			} else {
+				ledger->estimated_usd += reserved;
+				ledger->unconfirmed++;
+			}
 		}
 		reserved = -1;
 	}
 
 	ProviderRuntimeState &runtime;
+	SpendStats *tenant_ledger = nullptr;
 	bool embedding;
 	bool sent = false;
 	double reserved = -1;
 };
 
 //! The next step for a connection failure. Local servers are the usual cause: they are not running yet.
-std::string TransportHint(const ProviderConfig &config, CURLcode code) {
+std::string TransportHint(const ProviderConfig &config, const CompletionOptions &options, CURLcode code) {
+	// curl counts in whole milliseconds and can stop just before the deadline.
+	if (code == CURLE_OPERATION_TIMEDOUT &&
+	    options.deadline - std::chrono::steady_clock::now() < std::chrono::milliseconds(50)) {
+		return "\nThe call reached deadline_ms (" + std::to_string(options.deadline_ms) +
+		       (options.fallbacks ? ", shared with the fallback models" : "") +
+		       "). Raise deadline_ms, lower max_tokens or use a faster model.";
+	}
 	if (code == CURLE_OPERATION_TIMEDOUT) {
 		return "\nThe request reached its time limit. Raise timeout_seconds or lower max_tokens.";
 	}
@@ -1770,6 +1898,229 @@ std::string TransportHint(const ProviderConfig &config, CURLcode code) {
 	       "\" is reachable from this machine, or change it with base_url.";
 }
 
+std::string RedactProviderSecrets(const ProviderConfig &config, const std::string &input);
+bool ExtractMessageContentText(duckdb_yyjson::yyjson_val *message, std::string &result);
+std::string StripLeadingReasoning(const std::string &text);
+
+//! Passes an answer on while the provider writes it. When the stream ends, it replaces the events with the body that
+//! the same request returns without streaming, so parsing, prices and error handling do not change.
+class StreamedAnswer {
+public:
+	StreamedAnswer(const ProviderConfig &config_p, const std::function<void(const std::string &)> &on_text_p)
+	    : config(config_p), on_text(on_text_p) {
+	}
+
+	bool Started() const {
+		return started;
+	}
+
+	void Append(const char *data, size_t size) {
+		for (size_t i = 0; i < size; i++) {
+			if (data[i] == '\n') {
+				Line();
+				line.clear();
+			} else if (data[i] != '\r') {
+				line.push_back(data[i]);
+			}
+		}
+	}
+
+	void Finish(HttpResponse &response) {
+		if (response.status < 200 || response.status >= 300) {
+			return;
+		}
+		Line();
+		line.clear();
+		if (!events) {
+			// The server ignored the request to stream and sent the usual body.
+			return;
+		}
+		if (!error.empty()) {
+			throw IOException("AI provider \"%s\" stopped the answer: %s", config.provider,
+			                  TruncateErrorBody(RedactProviderSecrets(config, error)));
+		}
+		if (!done && finish_reason.empty()) {
+			throw IOException("AI provider \"%s\" ended the stream before the answer was complete", config.provider);
+		}
+		response.body = Body();
+	}
+
+private:
+	//! Server-sent events carry JSON after "data:". Ollama sends one JSON object per line instead.
+	void Line() {
+		std::string data;
+		if (config.protocol == "ollama_chat") {
+			data = line;
+		} else if (line.compare(0, 5, "data:") == 0) {
+			data = line.substr(line.size() > 5 && line[5] == ' ' ? 6 : 5);
+		}
+		if (data.empty()) {
+			return;
+		}
+		if (data == "[DONE]") {
+			done = true;
+			return;
+		}
+		std::string parse_error;
+		auto doc = ReadYyjsonDocument(data, parse_error);
+		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+		if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
+			return;
+		}
+		events++;
+		auto failure = YyjsonObjectGet(root, "error");
+		if (failure && !duckdb_yyjson::yyjson_is_null(failure)) {
+			error = "no reason was given";
+			if (duckdb_yyjson::yyjson_is_str(failure)) {
+				error = YyjsonString(failure);
+			} else {
+				YyjsonDirectString(failure, "message", error);
+			}
+			return;
+		}
+		if (config.protocol == "anthropic_messages") {
+			AnthropicEvent(root);
+		} else if (config.protocol == "ollama_chat") {
+			OllamaEvent(root);
+		} else {
+			ChatEvent(root);
+		}
+	}
+
+	void AnthropicEvent(duckdb_yyjson::yyjson_val *root) {
+		std::string type;
+		YyjsonDirectString(root, "type", type);
+		if (type == "message_start") {
+			ReadUsage(YyjsonObjectGet(YyjsonObjectGet(root, "message"), "usage"));
+		} else if (type == "content_block_delta") {
+			std::string text;
+			if (YyjsonDirectString(YyjsonObjectGet(root, "delta"), "text", text)) {
+				Text(text);
+			}
+		} else if (type == "message_delta") {
+			YyjsonDirectString(YyjsonObjectGet(root, "delta"), "stop_reason", finish_reason);
+			ReadUsage(YyjsonObjectGet(root, "usage"));
+		} else if (type == "message_stop") {
+			done = true;
+		}
+	}
+
+	void OllamaEvent(duckdb_yyjson::yyjson_val *root) {
+		std::string text;
+		if (YyjsonDirectString(YyjsonObjectGet(root, "message"), "content", text)) {
+			Text(text);
+		}
+		if (duckdb_yyjson::yyjson_is_true(YyjsonObjectGet(root, "done"))) {
+			done = true;
+			YyjsonDirectString(root, "done_reason", finish_reason);
+			ReadUsage(root);
+		}
+	}
+
+	void ChatEvent(duckdb_yyjson::yyjson_val *root) {
+		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
+		auto delta = YyjsonObjectGet(choice, "delta");
+		std::string text;
+		if (delta && ExtractMessageContentText(delta, text)) {
+			Text(text);
+		}
+		std::string declined;
+		if (delta && YyjsonDirectString(delta, "refusal", declined)) {
+			refusal += declined;
+		}
+		YyjsonDirectString(choice, "finish_reason", finish_reason);
+		auto reported = YyjsonObjectGet(root, "usage");
+		if (reported && duckdb_yyjson::yyjson_is_obj(reported)) {
+			size_t length = 0;
+			auto json = duckdb_yyjson::yyjson_val_write(reported, 0, &length);
+			if (json) {
+				chat_usage.assign(json, length);
+				free(json);
+			}
+		}
+	}
+
+	//! Token counts arrive in several events. The last value of each count is the total.
+	void ReadUsage(duckdb_yyjson::yyjson_val *usage) {
+		for (auto name : {"input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens",
+		                  "prompt_eval_count", "eval_count", "prompt_eval_cached_count"}) {
+			auto count = YyjsonIntegerOrMissing(usage, name);
+			if (count >= 0) {
+				counts[name] = count;
+			}
+		}
+	}
+
+	//! Reasoning that a server puts in front of the answer is held back, as it is removed from a complete answer.
+	void Text(const std::string &text) {
+		if (text.empty()) {
+			return;
+		}
+		answer += text;
+		if (started) {
+			on_text(text);
+			return;
+		}
+		auto start = answer.find_first_not_of(" \t\r\n");
+		if (start == std::string::npos) {
+			return;
+		}
+		for (std::string tag : {"<think>", "<thinking>", "<reasoning>"}) {
+			auto length = std::min(tag.size(), answer.size() - start);
+			if (answer.compare(start, length, tag, 0, length) != 0) {
+				continue;
+			}
+			if (length < tag.size() || answer.find("</" + tag.substr(1), start) == std::string::npos) {
+				return;
+			}
+		}
+		auto visible = StripLeadingReasoning(answer);
+		if (!visible.empty()) {
+			started = true;
+			on_text(visible);
+		}
+	}
+
+	std::string CountsJson() const {
+		std::string json;
+		for (auto &count : counts) {
+			json += (json.empty() ? "\"" : ",\"") + count.first + "\":" + std::to_string(count.second);
+		}
+		return json;
+	}
+
+	std::string Body() const {
+		auto text = "\"" + JsonEscape(answer) + "\"";
+		auto reason = "\"" + JsonEscape(finish_reason) + "\"";
+		if (config.protocol == "anthropic_messages") {
+			return "{\"content\":[{\"type\":\"text\",\"text\":" + text + "}],\"stop_reason\":" + reason +
+			       ",\"usage\":{" + CountsJson() + "}}";
+		}
+		if (config.protocol == "ollama_chat") {
+			auto usage = CountsJson();
+			return "{\"message\":{\"role\":\"assistant\",\"content\":" + text + "},\"done_reason\":" + reason +
+			       (usage.empty() ? "" : "," + usage) + "}";
+		}
+		auto message =
+		    answer.empty() && !refusal.empty() ? "\"refusal\":\"" + JsonEscape(refusal) + "\"" : "\"content\":" + text;
+		return "{\"choices\":[{\"message\":{\"role\":\"assistant\"," + message + "},\"finish_reason\":" + reason +
+		       "}],\"usage\":" + (chat_usage.empty() ? "{}" : chat_usage) + "}";
+	}
+
+	const ProviderConfig &config;
+	const std::function<void(const std::string &)> &on_text;
+	std::string line;
+	std::string answer;
+	std::string refusal;
+	std::string finish_reason;
+	std::string error;
+	std::string chat_usage;
+	std::map<std::string, int64_t> counts;
+	int64_t events = 0;
+	bool started = false;
+	bool done = false;
+};
+
 HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, const std::string &url,
                               const std::string &payload, const std::vector<std::string> &headers,
                               const CompletionOptions &options, int64_t estimated_tokens, int64_t &retries_out) {
@@ -1779,8 +2130,19 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 	auto timeout_seconds = TimeoutSeconds(options);
 	auto connect_timeout_seconds = ConnectTimeoutSeconds(options, timeout_seconds);
 	int64_t total_elapsed_ms = 0;
+	// Another attempt is pointless when the deadline ends before it can start.
+	auto in_time = [&](long delay_ms) {
+		return options.deadline == std::chrono::steady_clock::time_point::max() ||
+		       std::chrono::steady_clock::now() + std::chrono::milliseconds(delay_ms) < options.deadline;
+	};
+	std::unique_ptr<StreamedAnswer> stream;
 	for (long attempt = 0; attempt <= retry_policy.count; attempt++) {
+		if (options.on_text && !embedding) {
+			stream = std::unique_ptr<StreamedAnswer>(new StreamedAnswer(config, options.on_text));
+		}
 		try {
+			bool retry = false;
+			long retry_delay_ms = 0;
 			HttpResponse response;
 			{
 				SpendReservation spend(config, options, estimated_tokens, embedding);
@@ -1794,11 +2156,19 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 				// Preserve the owner's attempted retries even when HttpPost throws instead of
 				// returning a response. Cache waiters do not make these attempts.
 				retries_out = attempt;
-				response = HttpPost(url, payload, headers, timeout_seconds, false, 0, retry_backoff_ms,
-				                    options.client_context, connect_timeout_seconds);
+				response =
+				    HttpPost(url, payload, headers, timeout_seconds, false, 0, retry_backoff_ms, options.client_context,
+				             connect_timeout_seconds, false, options.deadline,
+				             stream ? [&](const char *data, size_t size) { stream->Append(data, size); }
+				                    : std::function<void(const char *, size_t)>());
+				if (stream) {
+					stream->Finish(response);
+				}
 				spend.Complete(config, response);
+				retry_delay_ms = RetryDelayMs(retry_backoff_ms, attempt, response.retry_after_ms);
+				retry = ShouldRetryResponse(retry_policy, attempt, response) && in_time(retry_delay_ms);
 				if (limits) {
-					if (ShouldRetryResponse(retry_policy, attempt, response)) {
+					if (retry) {
 						limits->Check();
 					} else {
 						limits->Finish(response.status);
@@ -1808,9 +2178,8 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 			total_elapsed_ms += response.elapsed_ms;
 			response.elapsed_ms = total_elapsed_ms;
 			response.retries = attempt;
-			if (ShouldRetryResponse(retry_policy, attempt, response)) {
-				SleepBeforeRetry(RetryDelayMs(retry_backoff_ms, attempt, response.retry_after_ms),
-				                 options.client_context);
+			if (retry) {
+				SleepBeforeRetry(retry_delay_ms, options.client_context);
 				continue;
 			}
 			return response;
@@ -1818,22 +2187,26 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 			throw;
 		} catch (InvalidInputException &) {
 			throw;
+		} catch (DeadlineException &) {
+			throw;
 		} catch (std::exception &ex) {
 			auto transport = dynamic_cast<TransportException *>(&ex);
-			if (attempt >= retry_policy.count ||
+			auto retry_delay_ms = RetryDelayMs(retry_backoff_ms, attempt, -1);
+			// Text that a reader has seen cannot be taken back.
+			if (attempt >= retry_policy.count || !in_time(retry_delay_ms) || (stream && stream->Started()) ||
 			    (retry_policy.automatic && !(transport && IsDroppedConnection(transport->code)))) {
 				if (limits) {
 					limits->Finish(0);
 				}
 				if (transport) {
-					throw IOException("%s%s", ErrorMessage(ex), TransportHint(config, transport->code));
+					throw IOException("%s%s", ErrorMessage(ex), TransportHint(config, options, transport->code));
 				}
 				throw;
 			}
 			if (limits) {
 				limits->Check();
 			}
-			SleepBeforeRetry(RetryDelayMs(retry_backoff_ms, attempt, -1), options.client_context);
+			SleepBeforeRetry(retry_delay_ms, options.client_context);
 		}
 	}
 	throw InternalException("AI provider retry loop exited unexpectedly");
@@ -2118,9 +2491,32 @@ std::string RequestEndpoint(const ProviderConfig &config) {
 	return config.base_url + "/chat/completions";
 }
 
-std::string ChatMessagesJson(const std::string &prompt, const std::string &system_prompt,
+//! The turns after the system prompt: a conversation, or the prompt as a single user turn.
+std::string ChatTurnsJson(const std::string &prompt, const CompletionOptions &options, bool anthropic = false) {
+	if (!options.messages) {
+		return "{\"role\":\"user\",\"content\":\"" + JsonEscape(prompt) + "\"}";
+	}
+	auto &messages = *options.messages;
+	idx_t first = 0;
+	while (anthropic && first + 1 < messages.size() && messages[first].role == "assistant") {
+		// The Messages API starts with a user turn. A stored greeting, or a history cut to its last turns, does not.
+		first++;
+	}
+	std::string turns;
+	for (idx_t i = first; i < messages.size(); i++) {
+		auto text = "\"" + JsonEscape(messages[i].content) + "\"";
+		if (anthropic && i + 1 == messages.size() && PromptCacheEnabled(options)) {
+			// Cache up to the newest turn. The next request of the conversation repeats all of it.
+			text = "[{\"type\":\"text\",\"text\":" + text + ",\"cache_control\":{\"type\":\"ephemeral\"}}]";
+		}
+		turns += (turns.empty() ? "{\"role\":\"" : ",{\"role\":\"") + messages[i].role + "\",\"content\":" + text + "}";
+	}
+	return turns;
+}
+
+std::string ChatMessagesJson(const std::string &prompt, const CompletionOptions &options,
                              bool explicit_system_cache_breakpoint = false) {
-	auto escaped_prompt = JsonEscape(prompt);
+	auto &system_prompt = options.system_prompt;
 	std::string messages = "[";
 	if (!system_prompt.empty()) {
 		messages += "{\"role\":\"system\",\"content\":";
@@ -2132,8 +2528,7 @@ std::string ChatMessagesJson(const std::string &prompt, const std::string &syste
 		}
 		messages += "},";
 	}
-	messages += "{\"role\":\"user\",\"content\":\"" + escaped_prompt + "\"}]";
-	return messages;
+	return messages + ChatTurnsJson(prompt, options) + "]";
 }
 
 size_t FirstNonWhitespace(const std::string &input) {
@@ -2314,8 +2709,9 @@ void ValidateProviderResponseFormat(const ProviderConfig &config, const Completi
 
 bool OpenAIUsesExplicitPromptCache(const ProviderConfig &config, const CompletionOptions &options) {
 	auto model = LowerAscii(config.model);
+	// For a conversation, OpenAI's own breakpoint at the newest message also covers the earlier turns.
 	return config.provider == "openai" && PromptCacheEnabled(options) && !options.system_prompt.empty() &&
-	       OpenAIExplicitCacheModel(model);
+	       !options.messages && OpenAIExplicitCacheModel(model);
 }
 
 std::string OllamaFormatJson(const CompletionOptions &options) {
@@ -2373,12 +2769,15 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 			payload +=
 			    ",\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":" + options.response_schema + "}}";
 		}
-		payload += ",\"messages\":[{\"role\":\"user\",\"content\":\"" + JsonEscape(prompt) + "\"}]}";
+		if (options.on_text) {
+			payload += ",\"stream\":true";
+		}
+		payload += ",\"messages\":[" + ChatTurnsJson(prompt, options, true) + "]}";
 		return payload;
 	}
 	if (config.protocol == "ollama_chat") {
-		auto payload = "{\"model\":\"" + escaped_model +
-		               "\",\"messages\":" + ChatMessagesJson(prompt, options.system_prompt) + ",\"stream\":false";
+		auto payload = "{\"model\":\"" + escaped_model + "\",\"messages\":" + ChatMessagesJson(prompt, options) +
+		               (options.on_text ? ",\"stream\":true" : ",\"stream\":false");
 		auto format = OllamaFormatJson(options);
 		if (!format.empty()) {
 			payload += "," + format;
@@ -2423,7 +2822,14 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 	}
 	auto explicit_openai_prompt_cache = OpenAIUsesExplicitPromptCache(config, options);
 	auto payload = "{\"model\":\"" + escaped_model +
-	               "\",\"messages\":" + ChatMessagesJson(prompt, options.system_prompt, explicit_openai_prompt_cache);
+	               "\",\"messages\":" + ChatMessagesJson(prompt, options, explicit_openai_prompt_cache);
+	if (options.on_text) {
+		payload += ",\"stream\":true";
+		if (config.provider != "mistral") {
+			// Mistral always reports usage at the end of a stream and does not document this field.
+			payload += ",\"stream_options\":{\"include_usage\":true}";
+		}
+	}
 	if (options.has_temperature && !ProviderOmitsSamplingParameters(config, options)) {
 		payload += ",\"temperature\":" + JsonDouble(options.temperature);
 	}
@@ -3485,7 +3891,8 @@ int64_t Utf8Length(const std::string &text) {
 }
 
 std::string LogTags(const CompletionOptions &options) {
-	return options.log_tags.empty() ? GetEnv("DUCKDB_AI_LOG_TAGS") : options.log_tags;
+	auto tags = options.log_tags.empty() ? GetEnv("DUCKDB_AI_LOG_TAGS") : options.log_tags;
+	return tags.empty() && !options.tenant.empty() ? "tenant=" + options.tenant : tags;
 }
 
 UsageEvent BaseProviderUsageEvent(const ProviderConfig &config, const CompletionOptions &options,
@@ -4406,10 +4813,19 @@ CompletionResult Complete(const std::string &prompt, const std::string &model, c
 
 namespace {
 
+//! What a failed request means for the next model of a fallback list.
+struct AttemptOutcome {
+	//! The provider failed or declined, so another model may answer. False for a problem with the call itself.
+	bool try_next = false;
+	//! The provider could not serve the request at all: an outage, a rate limit or a timeout.
+	bool unavailable = false;
+};
+
 //! The one path for every text request: build and check the payload, fetch it (or a cached copy), parse it, and
 //! record exactly one usage event whether it succeeds or fails. Cancellation is never recorded as a failure.
 CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config, CompletionOptions request_options,
-                                bool redaction, const std::function<void(const CompletionResult &)> &validate_result) {
+                                bool redaction, const std::function<void(const CompletionResult &)> &validate_result,
+                                AttemptOutcome &outcome) {
 	const bool native = request_options.function_name == "ai_provider_call" || IsDecisionProtocol(config.protocol);
 	auto endpoint = native && !request_options.api.empty() && request_options.api != "chat" ? config.base_url
 	                                                                                        : RequestEndpoint(config);
@@ -4453,9 +4869,14 @@ CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config
 		throw;
 	} catch (std::exception &ex) {
 		RecordFailedUsageEvent(config, prompt, request_options, 0, ErrorMessage(ex), retries);
+		// Budgets, request limits and size limits are InvalidInputExceptions.
+		outcome.try_next = !dynamic_cast<InvalidInputException *>(&ex);
+		outcome.unavailable = outcome.try_next && !dynamic_cast<DeadlineException *>(&ex);
 		throw;
 	}
 	if (response.status < 200 || response.status >= 300) {
+		outcome.try_next = true;
+		outcome.unavailable = IsRetryableHttpStatus(response.status);
 		auto error = ProviderErrorDetail(config, response);
 		RecordFailedUsageEvent(config, prompt, request_options, response.status, error, response.retries);
 		throw IOException("%s", error);
@@ -4463,9 +4884,13 @@ CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config
 	CompletionResult result;
 	bool parsed = false;
 	try {
+		outcome.try_next = true;
 		result = ParseCompletionResult(config, response, native);
 		parsed = true;
+		// Another model would stop at the same max_tokens.
+		outcome.try_next = result.finish_reason != "length" && result.finish_reason != "max_tokens";
 		RequireCompleteAnswer(result, native);
+		outcome.try_next = false;
 		if (validate_result) {
 			validate_result(result);
 		}
@@ -4489,6 +4914,155 @@ CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config
 	return result;
 }
 
+//! Outages in a row before calls with a fallback skip a model, and how long they skip it.
+constexpr int64_t MODEL_FAILURES_BEFORE_SKIP = 3;
+constexpr int64_t MODEL_SKIP_SECONDS = 30;
+
+struct FallbackAttempt {
+	CompletionOptions options;
+	ProviderConfig config;
+	//! Why the model cannot be called, for example a missing key.
+	std::exception_ptr config_error;
+	std::string health_key;
+};
+
+//! Calls with other time limits are tracked apart: a short deadline can fail on a model that others use without
+//! trouble.
+std::string ModelHealthKey(const FallbackAttempt &attempt) {
+	auto &options = attempt.options;
+	return ResponseCacheKeyPrefix("health", attempt.config, attempt.config.base_url, CompletionOptions()) +
+	       std::to_string(TimeoutSeconds(options)) + ":" +
+	       (options.has_deadline_ms ? std::to_string(options.deadline_ms) : "");
+}
+
+//! False while the model is skipped. After the pause one call at a time tries it again.
+bool ModelAvailable(ProviderRuntimeState &state, const std::string &key) {
+	std::lock_guard<std::mutex> lock(state.provider_control_mutex);
+	auto entry = state.model_health.find(key);
+	if (entry == state.model_health.end() || entry->second.failures < MODEL_FAILURES_BEFORE_SKIP) {
+		return true;
+	}
+	auto now = std::chrono::steady_clock::now();
+	if (now < entry->second.retry_at) {
+		return false;
+	}
+	entry->second.retry_at = now + std::chrono::seconds(MODEL_SKIP_SECONDS);
+	return true;
+}
+
+void RecordModelHealth(ProviderRuntimeState &state, const std::string &key, bool available) {
+	std::lock_guard<std::mutex> lock(state.provider_control_mutex);
+	if (available) {
+		state.model_health.erase(key);
+		return;
+	}
+	auto &health = state.model_health[key];
+	health.failures++;
+	health.retry_at = std::chrono::steady_clock::now() + std::chrono::seconds(MODEL_SKIP_SECONDS);
+}
+
+//! Send the call to the profile. Prompt, output options and limits stay; the route and what is specific to the first
+//! provider do not.
+CompletionOptions FallbackOptions(const CompletionOptions &request, const CompletionOptions &profile) {
+	auto options = ChildOperationOptions(request);
+	options.provider = profile.provider;
+	options.model = profile.model;
+	options.base_url = profile.base_url;
+	options.secret_name = profile.secret_name;
+	options.api_key = profile.api_key;
+	options.api_key_base_url = profile.api_key_base_url;
+	options.model_options = profile.model_options;
+	options.has_input_token_price_per_million = profile.has_input_token_price_per_million;
+	options.input_token_price_per_million = profile.input_token_price_per_million;
+	options.has_output_token_price_per_million = profile.has_output_token_price_per_million;
+	options.output_token_price_per_million = profile.output_token_price_per_million;
+	options.api.clear();
+	options.request_options.clear();
+	return options;
+}
+
+//! Tries the models in order until one answers. A model that keeps failing moves to the end of the list for a while, so
+//! an outage costs a few slow calls and not every call.
+CompletionResult CompleteWithFallback(const std::string &prompt, ProviderConfig config,
+                                      const CompletionOptions &request_options,
+                                      const std::function<void(const CompletionResult &)> &validate_result,
+                                      const bool &started) {
+	auto &state = RuntimeState(request_options);
+	std::vector<FallbackAttempt> attempts;
+	std::vector<FallbackAttempt> skipped;
+	auto add = [&](FallbackAttempt attempt) {
+		if (!attempt.config_error) {
+			attempt.health_key = ModelHealthKey(attempt);
+		}
+		auto available = attempt.config_error || ModelAvailable(state, attempt.health_key);
+		(available ? attempts : skipped).push_back(std::move(attempt));
+	};
+	FallbackAttempt first;
+	first.options = request_options;
+	first.config = std::move(config);
+	add(std::move(first));
+	for (auto &fallback : *request_options.fallbacks) {
+		FallbackAttempt attempt;
+		attempt.options = FallbackOptions(request_options, fallback);
+		try {
+			attempt.config = ResolveProvider(attempt.options);
+		} catch (std::exception &) {
+			attempt.config_error = std::current_exception();
+		}
+		add(std::move(attempt));
+	}
+	for (auto &attempt : skipped) {
+		attempts.push_back(std::move(attempt));
+	}
+
+	std::string errors;
+	for (idx_t i = 0; i < attempts.size(); i++) {
+		auto &attempt = attempts[i];
+		const bool last = i + 1 == attempts.size();
+		AttemptOutcome outcome;
+		try {
+			if (attempt.config_error) {
+				outcome.try_next = true;
+				std::rethrow_exception(attempt.config_error);
+			}
+			if (attempt.options.has_deadline_ms) {
+				// Leave the models that follow a fair share of the time.
+				auto now = std::chrono::steady_clock::now();
+				attempt.options.deadline =
+				    now + (request_options.deadline - now) / static_cast<int64_t>(attempts.size() - i);
+			}
+			if (!last && RetryPolicyFor(attempt.options).automatic) {
+				// The next model answers sooner than a second attempt after a pause.
+				attempt.options.has_retry_count = true;
+				attempt.options.retry_count = 0;
+			}
+			if (request_options.answered_by) {
+				*request_options.answered_by = {attempt.config.provider, attempt.config.model};
+			}
+			auto result = RunTextRequest(prompt, attempt.config, attempt.options, false, validate_result, outcome);
+			RecordModelHealth(state, attempt.health_key, true);
+			return result;
+		} catch (InterruptException &) {
+			throw;
+		} catch (std::exception &ex) {
+			if (!attempt.config_error && (outcome.try_next || outcome.unavailable)) {
+				RecordModelHealth(state, attempt.health_key, !outcome.unavailable);
+			}
+			auto stop = last || started || !outcome.try_next;
+			if (stop && errors.empty()) {
+				throw;
+			}
+			auto name = attempt.config_error ? attempt.options.secret_name
+			                                 : attempt.config.provider + "/" + attempt.config.model;
+			errors += "\n" + name + ": " + ErrorMessage(ex);
+			if (stop) {
+				throw IOException("No model answered. Each one failed:%s", errors);
+			}
+		}
+	}
+	throw InternalException("AI fallback loop exited unexpectedly");
+}
+
 } // namespace
 
 CompletionResult Complete(const std::string &prompt, const CompletionOptions &options,
@@ -4498,8 +5072,31 @@ CompletionResult Complete(const std::string &prompt, const CompletionOptions &op
 		                            options.function_name.empty() ? "ai_complete" : options.function_name);
 	}
 	auto request_options = RequestOperationOptions(options);
+	auto started = std::make_shared<bool>(false);
+	if (options.on_text) {
+		auto on_text = options.on_text;
+		request_options.on_text = [on_text, started](const std::string &text) {
+			*started = true;
+			on_text(text);
+		};
+	}
 	auto config = ResolveProvider(request_options);
-	return RunTextRequest(prompt, std::move(config), std::move(request_options), false, validate_result);
+	CompletionResult result;
+	if (request_options.fallbacks && options.function_name != "ai_provider_call" &&
+	    !IsDecisionProtocol(config.protocol)) {
+		result = CompleteWithFallback(prompt, std::move(config), request_options, validate_result, *started);
+	} else {
+		AttemptOutcome outcome;
+		if (options.answered_by) {
+			*options.answered_by = {config.provider, config.model};
+		}
+		result = RunTextRequest(prompt, std::move(config), std::move(request_options), false, validate_result, outcome);
+	}
+	if (options.on_text && !*started && !result.text.empty()) {
+		// A cached answer, or a server that does not stream.
+		options.on_text(result.text);
+	}
+	return result;
 }
 
 CompletionResult Redact(const std::string &text, const CompletionOptions &options) {
@@ -4512,7 +5109,8 @@ CompletionResult Redact(const std::string &text, const CompletionOptions &option
 		throw InvalidInputException("AI provider \"%s\" does not support dedicated Privacy Filter redaction.",
 		                            config.provider);
 	}
-	return RunTextRequest(text, std::move(config), std::move(request_options), true, {});
+	AttemptOutcome outcome;
+	return RunTextRequest(text, std::move(config), std::move(request_options), true, {}, outcome);
 }
 
 std::string BuildEmbeddingRequestJson(const std::string &input, const std::string &model, const std::string &provider) {
@@ -4776,10 +5374,11 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 		}
 	}
 	// Complete every owned input before waiting. Two chunks can overlap in opposite orders.
+	auto wait_options = waiters.empty() ? options : RequestOperationOptions(options);
 	for (auto row : waiters) {
 		HttpResponse cached;
 		try {
-			cached = lookup_for(row).Wait(options);
+			cached = lookup_for(row).Wait(wait_options);
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
@@ -5051,6 +5650,14 @@ std::string ControlPlaneRequest(const std::string &path, const std::string &payl
 	return response.body;
 }
 
+RequestCancelScope::RequestCancelScope(const std::atomic<bool> &cancelled) {
+	request_cancelled = &cancelled;
+}
+
+RequestCancelScope::~RequestCancelScope() {
+	request_cancelled = nullptr;
+}
+
 void InitializeProviderRuntime() {
 	EnsureCurlGlobalInit();
 }
@@ -5111,6 +5718,31 @@ UsageBufferStats UsageStats() {
 
 UsageBufferStats UsageStats(ClientContext &context) {
 	return SnapshotUsageStats(RuntimeState(context));
+}
+
+std::vector<TenantStats> GetTenantStats(ClientContext &context) {
+	auto &runtime = RuntimeState(context);
+	std::map<std::string, TenantStats> tenants;
+	{
+		std::lock_guard<std::mutex> lock(runtime.provider_control_mutex);
+		for (auto &entry : runtime.tenant_requests) {
+			auto &stats = tenants[entry.first];
+			stats.requests = entry.second.total;
+			stats.active_requests = static_cast<uint64_t>(std::max<int64_t>(0, entry.second.active));
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lock(runtime.spend_mutex);
+		for (auto &entry : runtime.tenant_spend) {
+			tenants[entry.first].spend = entry.second;
+		}
+	}
+	std::vector<TenantStats> result;
+	for (auto &entry : tenants) {
+		entry.second.tenant = entry.first;
+		result.push_back(std::move(entry.second));
+	}
+	return result;
 }
 
 SpendStats GetSpendStats(ClientContext &context) {

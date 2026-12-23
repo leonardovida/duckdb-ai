@@ -9,6 +9,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ### Highlights
 
+- `ai_chat()` answers a stored conversation with separate user and assistant turns, and `ai_chat_stream()` returns the answer while the model writes it. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
+- Customer-facing applications can limit the time of each call with `deadline_ms`, name `fallback` models, and set budgets and request limits for each customer with `tenant`. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
 - `ai_enrich()` runs any row function over a table and saves the results. Later runs call the model only for new, changed or failed rows. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 - Calls recover from brief provider failures by default, so one temporary HTTP 503 no longer stops a job. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 - `ai_usage()` attributes usage to an application, job or customer through `tags`. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
@@ -21,6 +23,14 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ### Features
 
+- `ai_chat()` accepts a list of messages with the fields `role` and `content`: [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
+  - Text that a user writes cannot appear as a turn of the assistant, and system messages are accepted only before the first turn.
+  - Providers can reuse earlier turns from their prompt cache. `prompt_cache := true` adds the cache marker that Anthropic requires.
+- `ai_chat_stream()` returns one row for each piece of text. An application that runs DuckDB in its own process can display the first words before the answer is complete. The DuckDB shell and Quack servers return all rows at the end. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
+- `deadline_ms` limits one model call in milliseconds, including waiting, retries and fallback models. Unlike `max_execution_time`, it follows `on_error` and `return_result`. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
+- `fallback` names external models or secrets to use when a model is unavailable, too slow or declines to answer. A model that fails three times in a row is tried last, with one new attempt every 30 seconds. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
+- `tenant` gives each customer separate request slots, cached answers and usage tags. `tenant_budget_usd` and `tenant_max_concurrent_requests` set the limits, and `ai_tenants()` reports requests, cost and rejections. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
+- A guide describes a customer chatbot with conversation history, search with sources, limits for each customer and streamed answers. [#162](https://github.com/leonardovida/duckdb-ai/pull/162)
 - `ai_enrich()` supports 20 tasks, from `classify` to `embed`: [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
   - `dry_run` reports the number of calls without sending anything, and `max_calls` stops a run that would exceed it.
   - Identical texts are sent once. Results are saved during the run, so an interrupted run continues where it stopped.
