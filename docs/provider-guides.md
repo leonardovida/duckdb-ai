@@ -536,15 +536,23 @@ For `response_schema := ...`, the extension sends Anthropic's
 `output_config.format` JSON Schema request shape. Claude is configured for
 completion calls; embeddings are not configured for this provider.
 
-The default model is `claude-haiku-5-5`. Set `model := 'claude-fable-5-1'`,
-`claude-opus-5-5`, or `claude-sonnet-5-5` for larger models, or
-`claude-haiku-4-5` to keep the previous default. The 5.x models reject
-non-default sampling parameters, so the extension omits `temperature` for them.
-Haiku 5.5, Fable 5.1 and Opus 5.5 use adaptive thinking by default, and Haiku
-5.5's tokenizer counts about 30% more tokens than Haiku 4.5 for the same text. Increase `max_tokens` when the requested answer needs
-room for both thinking and visible text. Built-in estimates use standard text
-rates and model-specific cache-read prices; long-context and other service
-charges require separate accounting.
+The default model is `claude-haiku-5-5`. Set `model := 'claude-opus-5-6'`,
+`claude-sonnet-5-6` or `claude-fable-5-2` for larger models, or
+`claude-haiku-4-5` to keep the previous default. Claude 4.7 and later reject
+sampling parameters, so the extension omits `temperature` for them, also when
+another provider serves the model.
+
+The 5.x models think before they answer, and that counts towards `max_tokens`.
+The default limit is 16,000 tokens for Claude 4.7 and later, and 4,096 for
+earlier models. Raise `max_tokens` if a call reports that the limit was reached.
+Claude 4.7 and later also count about 30% more tokens for the same text.
+
+Claude can decline a request. The call then fails with
+`AI provider declined to answer (refusal)`, and the tokens still appear in
+`ai_usage()`.
+
+Built-in estimates use standard text rates and model-specific cache-read
+prices; long-context and other service charges require separate accounting.
 
 ## Gemini
 

@@ -32,9 +32,20 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 - Parallel requests could crash the process, because threads shared network connections in a way that libcurl does not support. Each worker thread now keeps its own connections. [#156](https://github.com/leonardovida/duckdb-ai/pull/156)
 - Most parallel requests opened a new connection. Requests now reuse connections, which avoids a new TLS handshake for each call. [#156](https://github.com/leonardovida/duckdb-ai/pull/156)
+- An answer that a provider declined, filtered, cut off at the context window or marked as not matching the schema was returned as a normal result, for example half a sentence or an empty string. These calls now report an error, and `ai_usage()` keeps their token counts. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
+- `ai_embed()` failed on more than 10 rows with DashScope, 96 with Cohere, and 100 with Gemini or Cloudflare, because requests held up to 512 texts. Requests now respect these limits. A request that another provider rejects for its number of texts is split. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
+- `temperature` was sent to Claude Opus 4.7, 4.8, 5 and 5.6, Sonnet 5.6 and Fable 5, which reject it with HTTP 400. It is now omitted for Claude 4.7 and later, whichever provider serves the model. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
+- Eleven current Claude models, Gemini Helium and dated model names such as `claude-haiku-4-5-20251001` had no built-in price. Their calls showed no estimated cost, and `duckdb_ai_budget_usd` rejected them. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
+- Requests larger than 1 MB could wait an additional second before the body was sent. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
+
+### Performance
+
+- Provider responses can be compressed in transit, which mainly shortens the download of embeddings. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
 
 ### Compatibility
 
+- Calls that previously returned a declined or cut-off answer now fail. Use `on_error := 'null'` or `return_result := true` where one row must not stop a query. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
+- The default output limit for Claude 4.7 and later is 16,000 tokens instead of 4,096, because thinking counts towards it. Set `max_tokens` to keep the previous limit. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
 - A failing call can take several seconds longer and can use up to three requests. A provider may charge for a failed request. An explicit `retry_count`, `duckdb_ai_retry_count` or `DUCKDB_AI_RETRY_COUNT` keeps its previous meaning. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 - `ai_usage()` has one additional column, in the last position. An `INSERT` from `SELECT *` into an existing table fails until the column is added. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 

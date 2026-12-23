@@ -1516,6 +1516,13 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 			}
 			header_list = appended_headers;
 		}
+		// Above 1 MB curl first asks for permission to send the body, and waits a second when a server does not reply.
+		auto without_expect = curl_slist_append(header_list, "Expect:");
+		if (!without_expect) {
+			curl_slist_free_all(header_list);
+			throw OutOfMemoryException("Could not allocate AI provider request headers");
+		}
+		header_list = without_expect;
 
 		curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
 		if (get_request) {
@@ -1538,6 +1545,10 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_seconds);
 		curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, connect_timeout_seconds);
 		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+		// Embedding responses are large and compress well. An empty string offers every encoding curl was built with.
+		curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");
+		// A slow model sends nothing for minutes, long enough for a NAT gateway to forget an idle connection.
+		curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
 		curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
 		curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 0L);
 		curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
@@ -2189,8 +2200,8 @@ bool GeminiOmitsSamplingParameters(const ProviderConfig &config) {
 	} else {
 		return false;
 	}
-	return StartsWith(model, "gemini-4-") || model == "gemini-3.8-flash" || model == "gemini-3.7-flash" ||
-	       model == "gemini-3.6-flash" || model == "gemini-3.5-flash-lite";
+	return StartsWith(model, "gemini-4-") || model == "gemini-helium" || model == "gemini-3.8-flash" ||
+	       model == "gemini-3.7-flash" || model == "gemini-3.6-flash" || model == "gemini-3.5-flash-lite";
 }
 
 bool OpenAIUsesFivePercentCache(const std::string &model) {
@@ -2220,28 +2231,50 @@ bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const Completio
 	return true;
 }
 
-bool AnthropicOmitsSamplingParameters(const ProviderConfig &config) {
-	return config.protocol == "anthropic_messages" &&
-	       (config.model == "claude-fable-5-1" || config.model == "claude-fable-5-2" ||
-	        config.model == "claude-mythos-5-2" || config.model == "claude-opus-5-5" ||
-	        config.model == "claude-sonnet-5-5" || config.model == "claude-haiku-5-5" ||
-	        config.model == "claude-sonnet-5");
-}
-
-bool DatabricksOmitsSamplingParameters(const ProviderConfig &config) {
-	if (config.provider != "databricks") {
+//! Claude 4.7 and later reject temperature, top_p and top_k with HTTP 400, whichever provider serves the model. Reading
+//! the version from the name covers prefixes such as "anthropic/" and models released after this extension.
+bool ClaudeRejectsSamplingParameters(const std::string &model) {
+	auto name = LowerAscii(model);
+	auto start = name.find("claude-");
+	if (start == std::string::npos) {
 		return false;
 	}
-	auto model = LowerAscii(config.model);
-	return EndsWith(model, "claude-sonnet-5") || EndsWith(model, "claude-opus-5") ||
-	       EndsWith(model, "claude-sonnet-5-5") || EndsWith(model, "claude-opus-5-5") ||
-	       EndsWith(model, "claude-haiku-5-5") || EndsWith(model, "claude-fable-5-1") ||
-	       EndsWith(model, "claude-fable-5-2") || EndsWith(model, "claude-mythos-5-2");
+	name = name.substr(start + 7);
+	bool versioned = false;
+	for (auto family : {"opus-", "sonnet-", "haiku-", "fable-", "mythos-"}) {
+		if (StartsWith(name, family)) {
+			name = name.substr(std::strlen(family));
+			versioned = true;
+			break;
+		}
+	}
+	if (!versioned) {
+		// Claude 3 and earlier put the version first, as in claude-3-5-sonnet.
+		return false;
+	}
+	auto read_number = [&](size_t &pos) {
+		int number = 0;
+		size_t digits = 0;
+		while (pos + digits < name.size() && std::isdigit(static_cast<unsigned char>(name[pos + digits]))) {
+			number = digits < 3 ? number * 10 + (name[pos + digits] - '0') : number;
+			digits++;
+		}
+		pos += digits;
+		// A longer run of digits is a release date, as in claude-opus-4-20250514.
+		return digits == 0 ? -1 : digits > 2 ? 0 : number;
+	};
+	size_t pos = 0;
+	auto major = read_number(pos);
+	if (major < 0) {
+		return true;
+	}
+	auto minor = pos < name.size() && (name[pos] == '-' || name[pos] == '.') ? read_number(++pos) : 0;
+	return major > 4 || (major == 4 && minor > 6);
 }
 
 bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
-	return GeminiOmitsSamplingParameters(config) || DatabricksOmitsSamplingParameters(config) ||
-	       OpenAIOmitsSamplingParameters(config, options) || AnthropicOmitsSamplingParameters(config);
+	return GeminiOmitsSamplingParameters(config) || OpenAIOmitsSamplingParameters(config, options) ||
+	       ClaudeRejectsSamplingParameters(config.model);
 }
 
 void ValidateProviderResponseFormat(const ProviderConfig &config, const CompletionOptions &options) {
@@ -2286,7 +2319,10 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 			throw InvalidInputException(
 			    "AI option \"response_schema\" must be provided when response_format is json_schema");
 		}
-		auto max_tokens = options.has_max_tokens ? options.max_tokens : 4096;
+		// The API requires a limit. Newer Claude models think by default and that counts towards it, so a small one
+		// can end the request before the answer. Older models have lower maximums.
+		auto default_max_tokens = ClaudeRejectsSamplingParameters(config.model) ? 16000 : 4096;
+		auto max_tokens = options.has_max_tokens ? options.max_tokens : default_max_tokens;
 		auto payload = "{\"model\":\"" + escaped_model + "\",\"max_tokens\":" + std::to_string(max_tokens);
 		if (!options.system_prompt.empty()) {
 			if (PromptCacheEnabled(options)) {
@@ -2427,7 +2463,7 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 		    lower_name == "token" || lower_name == "password" || lower_name == "clientsecret") {
 			throw InvalidInputException("Credentials belong in a DuckDB secret or environment variable");
 		}
-		if (!native && AnthropicOmitsSamplingParameters(config) && (name == "top_p" || name == "top_k")) {
+		if (!native && ClaudeRejectsSamplingParameters(config.model) && (name == "top_p" || name == "top_k")) {
 			throw InvalidInputException("Anthropic model %s does not support %s", config.model, name);
 		}
 		if (!native && config.provider == "openai" && OpenAIOmitsSamplingParameters(config, options) &&
@@ -2803,18 +2839,42 @@ bool ExtractMessageContentText(duckdb_yyjson::yyjson_val *message, std::string &
 	return true;
 }
 
-//! Whether the provider cut the response at the token limit: Anthropic reports "max_tokens", Ollama and
-//! OpenAI-compatible APIs report "length".
-bool ResponseStoppedAtTokenLimit(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
+//! Why the provider ended the response, in its own words.
+std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
 	std::string reason;
 	if (config.protocol == "anthropic_messages") {
-		return YyjsonDirectString(root, "stop_reason", reason) && reason == "max_tokens";
+		YyjsonDirectString(root, "stop_reason", reason);
+	} else if (config.protocol == "ollama_chat") {
+		YyjsonDirectString(root, "done_reason", reason);
+	} else {
+		YyjsonDirectString(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "finish_reason", reason);
 	}
-	if (config.protocol == "ollama_chat") {
-		return YyjsonDirectString(root, "done_reason", reason) && reason == "length";
+	return reason;
+}
+
+//! The error for a response that ended before a usable answer, or an empty string. Such a response can still hold
+//! text: the start of an answer that was cut off, declined halfway, or that does not match the schema.
+std::string IncompleteAnswerError(const std::string &reason) {
+	// Ollama and OpenAI-compatible APIs report "length"; Anthropic reports "max_tokens".
+	if (reason == "length" || reason == "max_tokens") {
+		return "AI provider response stopped because max_tokens was reached; raise max_tokens or request a shorter "
+		       "response";
 	}
-	auto first_choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
-	return YyjsonDirectString(first_choice, "finish_reason", reason) && reason == "length";
+	if (reason == "model_context_window_exceeded") {
+		return "AI provider response stopped because the model's context window is full; shorten the input";
+	}
+	// Gemini adds a detail, as in "content_filter: SAFETY".
+	if (reason == "refusal" || StartsWith(reason, "content_filter")) {
+		return "AI provider declined to answer (" + reason + "); change the prompt or use another model";
+	}
+	if (reason == "schema_enforcement_failed") {
+		return "AI provider response does not match response_schema; try again or simplify the schema";
+	}
+	if (reason == "reasoning_only") {
+		return "AI provider response contained only reasoning and no answer; raise max_tokens or lower the model's "
+		       "reasoning effort";
+	}
+	return "";
 }
 
 std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root,
@@ -2861,9 +2921,9 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 			return value;
 		}
 	}
-	if (root && ResponseStoppedAtTokenLimit(config, root)) {
-		// Nothing but reasoning fit in the token limit. Return no text so the caller reports the limit and keeps
-		// the token counts, instead of failing here as an unreadable response.
+	if (root && !IncompleteAnswerError(ResponseStopReason(config, root)).empty()) {
+		// Declined, or nothing but reasoning fit in the token limit. Return no text so the caller reports the reason
+		// and keeps the token counts, instead of failing here as an unreadable response.
 		return std::string();
 	}
 	throw IOException("AI provider response did not contain a supported completion text field: %s",
@@ -3186,20 +3246,14 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	return result;
 }
 
-//! A reply cut off by the output limit, or one that holds only reasoning, has no usable answer. It is reported as an
-//! error after parsing so the usage event keeps the tokens the provider charged for.
+//! Reported as an error after parsing so the usage event keeps the tokens the provider charged for.
 void RequireCompleteAnswer(const CompletionResult &result, bool native) {
 	if (native) {
 		return;
 	}
-	// OpenAI-compatible APIs and Ollama report "length"; Anthropic reports "max_tokens".
-	if (result.finish_reason == "length" || result.finish_reason == "max_tokens") {
-		throw IOException("AI provider response stopped because max_tokens was reached; raise max_tokens or request a "
-		                  "shorter response");
-	}
-	if (result.finish_reason == "reasoning_only") {
-		throw IOException("AI provider response contained only reasoning and no answer; raise max_tokens or lower the "
-		                  "model's reasoning effort");
+	auto error = IncompleteAnswerError(result.finish_reason);
+	if (!error.empty()) {
+		throw IOException("%s", error);
 	}
 }
 
@@ -3212,6 +3266,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	auto input_price = options.input_token_price_per_million;
 	auto has_output_price = options.has_output_token_price_per_million;
 	auto output_price = options.output_token_price_per_million;
+	auto model = LowerAscii(WithoutSnapshotDate(config.model));
 	if (BuiltinModelPricingEnabled(options)) {
 		ModelPrice price;
 		auto operation = (config.protocol == "openai_decisions" || config.protocol == "gemini_decisions")
@@ -3223,8 +3278,7 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 		}
 		if (TryFindBuiltinModelPrice(config.provider, config.model, operation, price)) {
 			// Long-context rates apply to the whole request. Leave explicit per-call prices untouched.
-			if (config.provider == "openai" && OpenAIExplicitCacheModel(LowerAscii(config.model)) &&
-			    result.prompt_tokens > 272000) {
+			if (config.provider == "openai" && OpenAIExplicitCacheModel(model) && result.prompt_tokens > 272000) {
 				price.input_token_price_per_million *= 2;
 				price.output_token_price_per_million *= 1.5;
 			}
@@ -3257,14 +3311,14 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	        ? result.prompt_tokens
 	        : std::max<int64_t>(0, std::max<int64_t>(0, result.prompt_tokens - cached_prompt_tokens) -
 	                                   cache_creation_prompt_tokens);
-	auto model = LowerAscii(config.model);
 	auto cached_input_multiplier = config.protocol == "anthropic_messages" ? 0.1 : 0.5;
-	if (config.provider == "anthropic" &&
-	    (model == "claude-fable-5-1" || model == "claude-fable-5-2" || model == "claude-mythos-5-2")) {
+	if (config.provider == "anthropic" && (model == "claude-fable-5-1" || model == "claude-fable-5-2" ||
+	                                       model == "claude-mythos-5-1" || model == "claude-mythos-5-2")) {
 		cached_input_multiplier = 0.025;
-	} else if (config.provider == "anthropic" && (model == "claude-opus-5-5" || model == "claude-sonnet-5-5")) {
+	} else if (config.provider == "anthropic" && (model == "claude-opus-5-5" || model == "claude-opus-5-6" ||
+	                                              model == "claude-sonnet-5-5" || model == "claude-sonnet-5-6")) {
 		cached_input_multiplier = 0.05;
-	} else if (config.provider == "gemini" && StartsWith(model, "gemini-4-")) {
+	} else if (config.provider == "gemini" && (StartsWith(model, "gemini-4-") || model == "gemini-helium")) {
 		cached_input_multiplier = 0.05;
 	} else if (config.provider == "minimax" && model == "minimax-m4") {
 		cached_input_multiplier = 0.0625;
@@ -3884,9 +3938,17 @@ bool IsEmbeddingBatchTooLarge(long status, const std::string &error) {
 		return true;
 	}
 	auto message = LowerAscii(error);
-	return message.find("payload too large") != std::string::npos ||
-	       message.find("request too large") != std::string::npos ||
-	       message.find("maximum context") != std::string::npos;
+	auto mentions = [&](std::initializer_list<const char *> phrases) {
+		return std::any_of(phrases.begin(), phrases.end(),
+		                   [&](const char *phrase) { return message.find(phrase) != std::string::npos; });
+	};
+	if (mentions({"payload too large", "request too large", "maximum context"})) {
+		return true;
+	}
+	// Providers word this limit differently. A 429 can also say "too many tokens", but there splitting does not help.
+	return (status == 400 || status == 422) &&
+	       mentions({"batch size", "in one batch", "split into more batches", "too many inputs", "too many texts",
+	                 "too many tokens", "tokens per request", "number of inputs", "maxitems"});
 }
 
 std::vector<EmbeddingResult> EmbedBatchRequest(const ProviderConfig &config, const std::string &endpoint,
@@ -4150,6 +4212,15 @@ ProviderCapabilities ProviderLimits(const ProviderConfig &config, const Completi
 		capabilities.max_batch_inputs = 128;
 		capabilities.max_batch_tokens = 32768;
 		capabilities.max_request_bytes = 4LL * 1024 * 1024;
+	} else if (config.protocol == "openai_embeddings") {
+		// Documented maximum number of texts per embedding request.
+		if (config.provider == "dashscope") {
+			capabilities.max_batch_inputs = 10;
+		} else if (config.provider == "cohere") {
+			capabilities.max_batch_inputs = 96;
+		} else if (config.provider == "gemini" || config.provider == "cloudflare") {
+			capabilities.max_batch_inputs = 100;
+		}
 	}
 	if (!options.model_options.empty()) {
 		std::string error;

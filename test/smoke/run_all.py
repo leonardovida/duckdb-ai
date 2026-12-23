@@ -57,6 +57,7 @@ SUITES = [
     "quack_server",
     "otlp",
     "accuracy_gate",
+    "provider_rules",
 ]
 # These drive several connections of one database through the C API.
 LIBRARY_SUITES = {"evals", "batch_cache", "spend", "reliability", "usage_tags", "enrich"}

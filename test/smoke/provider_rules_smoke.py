@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Provider rules that a call must respect: unusable answers, embedding batch limits and transfer settings."""
+
+import argparse
+import gzip
+import json
+import os
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LIMITS = {"dashscope": 10, "cohere": 96, "gemini": 100, "cloudflare": 100, "openai": 512}
+
+
+class Mock:
+    def __init__(self):
+        self.reply = None
+        self.batch_limit = None
+        self.requests = []
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                owner.requests.append((body, dict(self.headers)))
+                status, payload = 200, owner.reply
+                if self.path.endswith("/embeddings"):
+                    texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
+                    status, payload = owner.embed(texts)
+                data = json.dumps(payload).encode()
+                self.send_response(status)
+                if "gzip" in self.headers.get("Accept-Encoding", ""):
+                    data = gzip.compress(data)
+                    self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def embed(self, texts):
+        if self.batch_limit and len(texts) > self.batch_limit[0]:
+            return self.batch_limit[1], {"error": {"message": self.batch_limit[2]}}
+        return 200, {"data": [{"index": i, "embedding": [float(text), 1.0]} for i, text in enumerate(texts)]}
+
+
+def main(duckdb):
+    mock = Mock()
+
+    def run(sql, provider):
+        mock.requests.clear()
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", provider.upper()))}
+        env.update(DUCKDB_AGENT_MODE="0")
+        env.update({f"{provider.upper()}_API_KEY": "mock-key-1234", f"{provider.upper()}_BASE_URL": mock.url})
+        setup = f"SET duckdb_ai_provider = '{provider}'; SET duckdb_ai_retry_count = 0; SET duckdb_ai_use_builtin_model_prices = true;"
+        result = subprocess.run(
+            [str(duckdb), "-init", os.devnull, "-batch", "-bail", "-jsonlines"],
+            input=setup + sql,
+            env=env,
+            text=True,
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def answer(provider, text, reason, **extra):
+        if provider == "anthropic":
+            content = [{"type": "text", "text": text}] if text else []
+            usage = {"input_tokens": 7, "output_tokens": 3}
+            mock.reply = {"content": content, "stop_reason": reason, "usage": usage, **extra}
+        else:
+            usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+            mock.reply = {"choices": [{"message": {"content": text}, "finish_reason": reason}], "usage": usage}
+        query = "CREATE TABLE t AS SELECT ai_complete('hi', return_result := true) AS r;"
+        return run(query + "SELECT r.value AS value, r.error AS error, total_tokens FROM t, ai_usage();", provider)[0]
+
+    # Text from an answer that was declined, cut off or does not match the schema must never look like a result.
+    for provider, reason, message in [
+        ("anthropic", "refusal", "declined to answer (refusal)"),
+        ("anthropic", "max_tokens", "max_tokens was reached"),
+        ("anthropic", "model_context_window_exceeded", "context window is full"),
+        ("anthropic", "schema_enforcement_failed", "does not match response_schema"),
+        ("openai", "content_filter", "declined to answer (content_filter)"),
+        ("openai", "content_filter: SAFETY", "declined to answer (content_filter: SAFETY)"),
+        ("openai", "length", "max_tokens was reached"),
+    ]:
+        for text in ("The first half", "", None):
+            row = answer(provider, text, reason)
+            assert row["value"] is None and message in row["error"], (reason, text, row)
+            # The provider charged for it.
+            assert row["total_tokens"] == 10, (reason, text, row)
+    for provider, reason in (("anthropic", "end_turn"), ("anthropic", "stop_sequence"), ("openai", "stop")):
+        assert answer(provider, "Done", reason)["value"] == "Done", reason
+
+    # Each provider's documented maximum number of texts per embedding request.
+    embed = "SELECT count(*) AS n FROM (SELECT i, ai_embed(i::VARCHAR) AS v FROM range({}) t(i)) WHERE v[1] = i;"
+    for provider, limit in LIMITS.items():
+        rows = run(embed.format(limit + 5), provider)
+        sizes = [len(b["input"]) if isinstance(b["input"], list) else 1 for b, _ in mock.requests]
+        assert rows == [{"n": limit + 5}] and sorted(sizes) == [5, limit], (provider, rows, sizes)
+
+    # A gateway with an unknown limit: the rejected request is split, but only when its size is the problem.
+    for limit, status, message in [
+        (10, 400, "Value error, batch size is invalid, it should not be larger than 10"),
+        (30, 400, "BatchEmbedContentsRequest.requests: at most 30 requests can be in one batch"),
+        (7, 422, "Too many inputs in request"),
+    ]:
+        mock.batch_limit = (limit, status, message)
+        assert run(embed.format(64), "openai") == [{"n": 64}], message
+    mock.batch_limit = (0, 429, "Too many tokens, please slow down")
+    rows = run("CREATE TABLE t AS SELECT ai_embed(i::VARCHAR, on_error := 'null') AS v FROM range(64) t(i);", "openai")
+    assert len(mock.requests) == 1, len(mock.requests)
+    mock.batch_limit = None
+
+    # A dated snapshot costs the same as its model. Cache reads have a price per model.
+    usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1000000}
+    for model, cost in (
+        ("claude-haiku-4-5-20251001", 0.1),
+        ("claude-opus-5-6", 0.2),
+        ("claude-opus-5-6-20261223", 0.2),
+        ("claude-sonnet-5-6", 0.1),
+    ):
+        mock.reply = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": usage}
+        query = f"CREATE TABLE t AS SELECT ai_complete('hi', model := '{model}');"
+        row = run(query + "SELECT round(estimated_cost_usd, 6) AS cost FROM ai_usage();", "anthropic")[0]
+        assert row["cost"] == cost, (model, row)
+
+    # A large body is sent at once, instead of after a second of waiting for permission.
+    mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    assert run("SELECT ai_complete(repeat('a', 1500000)) AS r;", "openai") == [{"r": "ok"}]
+    assert "Expect" not in mock.requests[0][1], mock.requests[0][1]
+    print("Provider rules smoke passed")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--duckdb", type=Path, default=ROOT / "build/release/duckdb")
+    main(parser.parse_args().duckdb)
