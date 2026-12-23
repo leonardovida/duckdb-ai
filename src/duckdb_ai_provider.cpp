@@ -5374,10 +5374,11 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 		}
 	}
 	// Complete every owned input before waiting. Two chunks can overlap in opposite orders.
+	auto wait_options = waiters.empty() ? options : RequestOperationOptions(options);
 	for (auto row : waiters) {
 		HttpResponse cached;
 		try {
-			cached = lookup_for(row).Wait(options);
+			cached = lookup_for(row).Wait(wait_options);
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
