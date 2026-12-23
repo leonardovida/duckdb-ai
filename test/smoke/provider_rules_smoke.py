@@ -126,7 +126,12 @@ def main(duckdb):
 
     # A dated snapshot costs the same as its model. Cache reads have a price per model.
     usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1000000}
-    for model, cost in (("claude-haiku-4-5-20251001", 0.1), ("claude-opus-5-6", 0.2), ("claude-sonnet-5-6", 0.1)):
+    for model, cost in (
+        ("claude-haiku-4-5-20251001", 0.1),
+        ("claude-opus-5-6", 0.2),
+        ("claude-opus-5-6-20261223", 0.2),
+        ("claude-sonnet-5-6", 0.1),
+    ):
         mock.reply = {"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": usage}
         query = f"CREATE TABLE t AS SELECT ai_complete('hi', model := '{model}');"
         row = run(query + "SELECT round(estimated_cost_usd, 6) AS cost FROM ai_usage();", "anthropic")[0]
