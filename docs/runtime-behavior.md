@@ -255,7 +255,7 @@ distinct request batches, plus bounded-buffer drop counters.
 
 `timeout_seconds` limits one HTTP request. A call can take longer, because it can
 wait for a free request slot and retry. `deadline_ms` limits the whole call
-(available after 0.12.0):
+(available from 0.13.0):
 
 ```sql
 SELECT ai_complete('Where is my order?', deadline_ms := 8000, on_error := 'null');
@@ -274,8 +274,8 @@ Set it for a connection or for all with `duckdb_ai_deadline_ms`, or with the
 
 ## Fallback models
 
-`fallback` names the models to try when the first one fails (available after
-0.12.0). Each name is an
+`fallback` names the models to try when the first one fails (available from
+0.13.0). Each name is an
 [external model](functions.md#create-external-model-and-ai_models) or a secret:
 
 ```sql

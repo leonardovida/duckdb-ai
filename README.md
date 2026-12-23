@@ -88,7 +88,7 @@ provider (from 0.12.0). See [troubleshooting](docs/troubleshooting.md) for commo
 ## Choose a workflow
 
 **Labeling a whole table?** `ai_enrich` saves one result per row. Run it again
-and it calls the model only for new, changed or failed rows (after 0.12.0):
+and it calls the model only for new, changed or failed rows (from 0.13.0):
 
 ```sql
 FROM ai_enrich('tickets', key := 'id', input := 'message',

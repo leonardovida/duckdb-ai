@@ -150,7 +150,7 @@ Decide first whether the SQL is for a pipeline, an application or a dashboard.
 model call in a view that a dashboard refreshes.
 
 For more than a handful of rows, prefer
-[`ai_enrich`](functions.md#ai_enrichsource-) (after 0.12.0) over a query with a
+[`ai_enrich`](functions.md#ai_enrichsource-) (from 0.13.0) over a query with a
 row function. Follow these steps:
 
 1. Run it with `dry_run := true` and report `calls` and `text_cost_usd_estimate`
@@ -162,7 +162,7 @@ row function. Follow these steps:
    without asking. Both can send every row again.
 
 - For an application, set `deadline_ms`, `tenant` and `fallback` instead of
-  writing retry loops, and use `ai_chat` for a conversation (after 0.12.0). Start
+  writing retry loops, and use `ai_chat` for a conversation (from 0.13.0). Start
   from [the chatbot guide](cookbooks/customer-chat.md). Never join chat turns into
   one prompt string.
 - Model functions run once per input row. Bound the input in a subquery, for

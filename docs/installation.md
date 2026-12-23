@@ -65,6 +65,7 @@ ORDER BY function_name;
 | [Typed pipeline results](functions.md#pipeline-results) and `ai_model_catalog()` | 0.10.0 |
 | [Automatic model selection](cookbooks/automatic-evals.md), [trace workflows](cookbooks/trace-evaluations.md) and [decision planning](cookbooks/batch-planning.md) | 0.11.0 |
 | [`ai_config()`](functions.md#ai_config) and suggestions in error messages | 0.12.0 |
+| [`ai_enrich()`](functions.md#ai_enrichsource-), [`ai_chat()`](functions.md#ai_chatmessages-model-provider), [`fallback`](runtime-behavior.md#fallback-models) and [limits per customer](functions.md#ai_tenants) | 0.13.0 |
 
 ## Upgrade the community package
 
@@ -90,9 +91,9 @@ development headers. This builds a separate DuckDB CLI with `ai` linked in.
 It leaves your system CLI and Python package unchanged.
 
 ```sh
-git clone --branch v0.12.0 --recurse-submodules \
-  https://github.com/leonardovida/duckdb-ai.git duckdb-ai-v0.12.0
-cd duckdb-ai-v0.12.0
+git clone --branch v0.13.0 --recurse-submodules \
+  https://github.com/leonardovida/duckdb-ai.git duckdb-ai-v0.13.0
+cd duckdb-ai-v0.13.0
 GEN=ninja make release
 ./build/release/duckdb
 ```
@@ -105,8 +106,8 @@ SELECT version() AS duckdb, extension_version AS ai
 FROM duckdb_extensions() WHERE extension_name = 'ai';
 ```
 
-The [v0.12.0 source](https://github.com/leonardovida/duckdb-ai/releases/tag/v0.12.0)
-pins DuckDB 2.0.0. Expect `v2.0.0` and `0.12.0`. Keep both submodules at
+The [v0.13.0 source](https://github.com/leonardovida/duckdb-ai/releases/tag/v0.13.0)
+pins DuckDB 2.0.0. Expect `v2.0.0` and `0.13.0`. Keep both submodules at
 the revisions recorded in the release. For development checks, see
 [Contributing](https://github.com/leonardovida/duckdb-ai/blob/main/CONTRIBUTING.md).
 

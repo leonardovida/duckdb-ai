@@ -10,7 +10,7 @@ keywords: ["DuckDB chatbot", "customer-facing chat", "LLM streaming SQL", "RAG i
 This guide is for a backend that answers many customers, with DuckDB inside the
 backend process. It keeps the conversations in a table, searches the documents
 of one customer and answers with sources. A slow or broken provider costs a few
-seconds and not the answer. It needs a version after 0.12.0.
+seconds and not the answer. It needs 0.13.0 or later.
 
 The SQL uses named parameters such as `$tenant`. Pass user text and customer IDs
 only as parameters. Do not build SQL from them.
