@@ -621,7 +621,7 @@ Result: `VARCHAR`
 Description: Answers a conversation. `messages` is a list of STRUCT values with
 the fields `role` and `content`, in order. Each turn is sent with its own role,
 so text that a user writes cannot pass as an answer of the assistant. Other
-fields are ignored. Available after 0.12.0.
+fields are ignored. Available from 0.13.0.
 
 Example:
 
@@ -654,7 +654,7 @@ Result: `VARCHAR`
 
 Description: Answers one conversation and returns the text in pieces while the
 model writes it. Use it when your application shows the text to a person.
-Everywhere else, use `ai_chat`. Available after 0.12.0.
+Everywhere else, use `ai_chat`. Available from 0.13.0.
 
 Example:
 
@@ -2211,7 +2211,7 @@ clients or a locked configuration.
 #### `ai_tenants()`
 
 Description: Returns one row per customer for calls that set `tenant`. Available
-after 0.12.0.
+from 0.13.0.
 
 Example:
 
@@ -2680,9 +2680,9 @@ not from direct API key arguments.
 | `base_url` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider or gateway base URL override. |
 | `timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP timeout. Must be greater than 0. |
 | `connect_timeout_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | HTTP connection timeout from 1 to 31536000 seconds. It must be less than or equal to the total timeout when a provider call runs. |
-| `deadline_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Most milliseconds that one model call can take, with waiting, retries and fallback models. From 1 to 86400000. See [deadlines](runtime-behavior.md#deadlines). Available after 0.12.0. |
-| `fallback` | `VARCHAR` or `VARCHAR[]` | Completion, SQL assistant, aggregate | [External models](#create-external-model-and-ai_models) or secrets to try in order when a model fails, for example `'backup,local'`. See [fallback models](runtime-behavior.md#fallback-models). Available after 0.12.0. |
-| `tenant` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | The customer of this call. Calls of one tenant share a budget, request slots and cached answers. See [ai_tenants](#ai_tenants). Available after 0.12.0. |
+| `deadline_ms` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Most milliseconds that one model call can take, with waiting, retries and fallback models. From 1 to 86400000. See [deadlines](runtime-behavior.md#deadlines). Available from 0.13.0. |
+| `fallback` | `VARCHAR` or `VARCHAR[]` | Completion, SQL assistant, aggregate | [External models](#create-external-model-and-ai_models) or secrets to try in order when a model fails, for example `'backup,local'`. See [fallback models](runtime-behavior.md#fallback-models). Available from 0.13.0. |
+| `tenant` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | The customer of this call. Calls of one tenant share a budget, request slots and cached answers. See [ai_tenants](#ai_tenants). Available from 0.13.0. |
 | `tenant_budget_usd` | `DOUBLE` | Completion, embedding, SQL assistant, aggregate | Most USD that the requests of one tenant can cost until the database closes. `0` blocks new calls. |
 | `tenant_max_concurrent_requests` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Requests of one tenant at the same time, from 0 to 64. `0` removes the limit. |
 | `retry_count` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Retry count from 0 to 10 for curl failures and retryable HTTP status codes. Retries honor `Retry-After` on 429/5xx responses when present. Without it, [brief failures are retried twice](runtime-behavior.md#cancellation-and-retries). |

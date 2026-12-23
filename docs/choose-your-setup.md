@@ -60,7 +60,7 @@ SET duckdb_ai_max_requests_per_query = 20;
 ```
 
 `duckdb_ai_deadline_ms` limits each call with its retries. The tenant settings
-keep one busy customer from slowing down the others (both after 0.12.0).
+keep one busy customer from slowing down the others (both from 0.13.0).
 
 Then handle a failure in your code instead of letting the query fail:
 
