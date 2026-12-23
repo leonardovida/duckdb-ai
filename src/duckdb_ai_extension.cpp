@@ -85,6 +85,7 @@ namespace duckdb {
 namespace {
 
 constexpr int64_t MAX_TOKEN_LIMIT_PER_MINUTE = 10000000000LL;
+constexpr idx_t DEFAULT_PROVIDER_CHUNK_WORKERS = 8;
 constexpr idx_t MAX_PROVIDER_CHUNK_WORKERS = 64;
 constexpr size_t MAX_PROMPT_QUERY_CACHE_ENTRIES = 1024;
 constexpr size_t MAX_PROMPT_QUERY_CACHE_BYTES = 64ULL * 1024 * 1024;
@@ -2221,8 +2222,8 @@ void ApplyAiProviderSecretCached(ClientContext &context, duckdb_ai::CompletionOp
 
 idx_t ProviderWorkerCount(idx_t task_count, idx_t cap) {
 	if (cap == 0) {
-		auto hardware_workers = std::thread::hardware_concurrency();
-		cap = std::min<idx_t>(hardware_workers == 0 ? 4 : static_cast<idx_t>(hardware_workers), 8);
+		// Workers wait for the network, so the number of CPU cores does not matter.
+		cap = DEFAULT_PROVIDER_CHUNK_WORKERS;
 	}
 	return std::min<idx_t>(task_count, std::min<idx_t>(cap, MAX_PROVIDER_CHUNK_WORKERS));
 }
