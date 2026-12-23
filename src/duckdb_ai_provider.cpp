@@ -1843,13 +1843,18 @@ std::string ErrorBodySnippet(const ProviderConfig &config, const std::string &bo
 }
 
 //! The next step for a status that means the setup is wrong rather than the input.
-std::string HttpErrorHint(const ProviderConfig &config, long status) {
+std::string HttpErrorHint(const ProviderConfig &config, long status, const std::string &message) {
 	if (status == 401) {
 		return "\nCheck the API key: " +
 		       (config.api_key.empty()
 		            ? "none was sent. Set " + config.api_key_env
 		            : "the provider rejected the key from the duckdb_ai secret or " + config.api_key_env) +
 		       ".";
+	}
+	if (config.provider == "ollama" &&
+	    (message.find("context length") != std::string::npos || message.find("context size") != std::string::npos)) {
+		return "\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or pass request_options := "
+		       "'{\"options\":{\"num_ctx\":16384}}' to ai_complete. A larger context needs more memory.";
 	}
 	if (status == 404 && config.provider == "ollama") {
 		return "\nIf the model is missing, run \"ollama pull " + config.model + "\" in a terminal.";
@@ -1900,7 +1905,7 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 	} else if (!body.empty()) {
 		detail += ": " + TruncateErrorBody(body);
 	}
-	return detail + HttpErrorHint(config, response.status);
+	return detail + HttpErrorHint(config, response.status, message);
 }
 
 void ThrowIfProviderHttpError(const ProviderConfig &config, const HttpResponse &response) {
@@ -2306,6 +2311,17 @@ std::string OllamaFormatJson(const CompletionOptions &options) {
 	return "\"format\":\"json\"";
 }
 
+std::string YyjsonToString(duckdb_yyjson::yyjson_val *value) {
+	size_t length = 0;
+	auto json = duckdb_yyjson::yyjson_val_write(value, 0, &length);
+	if (!json) {
+		throw InvalidInputException("request_options contains a value that cannot be written as JSON");
+	}
+	std::string result(json, length);
+	free(json);
+	return result;
+}
+
 std::string BasicRequestPayload(const ProviderConfig &config, const std::string &prompt,
                                 const CompletionOptions &options) {
 	auto escaped_model = JsonEscape(config.model);
@@ -2349,20 +2365,40 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 		if (!format.empty()) {
 			payload += "," + format;
 		}
-		if (options.has_temperature || options.has_max_tokens) {
-			payload += ",\"options\":{";
-			bool wrote_option = false;
-			if (options.has_temperature) {
-				payload += "\"temperature\":" + JsonDouble(options.temperature);
-				wrote_option = true;
+		// Without this, Ollama drops the start of a prompt that is longer than the context and answers the rest.
+		payload += ",\"truncate\":false";
+		std::string model_options;
+		auto add_option = [&](const std::string &name, const std::string &value) {
+			model_options += (model_options.empty() ? "\"" : ",\"") + JsonEscape(name) + "\":" + value;
+		};
+		if (options.has_temperature) {
+			add_option("temperature", JsonDouble(options.temperature));
+		}
+		if (options.has_max_tokens) {
+			add_option("num_predict", std::to_string(options.max_tokens));
+		}
+		std::string error;
+		auto extra = ReadYyjsonDocument(options.request_options, error);
+		auto native =
+		    extra ? duckdb_yyjson::yyjson_obj_get(duckdb_yyjson::yyjson_doc_get_root(extra.get()), "options") : nullptr;
+		if (native) {
+			if (!duckdb_yyjson::yyjson_is_obj(native)) {
+				throw InvalidInputException("Ollama request_options.options must be a JSON object, for example "
+				                            "'{\"options\":{\"num_ctx\":16384}}'");
 			}
-			if (options.has_max_tokens) {
-				if (wrote_option) {
-					payload += ',';
+			duckdb_yyjson::yyjson_val *key;
+			duckdb_yyjson::yyjson_val *value;
+			size_t index, count;
+			yyjson_obj_foreach(native, index, count, key, value) {
+				auto name = YyjsonString(key);
+				if (name == "temperature" || name == "num_predict") {
+					throw InvalidInputException("Use temperature or max_tokens instead of Ollama option %s", name);
 				}
-				payload += "\"num_predict\":" + std::to_string(options.max_tokens);
+				add_option(name, YyjsonToString(value));
 			}
-			payload += '}';
+		}
+		if (!model_options.empty()) {
+			payload += ",\"options\":{" + model_options + "}";
 		}
 		payload += '}';
 		return payload;
@@ -2475,7 +2511,8 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 		    (name == "model" || name == "messages" || name == "input" || name == "stream" || name == "temperature" ||
 		     name == "max_tokens" || name == "max_completion_tokens" || name == "response_format" || name == "system" ||
 		     name == "prompt_cache_key" || name == "prompt_cache_options" || name == "output_config" ||
-		     name == "options" || name == "format" || name == "prompt" || name == "text")) {
+		     (name == "options" && config.protocol != "ollama_chat") || name == "truncate" || name == "format" ||
+		     name == "prompt" || name == "text")) {
 			throw InvalidInputException("request_options cannot override extension-owned field: %s", name);
 		}
 	}
@@ -2490,9 +2527,18 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 		return payload;
 	}
 	// Keep original JSON bytes, including integer precision and provider-specific objects.
+	payload.pop_back();
+	if (config.protocol == "ollama_chat") {
+		// BasicRequestPayload already merged "options" with the values it owns.
+		yyjson_obj_foreach(root, index, count, key, value) {
+			if (YyjsonString(key) != "options") {
+				payload += ",\"" + JsonEscape(YyjsonString(key)) + "\":" + YyjsonToString(value);
+			}
+		}
+		return payload + "}";
+	}
 	auto first = extra.find('{');
 	auto last = extra.rfind('}');
-	payload.pop_back();
 	return payload + "," + extra.substr(first + 1, last - first - 1) + "}";
 }
 

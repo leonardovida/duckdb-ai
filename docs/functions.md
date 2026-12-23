@@ -1364,6 +1364,14 @@ keys. It does not read files itself. Use `read_text` when the manifest is on
 disk. With a manifest, the generated context keeps table names and typed
 columns but omits catalog DDL and manifest SQL.
 
+Views are described when `include_tables` names them, with their columns but
+without their SQL. Without `include_tables`, only tables are described. A name
+that matches nothing is reported in the text here, and stops `ai_sql()`,
+`ai_query_data()`, `ai_explain_sql()` and `ai_fix_sql()` before a request is sent.
+
+`estimated_rows` is rounded to one significant digit, so the text and the caches
+that depend on it stay the same while a table grows.
+
 Example:
 
 ```sql
@@ -1473,6 +1481,18 @@ Description: Returns whether `sql` parses as exactly one read-only DuckDB
 bind against the current catalog: hallucinated tables, columns, or functions
 return `false` even when the SQL parses. The bind check runs in the current
 session, so temporary tables are visible, and nothing is executed.
+
+The whole statement is checked. These return `false`:
+
+- `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside a `WITH` clause.
+- Functions with side effects, such as `nextval()`, `checkpoint()`,
+  `ai_enrich()` and `ai_clear_cache()`.
+- `query()`, because it runs SQL that is only known at execution.
+
+The check covers writes, not access: a `SELECT` can still read any table or file
+the session can open, and user-defined macros and views are not inspected. For
+SQL from a model or a user, also run on a read-only connection and
+`SET enable_external_access = false`.
 
 Example:
 

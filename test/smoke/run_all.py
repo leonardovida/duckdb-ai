@@ -58,6 +58,7 @@ SUITES = [
     "otlp",
     "accuracy_gate",
     "provider_rules",
+    "sql_assistant",
 ]
 # These drive several connections of one database through the C API.
 LIBRARY_SUITES = {"evals", "batch_cache", "spend", "reliability", "usage_tags", "enrich"}
