@@ -1247,9 +1247,11 @@ pass its Markdown or text output to `ai_prep_search()`.
 Example:
 
 ```sql
+SET VARIABLE contract = (SELECT content FROM read_blob('contract.pdf'));
+
 SELECT *
 FROM ai_parse_document(
-    read_blob('contract.pdf').content,
+    getvariable('contract'),
     'application/pdf',
     'document-ai',
     pages := '1-10',
@@ -2724,7 +2726,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_aggregate_model` | `VARCHAR` | Default model for aggregate functions. |
 | `duckdb_ai_sql_assistant_model` | `VARCHAR` | Default model for SQL assistant functions. |
 | `duckdb_ai_embedding_model` | `VARCHAR` | Default model for embedding functions. |
-| `duckdb_ai_base_url` | `VARCHAR` | Provider base URL override. |
+| `duckdb_ai_base_url` | `VARCHAR` | Provider base URL override for text and embedding calls. `ai_decide` ignores it and uses the provider's own endpoint, unless a secret or `base_url := ...` names another one. |
 | `duckdb_ai_allowed_hosts` | `VARCHAR` | Comma-separated provider and logging host allowlist. Empty allows all hosts that the `DUCKDB_AI_ALLOWED_HOSTS` environment variable allows; it can narrow that variable but not widen it. |
 | `duckdb_ai_timeout_seconds` | `BIGINT` | HTTP timeout in seconds. `0` uses the extension default. |
 | `duckdb_ai_connect_timeout_seconds` | `BIGINT` | Connection timeout from 1 to 31536000 seconds. |
@@ -2733,7 +2735,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_budget_usd` | `DOUBLE` | Shared database spending limit for priced requests. `-1` disables it and `0` blocks new calls. See [ai_budget](#ai_budget). |
 | `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |
 | `duckdb_ai_stop_after_failures` | `BIGINT` | Stop new calls after consecutive terminal network, authentication, rate limit or server failures in one query. `0` disables this. See [query limits](runtime-behavior.md#limit-requests-per-query). |
-| `duckdb_ai_max_concurrent_requests` | `BIGINT` | Concurrent provider requests from 0 to 64. `0` removes the explicit cap; each chunk then uses up to min(CPU threads, 8) workers. |
+| `duckdb_ai_max_concurrent_requests` | `BIGINT` | Concurrent provider requests from 0 to 64. `0` removes the explicit cap; each chunk then uses up to 8 workers. |
 | `duckdb_ai_min_request_interval_ms` | `BIGINT` | Minimum interval between request starts, from 0 to 60000 milliseconds. |
 | `duckdb_ai_token_limit_per_minute` | `BIGINT` | Estimated token cap per rolling minute. `0` disables the limit. |
 | `duckdb_ai_on_error` | `VARCHAR` | Error handling: `fail`, `null`, or `capture`. |
@@ -2797,7 +2799,7 @@ first. `ai_decide` and `ai_jev` resolve models differently; see
 Runtime defaults when nothing is set: a 120-second total timeout per request
 (`DUCKDB_AI_TIMEOUT_SECONDS` overrides it), two
 [retries of brief failures](runtime-behavior.md#cancellation-and-retries), and up to
-min(CPU threads, 8) concurrent requests per execution chunk.
+8 concurrent requests per execution chunk.
 
 ### Named secrets
 

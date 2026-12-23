@@ -286,6 +286,13 @@ def run(duckdb):
         stats(cache[-3], hits=1, misses=4, entries=1, evictions=1, invalidations=1, storage_skips=1)
         assert not any(int(v) for k, v in cache[-1][0].items() if k != "max_bytes"), cache[-1]
 
+        # A rerun over more rows than one DuckDB vector finds every answer.
+        mock.requests.clear()
+        rerun = "SELECT count(ai_complete('row ' || i, cache := true)) AS n FROM range(3000) t(i);"
+        result = query(rerun + rerun + "SELECT * FROM ai_cache_stats();")
+        assert len(mock.requests) == 3000, len(mock.requests)
+        stats(result[2], entries=3000, hits=3000, misses=3000, evictions=0)
+
         # Namespaces are local partitions, never provider metadata. Line breaks must stay unambiguous.
         result = query(
             """

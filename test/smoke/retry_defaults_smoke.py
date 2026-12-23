@@ -21,6 +21,7 @@ class Handler(BaseHTTPRequestHandler):
     body = {"error": {"message": "busy"}}
     delay = 0
     drop = False
+    headers_sent = ()
 
     def do_POST(self):
         self.rfile.read(int(self.headers["Content-Length"]))
@@ -37,6 +38,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             self.send_response(Handler.status if fail else 200)
             self.send_header("Content-Length", str(len(encoded)))
+            for name, value in Handler.headers_sent if fail else ():
+                self.send_header(name, value)
             self.end_headers()
             self.wfile.write(encoded)
         except OSError:
@@ -74,12 +77,20 @@ def run(duckdb):
         return len(Handler.paths), rows[0].get("error") if rows else result.stderr
 
     try:
-        for status in (429, 500, 503):
+        for status in (408, 429, 500, 503):
             result = attempts(failures=2, status=status)
             assert result == (3, None), (status, result)
         count, error = attempts()
         assert count == 3 and "HTTP 503" in error, (count, error)
         assert attempts(failures=1, drop=True) == (2, None)
+
+        # The delay in milliseconds wins over the rounded one, in either order.
+        for order in (1, -1):
+            Handler.headers_sent = [("retry-after-ms", "20"), ("Retry-After", "30")][::order]
+            started = time.monotonic()
+            assert attempts(failures=1, status=429) == (2, None)
+            assert time.monotonic() - started < 10, order
+        Handler.headers_sent = ()
 
         # These do not recover by waiting, or would multiply the time limit and possibly the bill.
         for status in (400, 401, 404):

@@ -15,6 +15,7 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "utf8proc_wrapper.hpp"
 #include "fmt/format.h"
 
 #include <algorithm>
@@ -113,7 +114,9 @@ constexpr int64_t MAX_PROVIDER_CHUNK_WORKERS = 64;
 constexpr int64_t DEFAULT_COMPLETION_OUTPUT_TOKEN_ESTIMATE = 512;
 std::once_flag curl_global_init_once;        // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
 std::atomic<uint64_t> next_operation_id {1}; // NOLINT(cppcoreguidelines-avoid-non-const-global-variables)
-const size_t DEFAULT_MAX_RESPONSE_CACHE_ENTRIES = 1024;
+// The byte limit bounds memory. A low entry count only makes the rerun of a larger table miss every row, because each
+// entry is evicted shortly before it is needed again.
+const size_t DEFAULT_MAX_RESPONSE_CACHE_ENTRIES = 100000;
 constexpr size_t DEFAULT_MAX_RESPONSE_CACHE_BYTES = 64ULL * 1024ULL * 1024ULL;
 
 struct ProviderRuntimeState : public ObjectCacheEntry {
@@ -996,6 +999,8 @@ void ThrowIfClientInterrupted(ClientContext *context) {
 
 struct CurlHeaderCapture {
 	long retry_after_ms = -1;
+	//! Set by retry-after-ms, which wins over Retry-After in any order
+	bool precise = false;
 };
 
 long ParseRetryAfterMs(const std::string &value) {
@@ -1031,8 +1036,16 @@ size_t HeaderCallback(char *buffer, size_t size, size_t nitems, void *userdata) 
 		std::string header(buffer, total);
 		auto lower_header = LowerAscii(header);
 		const std::string prefix = "retry-after:";
-		if (lower_header.compare(0, prefix.size(), prefix) == 0) {
+		const std::string precise_prefix = "retry-after-ms:";
+		if (lower_header.compare(0, prefix.size(), prefix) == 0 && !capture->precise) {
 			capture->retry_after_ms = ParseRetryAfterMs(header.substr(prefix.size()));
+		} else if (lower_header.compare(0, precise_prefix.size(), precise_prefix) == 0) {
+			// OpenAI and Azure also send the delay in milliseconds. Retry-After rounds it up to a second.
+			auto value = std::strtod(header.c_str() + precise_prefix.size(), nullptr);
+			if (value > 0) {
+				capture->retry_after_ms = static_cast<long>(std::min(std::ceil(value), 3600000.0));
+				capture->precise = true;
+			}
 		}
 	} catch (std::exception &) {
 	}
@@ -1389,7 +1402,7 @@ private:
 };
 
 bool IsRetryableHttpStatus(long status) {
-	return status == 429 || status >= 500;
+	return status == 408 || status == 429 || status >= 500;
 }
 
 //! The server accepted the connection and then dropped it, for example during a restart or on a stale keep-alive.
@@ -1447,7 +1460,12 @@ constexpr idx_t MAX_ERROR_BODY_BYTES = 4096;
 
 //! Bounds a response body quoted in an error. Bodies can reach the response size limit and errors are kept in the
 //! usage log, so quoting one whole would hold it in memory once per failed request.
-std::string TruncateErrorBody(const std::string &body) {
+std::string TruncateErrorBody(std::string body) {
+	// A proxy can answer in another encoding. DuckDB rejects such text as a value, so one bad page would otherwise fail
+	// the whole query and every later ai_usage() call.
+	if (!Utf8Proc::IsValid(body.data(), body.size())) {
+		Utf8Proc::MakeValid(&body[0], body.size());
+	}
 	if (body.size() <= MAX_ERROR_BODY_BYTES) {
 		return body;
 	}

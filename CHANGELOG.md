@@ -43,9 +43,13 @@ include SQL API changes and patch versions should preserve the SQL API.
 - A misspelled name in `include_tables` was ignored, and the model received an empty schema. The call now fails before a request is sent and suggests similar names. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
 - Ollama removed the beginning of a prompt that did not fit its context and answered the rest. Such a call now fails and explains how to raise the context. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
 - Rejected answers of `ai_fix_sql()` were recorded in `ai_usage()` as successful. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
+- An error page that is not valid UTF-8, for example from a proxy, stopped the query even with `on_error := 'null'` and made `ai_usage()` fail for the rest of the session. Invalid bytes are now shown as `?`. [#160](https://github.com/leonardovida/duckdb-ai/pull/160)
+- HTTP 408 is retried like other brief failures, and the `retry-after-ms` header of OpenAI and Azure is respected. [#160](https://github.com/leonardovida/duckdb-ai/pull/160)
 
 ### Performance
 
+- `cache := true` keeps up to 100,000 answers instead of 1,024, within the same limit of 64 MiB. Previously, running a query again over more than 1,024 different texts found no saved answer and sent every request again. [#160](https://github.com/leonardovida/duckdb-ai/pull/160)
+- Row functions send up to eight requests at the same time on every machine. Previously, a machine with two CPU cores sent only two. [#160](https://github.com/leonardovida/duckdb-ai/pull/160)
 - `ai_agg()` and `ai_summarize_agg()` with `GROUP BY` send the requests of several groups at the same time, up to `max_concurrent_requests` or eight for each DuckDB thread. Previously, the groups of a small result were processed one at a time. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
 - `ai_query_data()` reuses its generated SQL while a table grows, because the schema text contains a rounded row count. Previously, every insert caused a new request. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
 - Provider responses can be compressed in transit, which mainly shortens the download of embeddings. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
@@ -56,6 +60,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - The default output limit for Claude 4.7 and later is 16,000 tokens instead of 4,096, because thinking counts towards it. Set `max_tokens` to keep the previous limit. [#158](https://github.com/leonardovida/duckdb-ai/pull/158)
 - `ai_is_read_only_sql()` and `ai_validate_read_only_sql()` reject functions with side effects, such as `nextval()`, `query()`, `ai_enrich()` and `ai_clear_cache()`. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
 - `ai_schema_prompt()` reports `estimated_rows` rounded to one significant digit. [#159](https://github.com/leonardovida/duckdb-ai/pull/159)
+- Set `duckdb_ai_max_concurrent_requests` for a local model server or a provider with a low rate limit if eight parallel requests are too many. [#160](https://github.com/leonardovida/duckdb-ai/pull/160)
 - A failing call can take several seconds longer and can use up to three requests. A provider may charge for a failed request. An explicit `retry_count`, `duckdb_ai_retry_count` or `DUCKDB_AI_RETRY_COUNT` keeps its previous meaning. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 - `ai_usage()` has one additional column, in the last position. An `INSERT` from `SELECT *` into an existing table fails until the column is added. [#157](https://github.com/leonardovida/duckdb-ai/pull/157)
 
