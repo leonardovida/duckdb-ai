@@ -2344,6 +2344,14 @@ idx_t ProviderWorkerCount(const std::vector<JOB> &jobs) {
 		return 1;
 	}
 	idx_t cap = 0;
+	auto &first = jobs.front().options;
+	auto one_tenant =
+	    std::all_of(jobs.begin(), jobs.end(), [&](const JOB &job) { return job.options.tenant == first.tenant; });
+	if (one_tenant && !first.tenant.empty() && first.has_tenant_max_concurrent_requests &&
+	    first.tenant_max_concurrent_requests > 0) {
+		// Rows over the limit would wait on workers that other tenants could use.
+		cap = NumericCast<idx_t>(first.tenant_max_concurrent_requests);
+	}
 	for (auto &job : jobs) {
 		auto limit = duckdb_ai::EffectiveMaxConcurrentRequests(job.options);
 		if (limit > 0) {

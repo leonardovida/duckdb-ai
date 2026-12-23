@@ -458,6 +458,21 @@ def early_rows(library):
                     pass
                 client.finish(result)
         assert server.connections - before <= streams + 2, server.connections - before
+
+        # Rows of a tenant that waits for its own limit do not hold up the rows of another tenant.
+        client.run(
+            f"CREATE SECRET slow (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY 'k', BASE_URL '{server.url}/slow/v1');"
+        )
+        batch = "SELECT ai_complete(i::VARCHAR, secret_name := 'slow', tenant := '{}'{}) FROM range({}) t(i);"
+        limited = batch.format("limited", ", tenant_max_concurrent_requests := 1", 13)
+        waiting = threading.Thread(target=client.run, args=(limited, connections[0]))
+        waiting.start()
+        time.sleep(0.2)
+        started = time.monotonic()
+        assert client.run(batch.format("free", "", 8), connections[1]) == 8
+        elapsed = time.monotonic() - started
+        waiting.join()
+        assert elapsed < 1.2, f"another tenant waited {elapsed:.1f} s"
     finally:
         server.gate.set()
         client.close()
