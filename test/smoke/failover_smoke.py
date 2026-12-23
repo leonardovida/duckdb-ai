@@ -174,6 +174,20 @@ def busy_tenant(library):
             elapsed = time.monotonic() - started
             assert not job.done(), "the job ended before the other tenant asked"
             assert job.result(timeout=30) == 16
+            # A batch that waits for the same texts of another connection keeps its own deadline.
+            embed = "SELECT ai_embed('text ' || i, secret_name := 'stuck', cache := true, tenant := 'same', {}) "
+            embed += "FROM range(2) t(i);"
+            client.run(model(server, "stuck", "stall"))
+            job = pool.submit(client.run, embed.format("deadline_ms := 3000, on_error := 'null'"), busy)
+            time.sleep(0.3)
+            started = time.monotonic()
+            try:
+                client.run(embed.format("deadline_ms := 300"), quiet)
+                raise SystemExit("the batch ignored its deadline")
+            except AssertionError as error:
+                assert "identical request" in str(error), error
+            assert time.monotonic() - started < 1.5
+            assert job.result(timeout=30) == 2
             # Waiting for a slot that another connection holds counts towards the deadline.
             client.run("SET GLOBAL duckdb_ai_max_concurrent_requests = 1;")
             job = pool.submit(client.run, "SELECT ai_complete('more ' || i) FROM range(4) t(i);", busy)
