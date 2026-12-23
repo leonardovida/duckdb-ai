@@ -54,6 +54,8 @@ void ValidateResolvedProviderConfig(const ProviderConfig &config, bool require_a
 
 //! UTC timestamp with second precision, for example 2026-01-31T12:00:00Z.
 std::string CurrentTimestamp();
+//! The model name without a snapshot date, as in "-20251001" or "-2026-03-17". Snapshots cost the same as the model.
+std::string WithoutSnapshotDate(const std::string &model);
 //! Look up a built-in rate, with date-dependent promotions already applied.
 bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &model, const std::string &operation,
                               ModelPrice &result);
