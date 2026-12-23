@@ -114,7 +114,9 @@ def main(duckdb):
     # configured limit, each DuckDB thread runs up to eight.
     state["delay"] = 0.05
     groups = "SELECT g, ai_agg('value ' || g, 'x'{}) AS v FROM range(48) t(i), (SELECT 1), LATERAL (SELECT i % 24 AS g) GROUP BY g"
-    rows = run(f"SET threads = 1; SELECT count(*) AS n FROM ({groups.format('')}) WHERE v LIKE '%value ' || g || '%value ' || g || '%';")
+    rows = run(
+        f"SET threads = 1; SELECT count(*) AS n FROM ({groups.format('')}) WHERE v LIKE '%value ' || g || '%value ' || g || '%';"
+    )
     assert rows == [{"n": 24}] and len(requests) == 24 and 2 <= state["peak"] <= 8, (rows, state)
     run(f"SET threads = 4; SELECT count(v) AS n FROM ({groups.format(', max_concurrent_requests := 1')});")
     assert state["peak"] == 1, state
