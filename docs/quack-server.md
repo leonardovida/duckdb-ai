@@ -86,6 +86,11 @@ per database instance:
   `ai_clear_cache()` from one client clears them for all.
 - The response cache, rate limits and token budgets are shared. All clients
   spend from the same provider account when they use the server's key.
+- `duckdb_ai_tenant` gives each customer their own limits and cached answers.
+  It protects customers from each other's load. A client that can run any SQL can
+  change it, and `ai_tenants()` shows all tenants.
+- `ai_chat_stream` returns its pieces together at the end. To show text while it
+  is written, run DuckDB inside your backend.
 
 Use Quack's authentication and authorization hooks to decide who may connect and
 which statements they may run.

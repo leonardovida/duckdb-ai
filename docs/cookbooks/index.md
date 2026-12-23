@@ -40,6 +40,7 @@ you've already recorded, [run a report without inference](../choose-a-function.m
 | --- | --- |
 | [Find similar tickets](support-ticket-similarity.md) | Embed once, save vectors and rank with cosine similarity. |
 | [Search a Lance index](lance-semantic-search.md) | Persist, index and rerank a larger embedding collection. |
+| [Build a chatbot for your customers](customer-chat.md) | Keep conversations, answer with sources, stream text and limit each customer. |
 | [Generate read-only SQL](sql-assistant.md) | Limit schema context and review generated SQL before execution. |
 
 ## Run a production pipeline

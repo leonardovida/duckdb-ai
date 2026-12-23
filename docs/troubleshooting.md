@@ -44,6 +44,8 @@ WHERE family = 'completion';
 | `HTTP 404` | The model name or the URL path is wrong | Look up the model in the provider's console. For Ollama, run `ollama pull` with that model. |
 | `HTTP 429` | Rate limit or exhausted credit | The call was already retried twice. Lower `max_concurrent_requests`, or raise `retry_count`. See [retries](runtime-behavior.md#cancellation-and-retries). |
 | `Timeout was reached` | The model took longer than 120 seconds | Raise `timeout_seconds`, or send shorter input. |
+| `reached deadline_ms` | Waiting, retries and fallback models took longer than `deadline_ms` | Raise `deadline_ms`, lower `max_tokens`, or use a faster model. |
+| `No model answered` | The model and every `fallback` failed | Each line of the message names one model and its error. Fix the first one. |
 | `Unsupported AI provider` or `Unsupported AI option` | A misspelled or unsupported name | Use the suggestion or the list in the message. |
 | `does not have a configured embedding endpoint` | The provider has no embedding API here | Set another provider for `ai_embed`, for example `openai` or `ollama`. |
 | `is not allowed by duckdb_ai_allowed_hosts` | An egress allowlist blocks the host | Ask whoever manages the allowlist. See [provider egress](best-practices.md#restrict-provider-egress). |

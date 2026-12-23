@@ -41,6 +41,7 @@ const sidebars: SidebarsConfig = {
           type: 'category',
           label: 'Search and SQL',
           items: [
+            'cookbooks/customer-chat',
             'cookbooks/support-ticket-similarity',
             'cookbooks/lance-semantic-search',
             'cookbooks/sql-assistant',
