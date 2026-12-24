@@ -32,9 +32,9 @@ gpt-6.3-astra	8.00	40.00
 
 query I
 SELECT count(*) FROM ai_model_catalog() WHERE task = 'decision' AND
-  model IN ('d3', 'nimble-v3', 'jev-1.14.0', 'clef-2', 'clef-omni', 'pplx-decider-v1.3', 'pplx-decider-flash-v1.3');
+  model IN ('d3', 'nimble-v3', 'jev-1.16.0', 'jev-1.14.0', 'clef-2', 'clef-omni', 'pplx-decider-v1.3', 'pplx-decider-flash-v1.3');
 ----
-7
+8
 
 query III
 SELECT contains(ai_decision_request_json('test', {refund: 'Refund requested?'}, provider := 'openai'), '"type":"predicate"'),

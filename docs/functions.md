@@ -435,7 +435,7 @@ every supported provider:
 | --- | --- | --- | --- |
 | `openai` | `gpt-6-luna` | `/v1/decisions` | `OPENAI_API_KEY` |
 | `gemini` | `gemini-decision-1` | `/v1beta/decisions` | `GEMINI_API_KEY` |
-| `typesafe` (alias `jev`) | `jev-latest` (default), `jev-1.14.0`, `jev-1.13.0` | `/v1/systemone` | `TYPESAFE_API_KEY` |
+| `typesafe` (alias `jev`) | `jev-latest` (default), `jev-preview`, `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0` | `/v1/systemone` | `TYPESAFE_API_KEY` |
 | `cloudflare` | `clef` (default), `clef-2`, `clef-omni`, `clef-flash` | Workers AI `/ai/run/@cf/cloudflare/<model>` | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` |
 | `perplexity` | `pplx-decider-v1.1-27b` (default), `pplx-decider-v1.3`, `pplx-decider-flash-v1.3` | `/v1/decisions` | `PERPLEXITY_API_KEY` |
 | `ollama` | `nimble` (default), `nimble-v3`, `d3`, `tev1` and others | local `/v1/systemone` (Ollama 0.35 or later) | none |
