@@ -33,6 +33,7 @@ These behaviors are covered by the extension's tests, so you can rely on them:
 | A step reads only rows where the previous step succeeded | Only those rows. Failed rows are never sent again downstream. |
 | `CASE WHEN <condition> THEN ai_...(x) END` | Only rows where the condition is true. |
 | `WHERE <condition>` before a model function in `SELECT` | Only rows that pass the filter. |
+| `WHERE <condition> AND ai_filter(x, ...)` with conditions on columns of the same table | Only rows that pass the other conditions, in either order. |
 | Reading several fields of a call from a subquery: `SELECT r.a, r.b FROM (SELECT ai_...(x) AS r ...)` | One per row. |
 
 Avoid these patterns:
@@ -42,6 +43,7 @@ Avoid these patterns:
 | `(ai_try_complete(x)).response, (ai_try_complete(x)).error` | Two calls per row. | Call once in a subquery and read both fields outside it. |
 | `SELECT ai_redact(x) AS clean, ai_summarize(clean)` | Binder error: an alias with side effects cannot be reused in the same `SELECT`. | Compute `clean` in a subquery or an earlier step table. |
 | `ai_summarize(coalesce(x, ''))` | An empty string still sends a paid request (only `ai_complete` raises an error for it). | Pass NULL through. NULL inputs make no call. |
+| `ai_filter(x, ...)` in the same `WHERE` as a join, `IN (SELECT ...)`, `EXISTS` or a scalar subquery | DuckDB can filter a table before it joins it, so the model also sees rows that the join drops. | Join in a `WITH ... AS MATERIALIZED` step and call the model on its result. |
 | `... LIMIT 100 OFFSET 1000` on the outer query | `OFFSET` can still call the model for the skipped rows. | Page inside the input subquery. |
 | Rerunning a `CREATE OR REPLACE TABLE ... AS SELECT ai_...` | Every row is sent again. | Insert only rows missing from the step table, as below. |
 

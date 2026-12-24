@@ -139,6 +139,11 @@ def run(duckdb_path):
         assert count("SELECT CASE WHEN i % 2 = 0 THEN ai_complete('x' || i) END FROM range(4) t(i);") == 2
         # A WHERE filter runs before the model call.
         assert count("SELECT ai_complete('x' || i) FROM range(4) t(i) WHERE i < 1;") == 1
+        # In one WHERE clause the model sees only the rows that pass the other conditions, in either order.
+        rows = "FROM (SELECT i, 2 * i AS j, i::VARCHAR AS k FROM range(40) t(i)) WHERE "
+        for condition in ("i % 10 = 0", "i % 40 < 4", "NOT (j % 80 > 6)", "k::INTEGER = i AND k::INTEGER % 10 = 0"):
+            for clause in (f"{condition} AND ai_complete(k) <> ''", f"ai_complete(k) <> '' AND {condition}"):
+                assert count(f"SELECT count(*) {rows}{clause};") == 4, clause
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
