@@ -83,6 +83,9 @@
 #include <unordered_set>
 #include <utility>
 
+#include "utf8proc.hpp"
+#include "utf8proc_wrapper.hpp"
+
 namespace duckdb {
 
 namespace {
@@ -3438,17 +3441,24 @@ bool ParseStructuredScore(const std::string &input, double &score) {
 //! or the start of a range such as "0-1" or "0 to 1". "0.8 out of 1" is a score.
 bool ContinuesAsAnotherNumber(const std::string &rest) {
 	auto next = LowerAscii(TrimAscii(rest));
+	if (StartsWith(next, "(")) {
+		next = TrimAscii(next.substr(1));
+	}
+	// Returns the word after the separator when it starts like a number, without punctuation at its end.
 	auto number_after = [&](const std::string &separator) {
 		std::string number;
 		if (StartsWith(next, separator)) {
 			auto value = TrimAscii(next.substr(separator.size()));
-			number = value.substr(0, value.find_first_not_of("0123456789."));
+			if (value.find_first_of("0123456789.") == 0) {
+				number = CleanLabelReply(value.substr(0, value.find_first_of(" \t\r\n)")));
+			}
 		}
 		return number;
 	};
 	for (std::string separator : {"/", "out of ", "of "}) {
 		auto scale = number_after(separator);
-		if (!scale.empty() && scale != "1" && scale != "1." && scale != "1.0") {
+		// The whole word counts, because "1/1,000" and "1/1e2" are other scales.
+		if (!scale.empty() && scale != "1" && scale != "1.0") {
 			return true;
 		}
 	}
@@ -4667,10 +4677,27 @@ bool ContinuesWord(const std::string &text, size_t position) {
 	if (c < 0x80) {
 		return std::isalnum(c) || c == '+' || c == '#';
 	}
-	// Dashes and quotes (U+2000 to U+206F), CJK punctuation (U+3000 to U+303F) and full-width punctuation end a word.
-	auto prefix = text.substr(position, 2);
-	return prefix != "\xE2\x80" && prefix != "\xE2\x81" && prefix != "\xE3\x80" && prefix != "\xEF\xBC" &&
-	       prefix != "\xC2\xA0";
+	int length = 0;
+	auto codepoint = Utf8Proc::UTF8ToCodepoint(text.data() + position, length, text.size() - position);
+	if (codepoint < 0) {
+		return false;
+	}
+	switch (utf8proc_category(codepoint)) {
+	case UTF8PROC_CATEGORY_LU:
+	case UTF8PROC_CATEGORY_LL:
+	case UTF8PROC_CATEGORY_LT:
+	case UTF8PROC_CATEGORY_LM:
+	case UTF8PROC_CATEGORY_LO:
+	case UTF8PROC_CATEGORY_MN:
+	case UTF8PROC_CATEGORY_MC:
+	case UTF8PROC_CATEGORY_ME:
+	case UTF8PROC_CATEGORY_ND:
+	case UTF8PROC_CATEGORY_NL:
+	case UTF8PROC_CATEGORY_NO:
+		return true;
+	default:
+		return false;
+	}
 }
 
 bool CanonicalClassificationLabel(const std::string &parameter, const std::string &candidate, std::string &canonical,
@@ -4785,6 +4812,24 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	return pieces;
 }
 
+//! Returns whether a part of a reply names a label: the label alone, or the label and an explanation after a colon, a
+//! dash or a parenthesis. "Billing is not involved" is a sentence that only starts with a label.
+bool NamesLabel(const std::vector<std::string> &labels, const std::string &part, std::string &canonical) {
+	for (auto &text : {part, StripReplyLabel(part)}) {
+		if (MatchClassificationLabel(labels, text, canonical)) {
+			return true;
+		}
+		for (std::string separator : {":", " (", " - ", " \xE2\x80\x93", " \xE2\x80\x94"}) {
+			auto position = text.find(separator);
+			if (position != std::string::npos &&
+			    MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 // Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
 bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply, std::vector<std::string> &outputs,
                           std::string &error) {
@@ -4800,12 +4845,14 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		outputs = SplitMultiLabelReply(labels, text);
 		std::string canonical;
 		std::string label_error;
-		size_t known = 0;
+		std::set<std::string> named;
 		for (auto &output : outputs) {
-			known += CanonicalClassificationLabel(parameter, output, canonical, label_error) ? 1 : 0;
+			if (NamesLabel(labels, output, canonical)) {
+				named.insert(canonical);
+			}
 		}
 		// With fewer than two labels, the rest of the reply is an explanation of the first one.
-		if (known < 2 && CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
+		if (named.size() < 2 && CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
 			outputs = {canonical};
 			return true;
 		}
@@ -4887,8 +4934,8 @@ bool StartsWithSqlKeyword(const std::string &text) {
 //! Returns the tag of a dollar-quoted string that starts at the position, such as "$$" or "$body$", or an empty string.
 std::string DollarQuoteTag(const std::string &sql, size_t start) {
 	// A '$' inside a name, such as a$b$c, does not start a string.
-	if (sql[start] != '$' ||
-	    (start > 0 && (std::isalnum(static_cast<unsigned char>(sql[start - 1])) || sql[start - 1] == '_'))) {
+	if (sql[start] != '$' || (start > 0 && (std::isalnum(static_cast<unsigned char>(sql[start - 1])) ||
+	                                        sql[start - 1] == '_' || sql[start - 1] == '$'))) {
 		return "";
 	}
 	auto end = start + 1;
