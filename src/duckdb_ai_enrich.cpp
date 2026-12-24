@@ -298,21 +298,30 @@ bool ContainsAny(const string &text, std::initializer_list<const char *> parts) 
 	return false;
 }
 
-//! Failures that no retry can fix: credentials and settings.
+//! Failures that no retry can fix: credentials, credit and settings.
 bool IsConfigError(const string &error) {
-	return ContainsAny(error, {"HTTP 401", "HTTP 403", "requires an API key", "requires a base URL", "duckdb_ai_"});
+	return ContainsAny(error, {"HTTP 401", "HTTP 402", "HTTP 403", "requires an API key", "requires a base URL",
+	                           "duckdb_ai_", "tenant_budget_usd"});
 }
 
 //! Failures that say nothing about the row. RETRYABLE_ERROR_SQL is the same test in SQL.
 bool IsRetryableError(const string &error) {
-	return IsConfigError(error) || ContainsAny(error, {"HTTP 429", "HTTP 5", "request failed"});
+	return IsConfigError(error) || ContainsAny(error, {"HTTP 408", "HTTP 429", "HTTP 5", "request failed",
+	                                                   "reached deadline_ms", "request was cancelled"});
 }
 
-//! Limits that the user set, such as duckdb_ai_max_requests_per_query, end a run without an error.
+//! Limits that the user set, such as duckdb_ai_max_requests_per_query, end a run without an error. LIMIT_ERROR_SQL is
+//! the same test in SQL.
+bool IsLimitError(const string &error) {
+	return ContainsAny(
+	    error, {"duckdb_ai_max_requests_per_query", "remaining duckdb_ai_budget_usd", "remaining tenant_budget_usd"});
+}
+
 constexpr const char *LIMIT_ERROR_SQL =
-    "(contains(error, 'duckdb_ai_max_requests_per_query') OR contains(error, 'remaining duckdb_ai_budget_usd'))";
+    "regexp_matches(error, 'duckdb_ai_max_requests_per_query|remaining (duckdb_ai|tenant)_budget_usd')";
 constexpr const char *RETRYABLE_ERROR_SQL =
-    "regexp_matches(error, 'HTTP (401|403|429|5)|request failed|requires an API key|requires a base URL|duckdb_ai_')";
+    "regexp_matches(error, 'HTTP (401|402|403|408|429|5)|request failed|requires an API key|requires a base URL|"
+    "duckdb_ai_|tenant_budget_usd|reached deadline_ms|request was cancelled')";
 
 class Enrichment {
 public:
@@ -696,8 +705,7 @@ bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 			}
 			errors++;
 			auto message = value.ToString();
-			limited = limited || message.find("duckdb_ai_max_requests_per_query") != string::npos ||
-			          message.find("remaining duckdb_ai_budget_usd") != string::npos;
+			limited = limited || IsLimitError(message);
 			if (error.empty()) {
 				error = std::move(message);
 			}

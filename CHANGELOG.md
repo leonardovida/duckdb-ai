@@ -17,6 +17,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_is_read_only_sql()` and the SQL functions reject `postgres_execute()`, `mysql_execute()`, `mssql_execute()`, MotherDuck and DuckLake functions that change something, such as `md_delete_flight()`, and functions that change grammar extensions or external models. They passed as read-only. [#166](https://github.com/leonardovida/duckdb-ai/pull/166)
 - `WHERE a % 10 = 0 AND ai_filter(...)` calls the model only for the rows that pass the other conditions. DuckDB could run the model function first and send every row. [#167](https://github.com/leonardovida/duckdb-ai/pull/167)
 - Answers that a provider stopped halfway are errors. The finish reasons `error` (OpenRouter, Mistral), `insufficient_system_resource` and `aborted` (DeepSeek), `network_error` and `sensitive` (Z.AI) and `model_length` (Mistral) returned the partial text as a complete answer. [#168](https://github.com/leonardovida/duckdb-ai/pull/168)
+- `ai_enrich()` keeps the attempts of rows that a tenant budget, HTTP 402 or 408, a deadline or a cancelled request held back. Such rows counted as failed and were given up after `max_attempts`. [#169](https://github.com/leonardovida/duckdb-ai/pull/169)
 
 ## 0.13.0 - 2026-12-23
 

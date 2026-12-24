@@ -362,6 +362,15 @@ def limits(session):
     check(rows[2], status="done", succeeded=50)
     assert rows[3] == {"n": 100, "errors": 0}
     assert session.mock.reset() == 100
+    # The budget of a tenant is a limit as well: rows that it holds back keep all their attempts.
+    tenant = LABELS + ", provider := 'openai', model := 'gpt-5.4-mini', tenant := 'acme', tenant_budget_usd := "
+    secret = f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY 'mock', BASE_URL '{session.mock.url}');"
+    rows = session.rows(secret + source + enrich(tenant + "0") * 4 + enrich(tenant + "100"))[1:]
+    for row in rows[:4]:
+        check(row, status="partial", succeeded=0, failed=0, gave_up=0, remaining=100)
+        assert "remaining tenant_budget_usd" in row["first_error"], row
+    check(rows[4], status="done", succeeded=100)
+    assert session.mock.reset() == 100
 
 
 def failures(session):
@@ -421,10 +430,10 @@ def failures(session):
         row = session.rows(enrich(LABELS), database)[0]
         check(row, status="done", succeeded=400 - saved, up_to_date=saved, gave_up=0)
         assert mock.reset() == 400 - saved
-        # One row that keeps answering 503 does not fail the run and is never given up.
+        # One row whose provider is overloaded or slow does not fail the run and is never given up.
         session.rows("UPDATE src SET message = 'billing 503' WHERE id = 5;", database)
-        mock.status = lambda *_: 503
-        for _ in range(4):
+        for status in (503, 408, 503, 429):
+            mock.status = lambda *_, status=status: status
             check(session.rows(enrich(LABELS), database)[0], status="partial", failed=1, gave_up=0, up_to_date=399)
         mock.status = lambda *_: 200
         check(session.rows(enrich(LABELS), database)[0], status="done", succeeded=1)
@@ -434,6 +443,10 @@ def failures(session):
         result = session.shell(enrich(LABELS), database, args=["-readonly"])
         assert result.returncode != 0 and "read-only" in result.stderr, result.stderr
         assert mock.reset() == 0
+    # An account without credit stops the run at once, like a wrong key, and saves nothing.
+    mock.status = lambda *_: 402
+    session.fails(source + enrich(LABELS), "every call in a batch failed", "402", "100 rows remain")
+    assert mock.reset() == 16
     # Texts that always fail are given up in turn, so they cannot block the rows behind them.
     mock.status = lambda text, _: 400 if "bad" in text else 200
     sql = "CREATE TABLE src AS SELECT i AS id, 'bad ' || i AS message FROM range(16) t(i);"
