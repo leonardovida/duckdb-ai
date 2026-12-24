@@ -188,6 +188,16 @@ def run(duckdb_path):
 
         # JSON outputs: a fence or a sentence before the JSON is removed.
         assert value(f"ai_complete_json({reply('Here is the JSON: {\"a\": 1}')})") == '{"a": 1}'
+        for text in (
+            '{"a": 1}~NL~~NL~Hope this helps {or not}!',
+            'As shown in [1]: {"a": 1}',
+            'The set {x, y} gives {"a": 1}.',
+        ):
+            assert value(f"ai_complete_json({reply(text)})") == '{"a": 1}', text
+        assert value(f"ai_complete_json({reply('The answer is [1, 2].')})") == "[1, 2]"
+        # Two answers, or a part of a value that was cut off, are errors.
+        for text in ('{"a": 1} {"a": 2}', '{"a": {"b": 1}, "c":', 'Here: {"a": {"b": 1}, "c":'):
+            query(f"SELECT ai_complete_json({reply(text)});", error="JSON")
         schema = '{"type":"object","properties":{"a":{"type":"string"}}}'
         assert record(f"ai_extract_record({reply('Sure!~NL~```json~NL~{\"a\": \"x\"}~NL~```')}, '{schema}')") == {
             "a": "x"

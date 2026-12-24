@@ -2591,29 +2591,62 @@ void AppendSystemPrompt(duckdb_ai::CompletionOptions &options, const std::string
 
 std::string StripMarkdownJsonFence(const std::string &text);
 
-// Finds the JSON value in a reply. Models often wrap it in a ```json fence or put a sentence before it.
+//! Position after the object or array that starts at `start`, or npos when it is not closed.
+size_t JsonValueEnd(const std::string &text, size_t start) {
+	idx_t depth = 0;
+	bool in_string = false;
+	for (auto i = start; i < text.size(); i++) {
+		auto c = text[i];
+		if (in_string) {
+			if (c == '\\') {
+				i++;
+			} else if (c == '"') {
+				in_string = false;
+			}
+		} else if (c == '"') {
+			in_string = true;
+		} else if (c == '{' || c == '[') {
+			depth++;
+		} else if ((c == '}' || c == ']') && --depth == 0) {
+			return i + 1;
+		}
+	}
+	return std::string::npos;
+}
+
+// Finds the JSON value in a reply. Models often wrap it in a ```json fence or put a sentence before or after it.
 std::string JsonPayloadFromReply(const std::string &output) {
 	auto text = TrimJsonWhitespace(StripMarkdownJsonFence(output));
-	if (text.empty() || text[0] == '{' || text[0] == '[') {
+	std::string error;
+	if (text.empty() || ((text[0] == '{' || text[0] == '[') && duckdb_ai::ValidateJsonDocument(text, error))) {
 		return text;
 	}
-	auto fence = text.find("```");
+	auto fence = text[0] == '{' || text[0] == '[' ? std::string::npos : text.find("```");
 	if (fence != std::string::npos) {
 		auto fenced = StripMarkdownJsonFence(text.substr(fence));
 		if (!fenced.empty() && (fenced[0] == '{' || fenced[0] == '[')) {
 			return fenced;
 		}
 	}
-	auto open = text.find_first_of("{[");
-	auto close = text.find_last_of(open != std::string::npos && text[open] == '{' ? '}' : ']');
-	if (open != std::string::npos && close != std::string::npos && close > open) {
-		auto candidate = text.substr(open, close - open + 1);
-		std::string error;
-		if (duckdb_ai::ValidateJsonDocument(candidate, error)) {
-			return candidate;
+	// Accept the only object, or the only array when there is no object: prose can hold brackets, such as a "[1]"
+	// reference. Several values are ambiguous, and part of a value that was cut off is not an answer.
+	std::string found[2];
+	idx_t matches[2] = {0, 0};
+	for (auto open = text.find_first_of("{["); open != std::string::npos;) {
+		auto end = JsonValueEnd(text, open);
+		if (end == std::string::npos) {
+			return text;
 		}
+		auto candidate = text.substr(open, end - open);
+		if (duckdb_ai::ValidateJsonDocument(candidate, error)) {
+			auto kind = candidate[0] == '{' ? 0 : 1;
+			found[kind] = std::move(candidate);
+			matches[kind]++;
+		}
+		open = text.find_first_of("{[", end);
 	}
-	return text;
+	auto kind = matches[0] > 0 ? 0 : 1;
+	return matches[kind] == 1 ? found[kind] : text;
 }
 
 bool ValidateJsonCompletionOutput(const std::string &output, const std::string &response_schema, std::string &error) {
