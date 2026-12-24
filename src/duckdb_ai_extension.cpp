@@ -255,6 +255,8 @@ struct AiChunkScanData : public LocalTableFunctionState {
 	std::string input;
 	TextChunkPlan chunks;
 	idx_t heading_line_start = 0;
+	//! The marks that opened the code block around heading_line_start, such as "```". Empty outside a code block.
+	std::string code_fence;
 	idx_t page_offset = 0;
 	idx_t page = 1;
 	std::string heading;
@@ -9536,6 +9538,12 @@ bool IsChunkWhitespace(char value) {
 	return value == ' ' || value == '\t' || value == '\r' || value == '\n';
 }
 
+//! True after an empty line, with Unix or Windows line endings.
+bool EndsParagraph(const std::string &input, idx_t byte) {
+	return (byte >= 2 && input.compare(byte - 2, 2, "\n\n") == 0) ||
+	       (byte >= 4 && input.compare(byte - 4, 4, "\r\n\r\n") == 0);
+}
+
 idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan, idx_t start, idx_t target) {
 	auto minimum = start + MaxValue<idx_t>(1, (target - start) / 2);
 	auto find_boundary = [&](uint8_t kind) {
@@ -9545,7 +9553,7 @@ idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan,
 			if (kind == 0 && byte > 0 && input[byte - 1] == '\f') {
 				return candidate;
 			}
-			if (kind == 0 && byte >= 2 && input[byte - 1] == '\n' && input[byte - 2] == '\n') {
+			if (kind == 0 && EndsParagraph(input, byte)) {
 				return candidate;
 			}
 			if (kind == 1 && byte > 0 && (input[byte - 1] == '.' || input[byte - 1] == '!' || input[byte - 1] == '?') &&
@@ -9570,20 +9578,42 @@ idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan,
 	return target;
 }
 
-void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &line_start, std::string &heading) {
+//! Follows the headings up to byte_offset. A "# comment" in a fenced code block is not a heading.
+void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &line_start, std::string &heading,
+                            std::string &code_fence) {
 	while (line_start <= byte_offset && line_start < input.size()) {
 		auto line_end = input.find_first_of("\n\f", line_start);
 		if (line_end == std::string::npos) {
 			line_end = input.size();
 		}
-		auto marker_end = line_start;
-		while (marker_end < line_end && input[marker_end] == '#' && marker_end - line_start < 6) {
+		auto line = input.substr(line_start, line_end - line_start);
+		line_start = line_end + 1;
+		auto text_start = line.find_first_not_of(' ');
+		auto mark = text_start == std::string::npos || text_start > 3 ? ' ' : line[text_start];
+		if (mark == '`' || mark == '~') {
+			auto fence_end = MinValue<size_t>(line.find_first_not_of(mark, text_start), line.size());
+			auto rest = line.substr(fence_end);
+			if (code_fence.empty()) {
+				// Inline code such as ```x``` also starts with backticks.
+				if (fence_end - text_start >= 3 && (mark == '~' || rest.find('`') == std::string::npos)) {
+					code_fence = std::string(fence_end - text_start, mark);
+				}
+			} else if (mark == code_fence[0] && fence_end - text_start >= code_fence.size() &&
+			           TrimAscii(rest).empty()) {
+				code_fence.clear();
+			}
+			continue;
+		}
+		if (!code_fence.empty()) {
+			continue;
+		}
+		size_t marker_end = 0;
+		while (marker_end < line.size() && line[marker_end] == '#' && marker_end < 6) {
 			marker_end++;
 		}
-		if (marker_end > line_start && marker_end < line_end && input[marker_end] == ' ') {
-			heading = TrimAscii(input.substr(marker_end + 1, line_end - marker_end - 1));
+		if (marker_end > 0 && marker_end < line.size() && line[marker_end] == ' ') {
+			heading = TrimAscii(line.substr(marker_end + 1));
 		}
-		line_start = line_end + 1;
 	}
 }
 
@@ -9607,6 +9637,7 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 	auto overlap = static_cast<idx_t>(std::floor(static_cast<double>(size) * settings.overlap_percent / 100.0));
 	plan.stride = size - overlap;
 	bool skipped_duplicate = false;
+	bool windows_paragraphs = false;
 	if (settings.strategy == "fixed" || plan.codepoints <= size) {
 		plan.count = plan.codepoints <= size ? 1 : 1 + (plan.codepoints - size + plan.stride - 1) / plan.stride;
 	} else {
@@ -9615,6 +9646,9 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 			auto end = MinValue<idx_t>(plan.codepoints, start + size);
 			if (end < plan.codepoints) {
 				end = FindRecursiveChunkEnd(input, plan, start, end);
+				auto byte = plan.ByteOffset(end);
+				windows_paragraphs =
+				    windows_paragraphs || (byte >= 2 && input[byte - 2] == '\r' && EndsParagraph(input, byte));
 			}
 			// A paragraph or page break can fall entirely inside the overlap.
 			// Resume after it instead of emitting the same suffix a second time.
@@ -9644,6 +9678,10 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 	hash = StableTextHash(duckdb_fmt::format("|{}|{}|{:.6f}", settings.strategy, size, settings.overlap_percent), hash);
 	if (skipped_duplicate) {
 		hash = StableTextHash("|distinct-ends", hash);
+	}
+	if (windows_paragraphs) {
+		// Earlier versions split these texts elsewhere, so the same id would name another chunk.
+		hash = StableTextHash("|windows-paragraphs", hash);
 	}
 	plan.id_prefix = duckdb_fmt::format("{}:{:016x}:", plan.source_id, hash);
 	return plan;
@@ -9843,6 +9881,7 @@ void LoadChunkInputRow(ClientContext &context, const AiChunkBindData &bind_data_
 	state.input.clear();
 	state.chunks = TextChunkPlan {};
 	state.heading_line_start = 0;
+	state.code_fence.clear();
 	state.page_offset = 0;
 	state.page = 1;
 	state.heading.clear();
@@ -9918,7 +9957,7 @@ OperatorResultType AiChunkFunction(ExecutionContext &context, TableFunctionInput
 		set_string(plan.id_prefix + std::to_string(index));
 		set_ubigint(index);
 		if (bind_data.prep_search) {
-			AdvanceMarkdownHeading(data.input, byte_start, data.heading_line_start, data.heading);
+			AdvanceMarkdownHeading(data.input, byte_start, data.heading_line_start, data.heading, data.code_fence);
 			data.page += NumericCast<idx_t>(
 			    std::count(data.input.data() + data.page_offset, data.input.data() + byte_start, '\f'));
 			data.page_offset = byte_start;

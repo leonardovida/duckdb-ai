@@ -1384,6 +1384,16 @@ ORDER BY chunk_index;
 2	11	19
 3	17	21
 
+# An empty line ends a paragraph with Windows line endings too.
+query III
+SELECT chunk_index, start_offset, end_offset
+FROM ai_generate_chunks('One. Two' || repeat(chr(13) || chr(10), 2) || 'three. four five', chunk_size := 20,
+                        overlap_percent := 0)
+ORDER BY chunk_index;
+----
+0	0	12
+1	12	28
+
 # Existing IDs remain stable when the chunk sequence is unchanged.
 query T
 SELECT chunk_id FROM ai_generate_chunks('é🙂abc', chunk_size := 2, overlap_percent := 0, strategy := 'fixed')
@@ -1433,6 +1443,14 @@ SELECT string_agg(chunk_to_retrieve, '' ORDER BY chunk_index) =
 FROM chunks;
 ----
 true
+
+# A comment in a fenced code block is not a heading.
+query T
+SELECT string_agg(DISTINCT heading, ',' ORDER BY heading)
+FROM ai_prep_search(replace('# Setup|```sh|# install it|make|```|text|# Use|~~~|```|# no|~~~|end', '|', chr(10)),
+                    chunk_size := 4, overlap_percent := 0, strategy := 'fixed');
+----
+Setup,Use
 
 # Overlapping chunks retain the heading and page at their start offset.
 query ITI
