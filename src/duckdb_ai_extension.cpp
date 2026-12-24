@@ -4655,6 +4655,22 @@ bool MatchClassificationLabel(const std::vector<std::string> &labels, const std:
 	return false;
 }
 
+//! Returns whether the text goes on with the same word at the position, so that a label which ends there is only a part
+//! of the word: "C" in "C++" or "caf" in "café".
+bool ContinuesWord(const std::string &text, size_t position) {
+	if (position >= text.size()) {
+		return false;
+	}
+	auto c = static_cast<unsigned char>(text[position]);
+	if (c < 0x80) {
+		return std::isalnum(c) || c == '+' || c == '#';
+	}
+	// Dashes and quotes (U+2000 to U+206F), CJK punctuation (U+3000 to U+303F) and full-width punctuation end a word.
+	auto prefix = text.substr(position, 2);
+	return prefix != "\xE2\x80" && prefix != "\xE2\x81" && prefix != "\xE3\x80" && prefix != "\xEF\xBC" &&
+	       prefix != "\xC2\xA0";
+}
+
 bool CanonicalClassificationLabel(const std::string &parameter, const std::string &candidate, std::string &canonical,
                                   std::string &error) {
 	auto labels = ClassificationLabelsFromParameter(parameter);
@@ -4681,7 +4697,7 @@ bool CanonicalClassificationLabel(const std::string &parameter, const std::strin
 			if (key.size() <= best_length || lowered.compare(0, key.size(), key) != 0) {
 				continue;
 			}
-			if (lowered.size() == key.size() || !std::isalnum(static_cast<unsigned char>(lowered[key.size()]))) {
+			if (!ContinuesWord(lowered, key.size())) {
 				canonical = label;
 				best_length = key.size();
 			}
