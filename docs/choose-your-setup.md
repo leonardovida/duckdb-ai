@@ -118,7 +118,10 @@ You have two options:
 
 - **Use `ai` in a pipeline that you run.** Label the rows in your own DuckDB
   process, write the finished table to MotherDuck, and let dashboards and
-  applications read it there.
+  applications read it there. The process can be a [MotherDuck
+  Flight](https://motherduck.com/docs/concepts/compute/flights/#run-a-local-duckdb-with-community-extensions),
+  which can install community extensions in a local DuckDB. Use DuckDB 2.0.1,
+  because [MotherDuck does not accept 2.0.0 clients](https://motherduck.com/docs/about-motherduck/release-notes/).
 - **Use MotherDuck's own [AI functions](https://motherduck.com/docs/sql-reference/motherduck-sql-reference/ai-functions/)**,
   such as `prompt` and `embedding`, when the call must run on its servers.
 

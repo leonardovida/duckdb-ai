@@ -11,6 +11,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 - The extension builds against DuckDB 2.0.1. MotherDuck does not accept connections from DuckDB 2.0.0 clients, so use DuckDB 2.0.1 when you combine `ai` with MotherDuck. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)
 
+### Features
+
+- `ai_model_catalog()`, `ai_model_prices()` and cost estimates include TypeSafe `jev-1.16.0`. Estimates use the standard price of $0.042 per million input tokens, not the lower introductory price that ends on December 31, 2026.
+
 ### Fixed
 
 - `ai_classify_labels()` returns every label of a reply such as `billing, technical`. It kept only the first label of a comma-separated, line-separated or `*` list and reported an error for a numbered list. [#165](https://github.com/leonardovida/duckdb-ai/pull/165)
