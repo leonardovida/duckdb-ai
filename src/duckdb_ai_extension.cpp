@@ -4882,6 +4882,24 @@ bool StartsWithSqlKeyword(const std::string &text) {
 	return false;
 }
 
+//! Returns the tag of a dollar-quoted string that starts at the position, such as "$$" or "$body$", or an empty string.
+std::string DollarQuoteTag(const std::string &sql, size_t start) {
+	// A '$' inside a name, such as a$b$c, does not start a string.
+	if (sql[start] != '$' ||
+	    (start > 0 && (std::isalnum(static_cast<unsigned char>(sql[start - 1])) || sql[start - 1] == '_'))) {
+		return "";
+	}
+	auto end = start + 1;
+	while (end < sql.size() && (std::isalnum(static_cast<unsigned char>(sql[end])) || sql[end] == '_')) {
+		end++;
+	}
+	// $1 is a parameter.
+	if (end >= sql.size() || sql[end] != '$' || (sql[start + 1] >= '0' && sql[start + 1] <= '9')) {
+		return "";
+	}
+	return sql.substr(start, end - start + 1);
+}
+
 //! Returns the position of the first ';' outside quotes and comments, or npos.
 size_t FirstStatementEnd(const std::string &sql) {
 	for (size_t i = 0; i < sql.size(); i++) {
@@ -4895,6 +4913,16 @@ size_t FirstStatementEnd(const std::string &sql) {
 				return std::string::npos;
 			}
 			i = close;
+		} else if (c == '$') {
+			auto tag = DollarQuoteTag(sql, i);
+			if (tag.empty()) {
+				continue;
+			}
+			auto close = sql.find(tag, i + tag.size());
+			if (close == std::string::npos) {
+				return std::string::npos;
+			}
+			i = close + tag.size() - 1;
 		} else if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
 			i = sql.find('\n', i);
 			if (i == std::string::npos) {
