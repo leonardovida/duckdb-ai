@@ -1045,8 +1045,9 @@ Result: `VARCHAR`
 Description: Classifies text into zero or more labels from `labels`. `labels`
 can be a comma-separated `VARCHAR` or a `VARCHAR[]`; use `VARCHAR[]` when labels
 may contain commas. The model is asked for a JSON array of labels from the
-configured set. Unquoted arrays (`[billing, other]`), a single bare label and a
-bullet list are also accepted, and repeated labels are returned once. A reply
+configured set. Unquoted arrays (`[billing, other]`), a single bare label, a
+comma-separated list and a bullet or numbered list are also accepted, and
+repeated labels are returned once. A reply
 with a label outside the set raises an error or follows `on_error`.
 
 Example:

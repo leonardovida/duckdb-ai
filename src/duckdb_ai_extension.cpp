@@ -4649,46 +4649,83 @@ bool ValidateMultiClassificationLabels(const std::string &parameter, std::vector
 	return true;
 }
 
-// Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a bullet list.
+//! Removes a list marker such as "- ", "* " or "2. " from the start of a line.
+std::string StripListMarker(const std::string &line) {
+	auto text = TrimAscii(line);
+	if (text.size() >= 2 && (text[0] == '-' || text[0] == '*') && text[1] == ' ') {
+		return TrimAscii(text.substr(2));
+	}
+	size_t digits = 0;
+	while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
+		digits++;
+	}
+	if (digits > 0 && digits + 1 < text.size() && (text[digits] == '.' || text[digits] == ')') &&
+	    text[digits + 1] == ' ') {
+		return TrimAscii(text.substr(digits + 2));
+	}
+	return text;
+}
+
+//! Splits a reply at newlines and commas. A label that contains commas stays in one piece.
+std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &labels, const std::string &reply) {
+	size_t max_commas = 0;
+	for (auto &label : labels) {
+		max_commas = MaxValue<size_t>(max_commas, std::count(label.begin(), label.end(), ','));
+	}
+	std::vector<std::string> pieces;
+	std::string canonical;
+	for (auto &line : StringUtil::Split(reply, '\n')) {
+		// A line that is a label can itself start like a list item, such as "1. Low".
+		auto item = MatchClassificationLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
+		auto parts = StringUtil::Split(item, ',');
+		for (size_t start = 0; start < parts.size();) {
+			auto length = MinValue<size_t>(max_commas + 1, parts.size() - start);
+			std::string piece;
+			for (; length > 0; length--) {
+				piece = parts[start];
+				for (size_t i = 1; i < length; i++) {
+					piece += "," + parts[start + i];
+				}
+				if (length == 1 || MatchClassificationLabel(labels, CleanLabelReply(piece), canonical)) {
+					break;
+				}
+			}
+			piece = CleanLabelReply(piece);
+			if (!piece.empty()) {
+				pieces.push_back(std::move(piece));
+			}
+			start += length;
+		}
+	}
+	return pieces;
+}
+
+// Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
 bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply, std::vector<std::string> &outputs,
                           std::string &error) {
 	auto text = TrimAscii(StripMarkdownJsonFence(reply));
 	if (duckdb_ai::ExtractJsonStringArray(text, outputs, error)) {
 		return true;
 	}
-	outputs.clear();
-	auto inner = text;
-	if (inner.size() >= 2 && inner.front() == '[' && inner.back() == ']') {
-		inner = inner.substr(1, inner.size() - 2);
+	auto labels = ClassificationLabelsFromParameter(parameter);
+	if (text.size() >= 2 && text.front() == '[' && text.back() == ']') {
+		text = text.substr(1, text.size() - 2);
+		outputs = SplitMultiLabelReply(labels, text);
 	} else {
+		outputs = SplitMultiLabelReply(labels, text);
 		std::string canonical;
 		std::string label_error;
-		if (CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
-			outputs.push_back(std::move(canonical));
+		size_t known = 0;
+		for (auto &output : outputs) {
+			known += CanonicalClassificationLabel(parameter, output, canonical, label_error) ? 1 : 0;
+		}
+		// With fewer than two labels, the rest of the reply is an explanation of the first one.
+		if (known < 2 && CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
+			outputs = {canonical};
 			return true;
 		}
 	}
-	std::string piece;
-	auto flush = [&]() {
-		auto item = TrimAscii(piece);
-		if (item.size() >= 2 && item[0] == '-' && item[1] == ' ') {
-			item = item.substr(2);
-		}
-		item = CleanLabelReply(item);
-		if (!item.empty()) {
-			outputs.push_back(std::move(item));
-		}
-		piece.clear();
-	};
-	for (auto c : inner) {
-		if (c == ',' || c == '\n') {
-			flush();
-		} else {
-			piece += c;
-		}
-	}
-	flush();
-	if (outputs.empty() && !TrimAscii(inner).empty()) {
+	if (outputs.empty() && !TrimAscii(text).empty()) {
 		error = "expected a JSON array of strings, got: " + text;
 		return false;
 	}

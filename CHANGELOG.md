@@ -11,6 +11,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 - The extension builds against DuckDB 2.0.1. MotherDuck does not accept connections from DuckDB 2.0.0 clients, so use DuckDB 2.0.1 when you combine `ai` with MotherDuck. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)
 
+### Fixed
+
+- `ai_classify_labels()` returns every label of a reply such as `billing, technical`. It kept only the first label of a comma-separated, line-separated or `*` list and reported an error for a numbered list. [#165](https://github.com/leonardovida/duckdb-ai/pull/165)
+
 ## 0.13.0 - 2026-12-23
 
 ### Highlights

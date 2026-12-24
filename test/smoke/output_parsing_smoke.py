@@ -141,10 +141,23 @@ def run(duckdb_path):
             ("[billing, technical, billing]", "[billing, technical]"),
             ("technical", "[technical]"),
             ("- billing~NL~- technical", "[billing, technical]"),
+            ("billing, technical", "[billing, technical]"),
+            ("billing~NL~technical", "[billing, technical]"),
+            ("Labels: billing, technical.", "[billing, technical]"),
+            ("1. billing~NL~2. technical", "[billing, technical]"),
+            ("* billing~NL~* technical", "[billing, technical]"),
+            ("technical~NL~The user reports a crash, twice.", "[technical]"),
             ('["Billing", "billing"]', "[billing]"),
             ("```json~NL~[]~NL~```", "[]"),
         ]:
             assert value(f"ai_classify_labels({reply(text)}, {labels})::VARCHAR") == expected, text
+        comma_labels = "['billing, overdue', 'performance']"
+        for text in ("billing, overdue, performance", "[billing, overdue, performance]"):
+            assert value(f"len(ai_classify_labels({reply(text)}, {comma_labels}))") == 2, text
+        query(
+            f"SELECT ai_classify_labels({reply('billing, technical, other')}, {labels});",
+            error="outside the allowed label set",
+        )
 
         # Booleans: punctuation, markdown, quotes and a reason after the answer.
         for text, expected in [
