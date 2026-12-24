@@ -91,9 +91,9 @@ development headers. This builds a separate DuckDB CLI with `ai` linked in.
 It leaves your system CLI and Python package unchanged.
 
 ```sh
-git clone --branch v0.13.0 --recurse-submodules \
-  https://github.com/leonardovida/duckdb-ai.git duckdb-ai-v0.13.0
-cd duckdb-ai-v0.13.0
+git clone --branch v0.13.1 --recurse-submodules \
+  https://github.com/leonardovida/duckdb-ai.git duckdb-ai-v0.13.1
+cd duckdb-ai-v0.13.1
 GEN=ninja make release
 ./build/release/duckdb
 ```
@@ -106,8 +106,8 @@ SELECT version() AS duckdb, extension_version AS ai
 FROM duckdb_extensions() WHERE extension_name = 'ai';
 ```
 
-The [v0.13.0 source](https://github.com/leonardovida/duckdb-ai/releases/tag/v0.13.0)
-pins DuckDB 2.0.0. Expect `v2.0.0` and `0.13.0`. Keep both submodules at
+The [v0.13.1 source](https://github.com/leonardovida/duckdb-ai/releases/tag/v0.13.1)
+pins DuckDB 2.0.1. Expect `v2.0.1` and `0.13.1`. Keep both submodules at
 the revisions recorded in the release. For development checks, see
 [Contributing](https://github.com/leonardovida/duckdb-ai/blob/main/CONTRIBUTING.md).
 

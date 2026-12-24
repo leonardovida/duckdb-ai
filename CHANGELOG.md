@@ -7,6 +7,18 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-24
+
+### Highlights
+
+- The extension works with MotherDuck again, because it builds against DuckDB 2.0.1. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)
+- A `WHERE` clause that combines `ai_filter()` with other conditions calls the model only for the rows that pass those conditions. Some queries sent a request for every row. [#167](https://github.com/leonardovida/duckdb-ai/pull/167)
+- The read-only check rejects functions that write to an attached database, such as `postgres_execute()` and `md_delete_flight()`. [#166](https://github.com/leonardovida/duckdb-ai/pull/166)
+
+### Upgrading from 0.13.0
+
+The SQL API is unchanged. Some answers that were accepted before are now errors, which follow `on_error` and `return_result`: answers that a provider stopped halfway, replies that only start with a label, rerank scores such as `1 out of 10`, and JSON that breaks an `if` or `dependentSchemas` rule. Refresh stored chunks and vectors of documents with Windows line endings.
+
 ### Compatibility
 
 - The extension builds against DuckDB 2.0.1. MotherDuck does not accept connections from DuckDB 2.0.0 clients, so use DuckDB 2.0.1 when you combine `ai` with MotherDuck. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)

@@ -1248,8 +1248,8 @@ When upgrading to 0.10.0, refresh stored chunks and vectors together for
 documents with overlap-only chunks or old platform-specific IDs. Generated
 hashes now have exactly 16 lowercase hex digits. Older Linux builds could
 produce 32 digits and older builds could format overlap differently under
-a non-English numeric locale. Releases after 0.13.0 also end paragraphs at empty
-lines with Windows line endings. Refresh the stored chunks and vectors of those
+a non-English numeric locale. From 0.13.1, paragraphs also end at empty lines
+with Windows line endings. Refresh the stored chunks and vectors of those
 documents.
 
 Example:
