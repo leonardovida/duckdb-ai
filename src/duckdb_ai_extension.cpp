@@ -31,6 +31,7 @@
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/config.hpp"
+#include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/parser/parser_extension.hpp"
 #include "duckdb/main/secret/secret.hpp"
 #include "duckdb/main/secret/secret_manager.hpp"
@@ -50,6 +51,7 @@
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb/storage/data_table.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
@@ -11195,6 +11197,34 @@ EvalPrediction Predict(const EvalRoute &route, const string &input) {
 
 } // namespace duckdb_ai
 
+//! Returns whether the expression sends a request to a model for each row. Local functions such as ai_count_tokens()
+//! are not volatile.
+static bool CallsModel(const Expression &expression) {
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &function = expression.Cast<BoundFunctionExpression>().Function();
+		if (function.GetStability() == FunctionStability::VOLATILE &&
+		    StringUtil::StartsWith(function.GetName().GetIdentifierName(), "ai_")) {
+			return true;
+		}
+	}
+	bool calls_model = false;
+	ExpressionIterator::EnumerateChildren(
+	    expression, [&](const Expression &child) { calls_model = calls_model || CallsModel(child); });
+	return calls_model;
+}
+
+//! Evaluates the conditions that call a model after the other conditions of the same filter. DuckDB does not sort
+//! conditions that can fail, so WHERE a % 10 = 0 AND ai_filter(...) would otherwise pay for every row.
+static void RunModelConditionsLast(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	if (plan->type == LogicalOperatorType::LOGICAL_FILTER) {
+		std::stable_partition(plan->expressions.begin(), plan->expressions.end(),
+		                      [](const unique_ptr<Expression> &expression) { return !CallsModel(*expression); });
+	}
+	for (auto &child : plan->children) {
+		RunModelConditionsLast(input, child);
+	}
+}
+
 static void LoadInternal(ExtensionLoader &loader) {
 	duckdb_ai::InitializeProviderRuntime();
 	RegisterSettings(loader);
@@ -11204,6 +11234,9 @@ static void LoadInternal(ExtensionLoader &loader) {
 	duckdb_ai::RegisterTraces(loader);
 	auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
 	ParserExtension::Register(config, ExternalModelParserExtension());
+	OptimizerExtension model_conditions;
+	model_conditions.optimize_function = RunModelConditionsLast;
+	OptimizerExtension::Register(config, std::move(model_conditions));
 
 	RegisterCompletionFunction(loader, "ai_complete", AiScalarBind<AiCompleteBind>);
 	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction("ai_chat", {LogicalType::ANY}, LogicalType::VARCHAR,

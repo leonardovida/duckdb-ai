@@ -15,6 +15,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 - `ai_classify_labels()` returns every label of a reply such as `billing, technical`. It kept only the first label of a comma-separated, line-separated or `*` list and reported an error for a numbered list. [#165](https://github.com/leonardovida/duckdb-ai/pull/165)
 - `ai_is_read_only_sql()` and the SQL functions reject `postgres_execute()`, `mysql_execute()`, `mssql_execute()`, MotherDuck and DuckLake functions that change something, such as `md_delete_flight()`, and functions that change grammar extensions or external models. They passed as read-only. [#166](https://github.com/leonardovida/duckdb-ai/pull/166)
+- `WHERE a % 10 = 0 AND ai_filter(...)` calls the model only for the rows that pass the other conditions. DuckDB could run the model function first and send every row. [#167](https://github.com/leonardovida/duckdb-ai/pull/167)
 
 ## 0.13.0 - 2026-12-23
 
