@@ -313,11 +313,13 @@ def stream(duckdb):
             # Reasoning in front of the answer never reaches the reader.
             rows = shell(duckdb, server, STREAM.format(options), mode="think")[0]
             assert "".join(row[1] for row in rows) == ANSWER, rows
-            # The closing tag alone also ends reasoning, unless the answer repeats it from the prompt.
+            # The closing tag alone also ends reasoning, unless the answer repeats it from the conversation.
+            think = options + ", system_prompt := 'Think in <think></think>'"
             for prompt, expected in (("Hi", ANSWER), ("Repeat: plan</think>", "plan</think>" + ANSWER)):
-                query = STREAM.format(options).replace("'Hi'", f"'{prompt}'")
-                rows = shell(duckdb, server, query, mode="closing")[0]
-                assert "".join(row[1] for row in rows) == expected, rows
+                query = STREAM.format(think).replace("'Hi'", f"'{prompt}'")
+                query += f"SELECT ai_chat([{{role: 'user', content: '{prompt}'}}]{think});"
+                rows, answer = shell(duckdb, server, query, mode="closing")
+                assert "".join(row[1] for row in rows) == answer[0][0] == expected, (rows, answer)
             # A server that ignores "stream" still answers, in one piece.
             assert shell(duckdb, server, STREAM.format(options), mode="nostream")[0][0][1] == ANSWER
 

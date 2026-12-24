@@ -1942,9 +1942,11 @@ std::string StripReasoning(const std::string &text, const std::string &prompt, b
 //! the same request returns without streaming, so parsing, prices and error handling do not change.
 class StreamedAnswer {
 public:
-	StreamedAnswer(const ProviderConfig &config_p, const std::string &request_p,
-	               const std::function<void(const std::string &)> &on_text_p)
-	    : config(config_p), request(request_p), on_text(on_text_p) {
+	StreamedAnswer(const ProviderConfig &config_p, const CompletionOptions &options)
+	    : config(config_p), on_text(options.on_text) {
+		for (auto &message : *options.messages) {
+			conversation += message.content + '\n';
+		}
 	}
 
 	bool Started() const {
@@ -2113,7 +2115,7 @@ private:
 			}
 		}
 		bool unfinished = false;
-		auto visible = StripReasoning(answer, request, unfinished);
+		auto visible = StripReasoning(answer, conversation, unfinished);
 		if (!visible.empty()) {
 			started = true;
 			on_text(visible);
@@ -2147,9 +2149,8 @@ private:
 	}
 
 	const ProviderConfig &config;
-	//! The answer can repeat a reasoning tag that the request has.
-	const std::string &request;
 	const std::function<void(const std::string &)> &on_text;
+	std::string conversation;
 	std::string line;
 	std::string answer;
 	std::string refusal;
@@ -2178,8 +2179,8 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 	};
 	std::unique_ptr<StreamedAnswer> stream;
 	for (long attempt = 0; attempt <= retry_policy.count; attempt++) {
-		if (options.on_text && !embedding) {
-			stream = std::unique_ptr<StreamedAnswer>(new StreamedAnswer(config, payload, options.on_text));
+		if (options.on_text && options.messages && !embedding) {
+			stream = std::unique_ptr<StreamedAnswer>(new StreamedAnswer(config, options));
 		}
 		try {
 			bool retry = false;
@@ -3453,7 +3454,8 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 
 //! Reasoning models served by llama.cpp, vLLM, LM Studio and some gateways put their reasoning inline, in front of the
 //! answer. It is not part of the answer, so it is removed. The chat template of many models opens the block in the
-//! prompt, and then the reply has only the closing tag. A reply that ends inside the block is unfinished.
+//! prompt, and then the reply has only the closing tag. A reply that ends inside the block is unfinished. The prompt
+//! does not include the system prompt, which can ask for the tags.
 std::string StripReasoning(const std::string &text, const std::string &prompt, bool &unfinished) {
 	auto start = text.find_first_not_of(" \t\r\n");
 	if (start == std::string::npos) {
