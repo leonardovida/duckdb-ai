@@ -126,6 +126,11 @@ def run(duckdb_path):
         assert value(f"ai_classify({reply('bug report: crash')}, ['bug', 'bug report'])") == "bug report"
         assert value(f"ai_classify({reply('P1: urgent')}, ['P1: urgent', 'P2'])") == "P1: urgent"
         query(f"SELECT ai_classify({reply('not sure')}, {labels});", error="outside the allowed label set")
+        # A label that is only the start of another word does not match.
+        for text, choices in [("C++", "['C', 'Rust']"), ("café", "['caf', 'bar']"), ("技术支持", "['技术', '账单']")]:
+            query(f"SELECT ai_classify({reply(text)}, {choices});", error="outside the allowed label set")
+        for text in ("技术：应用崩溃", "技术。", "技术—crash"):
+            assert value(f"ai_classify({reply(text)}, ['技术', '账单'])") == "技术", text
         query(f"SELECT ai_classify({reply(' ')}, {labels});", error="empty reply instead of a label")
 
         # Sentiment returns one of its three labels.
