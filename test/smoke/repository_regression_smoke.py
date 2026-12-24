@@ -161,6 +161,20 @@ def run(duckdb_path):
             schema_check('{"value":1}', schema, False, "nested false schema")
         schema_check("[1]", {"items": False}, False, "false items schema")
         schema_check("[]", {"items": False}, True, "empty array with false items")
+        for tuple_schema in (
+            {"prefixItems": [{"type": "string"}, {"type": "number"}], "items": False},
+            {"items": [{"type": "string"}, {"type": "number"}], "additionalItems": False},
+        ):
+            schema_check('["a",1]', tuple_schema, True, "tuple schema")
+            schema_check('["a"]', tuple_schema, True, "short tuple")
+            schema_check('[1,"a"]', tuple_schema, False, "tuple with swapped elements")
+            schema_check('["a",1,2]', tuple_schema, False, "tuple with an extra element")
+        schema_check(
+            '["a",1,2]', {"prefixItems": [{"type": "string"}], "items": {"type": "number"}}, True, "open tuple"
+        )
+        schema_check(
+            '["a",1,"b"]', {"prefixItems": [{"type": "string"}], "items": {"type": "number"}}, False, "open tuple rest"
+        )
         schema_check("[1]", {"contains": False}, False, "false contains schema")
         schema_check("[1]", {"contains": True}, True, "true contains schema")
         schema_check("[9007199254740992,9007199254740993]", {"uniqueItems": True}, True, "distinct large integers")
@@ -219,6 +233,15 @@ def run(duckdb_path):
             ("1e20", '{"multipleOf":1e19}', True),
             ("1e20", '{"multipleOf":3e19}', False),
             ("1e308", '{"multipleOf":1e307}', True),
+            ("123456.78", '{"multipleOf":0.01}', True),
+            ("-99999999.99", '{"multipleOf":0.01}', True),
+            ("123456.785", '{"multipleOf":0.01}', False),
+            ("0.7500000000001", '{"multipleOf":0.25}', False),
+            ("1.5e-13", '{"multipleOf":1e-13}', False),
+            ("3e-13", '{"multipleOf":1e-13}', True),
+            ("7", '{"multipleOf":0.5}', True),
+            ("1e300", '{"multipleOf":0.003}', False),
+            ("0.0", '{"multipleOf":0.3}', True),
         ):
             schema_check(
                 '{"value":' + response + '}',
