@@ -3330,11 +3330,18 @@ std::string IncompleteAnswerError(const std::string &reason) {
 		return "AI provider response stopped because max_tokens was reached; raise max_tokens or request a shorter "
 		       "response";
 	}
-	if (reason == "model_context_window_exceeded") {
+	// Mistral reports "model_length".
+	if (reason == "model_context_window_exceeded" || reason == "model_length") {
 		return "AI provider response stopped because the model's context window is full; shorten the input";
 	}
-	// Gemini adds a detail, as in "content_filter: SAFETY".
-	if (reason == "refusal" || StartsWith(reason, "content_filter")) {
+	// OpenRouter and Mistral report "error", DeepSeek "insufficient_system_resource" or "aborted", Z.AI
+	// "network_error".
+	if (reason == "error" || reason == "insufficient_system_resource" || reason == "aborted" ||
+	    reason == "network_error") {
+		return "AI provider stopped before the answer was complete (" + reason + "); try again or use another model";
+	}
+	// Gemini adds a detail, as in "content_filter: SAFETY". Z.AI reports "sensitive".
+	if (reason == "refusal" || reason == "sensitive" || StartsWith(reason, "content_filter")) {
 		return "AI provider declined to answer (" + reason + "); change the prompt or use another model";
 	}
 	if (reason == "schema_enforcement_failed") {
