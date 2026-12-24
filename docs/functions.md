@@ -1012,9 +1012,9 @@ type. Labels must be non-empty, non-NULL and unique ignoring case; an invalid
 label set fails (or returns NULL with `on_error := 'null'`) before any request
 is sent. The returned value is validated against the configured set and
 canonicalized to its original spelling. Replies that wrap the label in
-markdown or quotes, put it after a `Label:` prefix, or follow it with
-punctuation or an explanation still match. A reply that names no label raises
-an error or follows `on_error`.
+markdown, quotes or JSON, put it after a `Label:` prefix or an introduction, or
+follow it with punctuation or an explanation still match. A reply that names no
+label raises an error or follows `on_error`.
 
 With `provider := 'typesafe'` (alias `jev`), this sends a native Jev Choice
 question rather than generating a label as text. Jev accepts at most 255 options.
@@ -1046,9 +1046,11 @@ Result: `VARCHAR`
 Description: Classifies text into zero or more labels from `labels`. `labels`
 can be a comma-separated `VARCHAR` or a `VARCHAR[]`; use `VARCHAR[]` when labels
 may contain commas. The model is asked for a JSON array of labels from the
-configured set. Unquoted arrays (`[billing, other]`), a single bare label, a
-comma-separated list and a bullet or numbered list are also accepted, and
-repeated labels are returned once. A reply
+configured set. Unquoted arrays (`[billing, other]`), a single bare label,
+labels with commas, semicolons or "and" between them, and a bullet or numbered
+list are also accepted. In a list with an answer for each label, such as
+`billing: yes` and `other: no`, the labels with "no" are left out. `None` returns
+an empty list, unless it is a label. Repeated labels are returned once. A reply
 with a label outside the set raises an error or follows `on_error`.
 
 Example:

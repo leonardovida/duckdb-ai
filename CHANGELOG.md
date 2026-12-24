@@ -18,6 +18,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - A reply that ends inside its reasoning is an error instead of an empty string. [#183](https://github.com/leonardovida/duckdb-ai/pull/183)
 - An answer that stops for a tool call, a paused Claude turn or a server timeout is an error. The text before it, such as `Let me search for that.`, was returned as the answer. [#184](https://github.com/leonardovida/duckdb-ai/pull/184)
 - An empty answer from Claude, and `null` content from OpenAI-compatible servers, is an empty string. It was an error, unlike an empty answer from other providers. [#184](https://github.com/leonardovida/duckdb-ai/pull/184)
+- `ai_classify_labels()` returns every label of replies such as `billing; support`, `billing and support` and `["billing, support"]`. It returned only the first one. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
+- `ai_classify_labels()` leaves out a label that the model answers with "no", as in `billing: yes` and `support: no`. It returned both. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
+- `ai_classify()` and `ai_classify_labels()` find the labels in a JSON object, in an array with text around it, and below a line such as `Here are the labels:`. `ai_classify_labels()` reads `None` as no label. These replies were errors. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
 
 ## 0.13.1 - 2026-12-24
 

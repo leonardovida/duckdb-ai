@@ -122,8 +122,18 @@ def run(duckdb_path):
             ("The category: `billing`.", "billing"),
             ("technical~NL~The user reports a crash.", "technical"),
             ("billing - the invoice is wrong", "billing"),
+            ('{"label": "billing", "confidence": 0.9}', "billing"),
+            ('```json~NL~["technical"]~NL~```', "technical"),
+            ("Here is the classification:~NL~~NL~**Billing**", "billing"),
+            ("“Technical”", "technical"),
         ]:
             assert value(f"ai_classify({reply(text)}, {labels})") == expected, text
+        for text in (
+            '["billing", "technical"]',
+            "Here is my answer:~NL~Billing is not involved.",
+            "Not billing: technical",
+        ):
+            query(f"SELECT ai_classify({reply(text)}, {labels});", error="outside the allowed label set")
         assert value(f"ai_classify({reply('bug report: crash')}, ['bug', 'bug report'])") == "bug report"
         assert value(f"ai_classify({reply('P1: urgent')}, ['P1: urgent', 'P2'])") == "P1: urgent"
         query(f"SELECT ai_classify({reply('not sure')}, {labels});", error="outside the allowed label set")
@@ -171,15 +181,45 @@ def run(duckdb_path):
             ("Billing: wrong invoice~NL~Technical – a crash", "[billing, technical]"),
             ('["Billing", "billing"]', "[billing]"),
             ("```json~NL~[]~NL~```", "[]"),
+            # Other separators, an introduction, and an explanation below the labels.
+            ("billing; technical", "[billing, technical]"),
+            ("Billing and technical.", "[billing, technical]"),
+            ("billing | technical", "[billing, technical]"),
+            ("1. Billing 2. Technical", "[billing, technical]"),
+            ("Labels: billing & technical", "[billing, technical]"),
+            ("Here are the labels:~NL~~NL~* billing~NL~* technical (a crash)", "[billing, technical]"),
+            ("billing, technical~NL~~NL~Both apply, as the text mentions them.", "[billing, technical]"),
+            # JSON next to other text, or inside an object.
+            ('["billing", "technical"]~NL~~NL~Both apply.', "[billing, technical]"),
+            ('{"labels": ["billing", "technical"], "reason": "both"}', "[billing, technical]"),
+            ('["billing, technical"]', "[billing, technical]"),
+            # An answer for every label, and an answer without one.
+            ("billing: no~NL~technical: yes", "[technical]"),
+            ("Billing (no - it is paid); Technical (yes)", "[technical]"),
+            ("billing: no~NL~technical: no", "[]"),
+            ("None.", "[]"),
+            ('["none"]', "[]"),
         ]:
             assert value(f"ai_classify_labels({reply(text)}, {labels})::VARCHAR") == expected, text
+        assert (
+            value(
+                f"ai_classify_labels({reply('C++; terms and conditions')}, ['C', 'C++', 'terms', 'terms and conditions'])::VARCHAR"
+            )
+            == "[C++, terms and conditions]"
+        )
+        assert value(f"ai_classify_labels({reply('“技术”和“账单”')}, ['技术', '账单'])::VARCHAR") == "[技术, 账单]"
+        assert value(f"ai_classify_labels({reply('None')}, ['none', 'other'])::VARCHAR") == "[none]"
         comma_labels = "['billing, overdue', 'performance']"
         for text in ("billing, overdue, performance", "[billing, overdue, performance]"):
             assert value(f"len(ai_classify_labels({reply(text)}, {comma_labels}))") == 2, text
-        query(
-            f"SELECT ai_classify_labels({reply('billing, technical, other')}, {labels});",
-            error="outside the allowed label set",
-        )
+        for text in (
+            "billing, technical, other",
+            "No label applies: billing, technical",
+            "- [x] billing~NL~- [ ] technical",
+        ):
+            query(f"SELECT ai_classify_labels({reply(text)}, {labels});", error="outside the allowed label set")
+        text = "billing: no, it is paid~NL~technical: yes, a crash"
+        query(f"SELECT ai_classify_labels({reply(text)}, {labels});", error="expected a JSON array of labels")
 
         # Booleans: punctuation, markdown, quotes and a reason after the answer.
         for text, expected in [
