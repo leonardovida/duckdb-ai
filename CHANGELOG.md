@@ -13,7 +13,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ### Features
 
-- `ai_model_catalog()`, `ai_model_prices()` and cost estimates include TypeSafe `jev-1.16.0`. Estimates use the standard price of $0.042 per million input tokens, not the lower introductory price that ends on December 31, 2026.
+- `ai_model_catalog()`, `ai_model_prices()` and cost estimates include TypeSafe `jev-1.16.0`. Estimates use the standard price of $0.042 per million input tokens, not the lower introductory price that ends on December 31, 2026. [#176](https://github.com/leonardovida/duckdb-ai/pull/176)
 
 ### Fixed
 
