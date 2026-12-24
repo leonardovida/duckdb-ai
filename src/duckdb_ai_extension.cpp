@@ -3399,6 +3399,7 @@ std::string TrimAscii(const std::string &input);
 std::string CleanLabelReply(const std::string &reply);
 std::string UnquoteLabelReply(const std::string &reply);
 std::string StripReplyLabel(const std::string &reply);
+bool StartsWith(const std::string &input, const std::string &prefix);
 
 std::string BuildRerankSystemPrompt() {
 	return "Score candidate relevance to the search query on a scale from 0 to 1. Return only one decimal number. "
@@ -3431,21 +3432,52 @@ bool ParseStructuredScore(const std::string &input, double &score) {
 	return true;
 }
 
+//! True when the text after a leading number shows that the number is not a 0..1 score: "1 %", "1 / 10", "1 out of 5"
+//! or the start of a range such as "0-1" or "0 to 1". "0.8 out of 1" is a score.
+bool ContinuesAsAnotherNumber(const std::string &rest) {
+	auto next = LowerAscii(TrimAscii(rest));
+	auto number_after = [&](const std::string &separator) {
+		std::string number;
+		if (StartsWith(next, separator)) {
+			auto value = TrimAscii(next.substr(separator.size()));
+			number = value.substr(0, value.find_first_not_of("0123456789."));
+		}
+		return number;
+	};
+	for (std::string separator : {"/", "out of ", "of "}) {
+		auto scale = number_after(separator);
+		if (!scale.empty() && scale != "1" && scale != "1." && scale != "1.0") {
+			return true;
+		}
+	}
+	// A dash after a space starts an explanation. The en dash is common in ranges.
+	auto range = !number_after("to ").empty() || !number_after("or ").empty() ||
+	             (next.size() == rest.size() && (!number_after("-").empty() || !number_after("\xe2\x80\x93").empty()));
+	return range || StartsWith(next, "%");
+}
+
 // Reads a 0..1 score from a JSON {"score": ...} object or from a reply that starts with a plain decimal, such as
-// "0.8", "**0.85**", "Score: 0.7" or "0.9 - highly relevant". Hex, exponents, infinities and NaN are rejected.
+// "0.8", "0,8", "**0.85**", "Score: 0.7" or "0.9 - highly relevant". Hex, exponents, infinities and NaN are rejected.
 bool ParseRerankScore(const std::string &input, double &score) {
 	if (ParseStructuredScore(input, score)) {
 		return true;
 	}
 	auto text = StripReplyLabel(CleanLabelReply(UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(input)))));
+	auto is_digit = [&](size_t position) {
+		return position < text.size() && std::isdigit(static_cast<unsigned char>(text[position]));
+	};
 	size_t end = 0;
-	while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) {
+	while (is_digit(end)) {
 		end++;
 	}
 	auto integer_digits = end;
+	// Models write a decimal comma when the texts do. Without a digit after it, the comma is punctuation.
+	if (end > 0 && end < text.size() && text[end] == ',' && is_digit(end + 1)) {
+		text[end] = '.';
+	}
 	if (end < text.size() && text[end] == '.') {
 		end++;
-		while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end]))) {
+		while (is_digit(end)) {
 			end++;
 		}
 	}
@@ -3453,7 +3485,7 @@ bool ParseRerankScore(const std::string &input, double &score) {
 		return false;
 	}
 	if (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '.' ||
-	                          text[end] == '/' || text[end] == '%')) {
+	                          (text[end] == ',' && is_digit(end + 1)) || ContinuesAsAnotherNumber(text.substr(end)))) {
 		return false;
 	}
 	double value = 0;

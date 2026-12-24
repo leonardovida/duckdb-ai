@@ -21,6 +21,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - JSON Schema checks accept `123456.78` as a multiple of `0.01`, support tuples (`prefixItems`, or `items` with a list) and resolve percent-encoded `$ref` paths. Valid answers were rejected. [#170](https://github.com/leonardovida/duckdb-ai/pull/170)
 - JSON Schema checks apply `if`, `then`, `else` and `dependentSchemas`. They were ignored, so an answer that broke them passed. [#171](https://github.com/leonardovida/duckdb-ai/pull/171)
 - JSON functions accept a reply with a sentence after the JSON, and skip brackets in the text before it. `Here is [1]: {"a": 1}` returned `[1]`. [#172](https://github.com/leonardovida/duckdb-ai/pull/172)
+- `ai_rerank()` reads `0,85` as 0.85 and rejects replies such as `1 out of 10`, `1 %` and `0.5 to 0.7`. They returned 0, 1, 1 and 0.5. [#173](https://github.com/leonardovida/duckdb-ai/pull/173)
 
 ## 0.13.0 - 2026-12-23
 
