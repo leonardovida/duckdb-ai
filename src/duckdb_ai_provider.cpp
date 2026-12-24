@@ -81,12 +81,16 @@ struct CachedHttpResponse {
 	std::list<std::string>::iterator order_entry;
 };
 
+//! A request that other calls wait for. When it is done with neither a response nor an error, its owner stopped for a
+//! reason of its own, such as a cancelled query, and a waiter sends the request instead.
 struct PendingHttpResponse {
 	std::condition_variable cv;
 	bool done = false;
 	bool has_waiters = false;
 	HttpResponse response;
 	std::string error;
+	//! The timeout_seconds that ended the request, or 0. A waiter with a longer limit sends the request itself.
+	long timed_out_after = 0;
 };
 
 using PendingResponses = std::unordered_map<std::string, std::shared_ptr<PendingHttpResponse>>;
@@ -828,6 +832,7 @@ void StoreCachedResponseLocked(ProviderRuntimeState &state, const std::string &c
 
 bool ClientInterrupted(ClientContext *context);
 void ThrowIfClientInterrupted(ClientContext *context);
+long TimeoutSeconds(const CompletionOptions &options);
 
 //! The call used up deadline_ms. This is a failure of the call, so on_error applies, unlike an interrupted query.
 class DeadlineException : public IOException {
@@ -859,10 +864,7 @@ struct ResponseLookup {
 	ResponseLookup(const ResponseLookup &) = delete;
 	ResponseLookup &operator=(const ResponseLookup &) = delete;
 	~ResponseLookup() {
-		if (owner) {
-			std::lock_guard<std::mutex> lock(state.response_cache_mutex);
-			ReleaseLocked(state.response_cache_pending.find(PendingKey()));
-		}
+		Abandon();
 	}
 
 	bool Begin(std::string key_p, const CompletionOptions &options, HttpResponse &hit, int64_t dimensions = -1) {
@@ -898,20 +900,23 @@ struct ResponseLookup {
 		return false;
 	}
 
-	HttpResponse Wait(const CompletionOptions &options) {
+	//! Waits for the owner of the request. Returns false when the owner stopped for a reason that does not apply to
+	//! this call. The caller then starts over with Begin, which makes one of the waiters the new owner.
+	bool Wait(const CompletionOptions &options, HttpResponse &response) {
 		D_ASSERT(!owner && pending);
 		std::unique_lock<std::mutex> lock(state.response_cache_mutex);
 		while (!pending->cv.wait_until(lock, NextCheck(options), [&]() { return pending->done; })) {
 			ThrowIfClientInterrupted(options.client_context);
 			ThrowIfDeadlinePassed(options);
 		}
-		if (!pending->error.empty()) {
-			throw IOException("%s", pending->error);
+		if (pending->error.empty()) {
+			response = AsHit(pending->response);
+			return response.status != 0;
 		}
-		if (!pending->response.status) {
-			throw IOException("Shared AI request was cancelled before it completed");
+		if (pending->timed_out_after > 0 && TimeoutSeconds(options) > pending->timed_out_after) {
+			return false;
 		}
-		return AsHit(pending->response);
+		throw IOException("%s", pending->error);
 	}
 
 	void Publish(HttpResponse &response, const CompletionOptions &options) {
@@ -930,10 +935,20 @@ struct ResponseLookup {
 		ReleaseLocked(entry);
 	}
 
-	void Fail(const std::string &error) {
+	//! The provider did not answer. The waiters get the same error, so that they do not repeat a slow failure in turn.
+	void Fail(const std::string &error, long timed_out_after = 0) {
 		if (owner) {
 			std::lock_guard<std::mutex> lock(state.response_cache_mutex);
 			pending->error = error;
+			pending->timed_out_after = timed_out_after;
+			ReleaseLocked(state.response_cache_pending.find(PendingKey()));
+		}
+	}
+
+	//! This call stops, but the request itself did not fail. One of the waiters sends it instead.
+	void Abandon() {
+		if (owner) {
+			std::lock_guard<std::mutex> lock(state.response_cache_mutex);
 			ReleaseLocked(state.response_cache_pending.find(PendingKey()));
 		}
 	}
@@ -1298,6 +1313,13 @@ int64_t TokenReservation(int64_t estimated_tokens, int64_t token_limit_per_minut
 	return std::min(estimated_tokens, token_limit_per_minute);
 }
 
+//! A limit that the user set stopped the call before it sent a request. Other queries have limits of their own.
+class CallLimitException : public InvalidInputException {
+public:
+	explicit CallLimitException(const std::string &message) : InvalidInputException("%s", message) {
+	}
+};
+
 //! One counter per statement, shared by every vector, function and provider worker.
 //! Load settings on the first attempt so prepared statements use the current limits.
 class QueryRequestLimits : public ClientContextState {
@@ -1328,13 +1350,11 @@ public:
 	void Check(bool reserve = false) {
 		std::lock_guard<std::mutex> lock(mutex);
 		if (stop_after && failures >= stop_after) {
-			throw InvalidInputException(
-			    "Stopped after %lld consecutive provider failures (duckdb_ai_stop_after_failures)",
-			    static_cast<long long>(stop_after));
+			throw CallLimitException("Stopped after " + std::to_string(stop_after) +
+			                         " consecutive provider failures (duckdb_ai_stop_after_failures)");
 		}
 		if (max_requests >= 0 && attempts >= max_requests) {
-			throw InvalidInputException("Reached duckdb_ai_max_requests_per_query (%lld)",
-			                            static_cast<long long>(max_requests));
+			throw CallLimitException("Reached duckdb_ai_max_requests_per_query (" + std::to_string(max_requests) + ")");
 		}
 		if (reserve) {
 			attempts++;
@@ -1806,7 +1826,7 @@ public:
 			if (tenant_ledger) {
 				tenant_ledger->rejected++;
 			}
-			throw InvalidInputException("%s", message);
+			throw CallLimitException(message);
 		};
 		if (!std::isfinite(amount) || amount < 0) {
 			reject(std::string(limit < 0 ? "tenant_budget_usd" : "duckdb_ai_budget_usd") +
@@ -1874,11 +1894,15 @@ private:
 	double reserved = -1;
 };
 
+//! Whether deadline_ms ended a request. curl counts in whole milliseconds and can stop just before the deadline.
+bool StoppedByDeadline(const CompletionOptions &options, CURLcode code) {
+	return code == CURLE_OPERATION_TIMEDOUT &&
+	       options.deadline - std::chrono::steady_clock::now() < std::chrono::milliseconds(50);
+}
+
 //! The next step for a connection failure. Local servers are the usual cause: they are not running yet.
 std::string TransportHint(const ProviderConfig &config, const CompletionOptions &options, CURLcode code) {
-	// curl counts in whole milliseconds and can stop just before the deadline.
-	if (code == CURLE_OPERATION_TIMEDOUT &&
-	    options.deadline - std::chrono::steady_clock::now() < std::chrono::milliseconds(50)) {
+	if (StoppedByDeadline(options, code)) {
 		return "\nThe call reached deadline_ms (" + std::to_string(options.deadline_ms) +
 		       (options.fallbacks ? ", shared with the fallback models" : "") +
 		       "). Raise deadline_ms, lower max_tokens or use a faster model.";
@@ -2199,7 +2223,8 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 					limits->Finish(0);
 				}
 				if (transport) {
-					throw IOException("%s%s", ErrorMessage(ex), TransportHint(config, options, transport->code));
+					throw TransportException(transport->code,
+					                         ErrorMessage(ex) + TransportHint(config, options, transport->code));
 				}
 				throw;
 			}
@@ -4371,6 +4396,19 @@ void ValidateCompletionRequestLimits(const std::string &prompt, const std::strin
 	}
 }
 
+//! Tells the calls that wait for a request why it ended. A reason that is only about this call, such as a cancelled
+//! query, a deadline or a budget, does not fail them.
+void FailLookup(ResponseLookup &lookup, const std::exception &ex, const CompletionOptions &options) {
+	auto transport = dynamic_cast<const TransportException *>(&ex);
+	if (dynamic_cast<const InterruptException *>(&ex) || dynamic_cast<const DeadlineException *>(&ex) ||
+	    dynamic_cast<const CallLimitException *>(&ex) || (transport && StoppedByDeadline(options, transport->code))) {
+		lookup.Abandon();
+		return;
+	}
+	auto timed_out = transport && transport->code == CURLE_OPERATION_TIMEDOUT;
+	lookup.Fail(ErrorMessage(ex), timed_out ? TimeoutSeconds(options) : 0);
+}
+
 //! Fetch a provider response, going through the response cache and in-flight request coalescing
 //! when caching is enabled. Sets cache_key_out whenever the response cache is consulted so
 //! callers can evict entries that later fail response parsing.
@@ -4384,8 +4422,8 @@ HttpResponse FetchProviderResponse(const std::string &operation, const ProviderC
 	}
 	ResponseLookup lookup(RuntimeState(options));
 	HttpResponse response;
-	if (!lookup.Begin(ResponseCacheKeyPrefix(operation, config, endpoint, options) + payload, options, response,
-	                  dimensions)) {
+	auto key = ResponseCacheKeyPrefix(operation, config, endpoint, options) + payload;
+	while (!lookup.Begin(key, options, response, dimensions)) {
 		if (lookup.owner) {
 			try {
 				response =
@@ -4393,14 +4431,16 @@ HttpResponse FetchProviderResponse(const std::string &operation, const ProviderC
 				                     RequestHeaders(config, endpoint, options), options, estimated_tokens, retries_out);
 				lookup.Publish(response, options);
 			} catch (std::exception &ex) {
-				lookup.Fail(ErrorMessage(ex));
+				FailLookup(lookup, ex, options);
 				throw;
 			}
-		} else {
-			response = lookup.Wait(options);
+			break;
+		}
+		if (lookup.Wait(options, response)) {
+			break;
 		}
 	}
-	cache_key_out = std::move(lookup.key);
+	cache_key_out = std::move(key);
 	return response;
 }
 
@@ -5361,7 +5401,7 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 			for (auto i = begin; i < end; i++) {
 				auto row = pending[i].row;
 				if (cache_enabled) {
-					lookup_for(row).Fail(error);
+					FailLookup(lookup_for(row), ex, batch_options);
 				}
 				results[row].error = error;
 			}
@@ -5382,10 +5422,16 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 	}
 	// Complete every owned input before waiting. Two chunks can overlap in opposite orders.
 	auto wait_options = waiters.empty() ? options : RequestOperationOptions(options);
+	std::vector<idx_t> abandoned;
+	std::vector<std::string> abandoned_inputs;
 	for (auto row : waiters) {
 		HttpResponse cached;
 		try {
-			cached = lookup_for(row).Wait(wait_options);
+			if (!lookup_for(row).Wait(wait_options, cached)) {
+				abandoned.push_back(row);
+				abandoned_inputs.push_back(inputs[row]);
+				continue;
+			}
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
@@ -5397,6 +5443,15 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 			continue;
 		}
 		read_hit(row, cached);
+	}
+	if (!abandoned.empty()) {
+		// The queries that owned these requests stopped for a reason of their own.
+		auto retry_options = options;
+		retry_options.deadline = wait_options.deadline;
+		auto retried = EmbedMany(abandoned_inputs, retry_options, run_tasks, mode);
+		for (idx_t i = 0; i < abandoned.size(); i++) {
+			results[abandoned[i]] = std::move(retried[i]);
+		}
 	}
 	for (auto &duplicate : duplicates) {
 		auto row = duplicate.first;

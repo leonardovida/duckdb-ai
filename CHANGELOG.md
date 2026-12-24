@@ -11,6 +11,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 - `ai_model_catalog()`, `ai_model_prices()` and cost estimates include TypeSafe `jev-1.16.0`. Estimates use the standard price of $0.042 per million input tokens, not the lower introductory price that ends on December 31, 2026. [#176](https://github.com/leonardovida/duckdb-ai/pull/176)
 
+### Fixed
+
+- With `cache := true`, a query that waits for the same request as another connection no longer fails when that other query is cancelled or reaches its own deadline, budget, request limit or shorter timeout. It sends the request itself. It failed with `Interrupted!` or with the limit of the other query. [#182](https://github.com/leonardovida/duckdb-ai/pull/182)
+
 ## 0.13.1 - 2026-12-24
 
 ### Highlights

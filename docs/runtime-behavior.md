@@ -373,8 +373,10 @@ With caching enabled, identical embedding inputs within an option group
 are looked up once per chunk. Only misses reach the batch packer. Overlapping
 batches from different connections share in-flight inputs, including with a
 scalar call, when they have the same dimension constraint. An input owner completes its own work before waiting on other
-owners. Clearing the response cache detaches pending entries. Existing waiters
-can still finish, but a late reply cannot overwrite a newer entry.
+owners. When the owner is cancelled or reaches a limit of its own, such as
+`deadline_ms` or a budget, one of the waiters sends the request instead. A
+provider failure is shared. Clearing the response cache detaches pending entries.
+Existing waiters can still finish, but a late reply cannot overwrite a newer entry.
 
 Repeated decision inputs share one result within a chunk. Answer keys use
 positions within the request, so skipped NULLs and earlier batches do not
