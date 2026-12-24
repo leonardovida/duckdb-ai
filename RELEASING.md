@@ -47,7 +47,7 @@ catalog availability.
 
 ### DuckDB 2.0 releases (`repo.ref`)
 
-`main` builds against DuckDB 2.0.0, the catalog's default line since the
+`main` builds against DuckDB 2.0.1, the catalog's default line since the
 [version transition notice](https://github.com/duckdb/community-extensions/issues/3081).
 
 - Edit `extensions/ai/description.yml`:
@@ -56,7 +56,7 @@ catalog availability.
   - Keep `repo.variegata` pinned to the last DuckDB 1.5.6 release (below).
 - Link the release and the exact-commit CI run in the PR description.
 - Verify the terminal upstream workflow and a fresh isolated
-  `INSTALL ai FROM community; LOAD ai;` with DuckDB 2.0.0 before claiming catalog
+  `INSTALL ai FROM community; LOAD ai;` with DuckDB 2.0.1 before claiming catalog
   publication. Read back `extension_version` from `duckdb_extensions()`.
 
 PR title example: `ai: update to vX.Y.Z for DuckDB 2.0`.
