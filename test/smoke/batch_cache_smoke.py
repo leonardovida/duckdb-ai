@@ -418,6 +418,7 @@ def check_concurrent(library):
     api.duckdb_open.argtypes = [ctypes.c_char_p, ctypes.POINTER(ptr)]
     api.duckdb_connect.argtypes = [ptr, ctypes.POINTER(ptr)]
     api.duckdb_query.argtypes = [ptr, ctypes.c_char_p, ptr]
+    api.duckdb_interrupt.argtypes = [ptr]
     api.duckdb_disconnect.argtypes = [ctypes.POINTER(ptr)]
     api.duckdb_close.argtypes = [ctypes.POINTER(ptr)]
     handle = ptr()
@@ -426,14 +427,21 @@ def check_concurrent(library):
     def sql(index, statement):
         return api.duckdb_query(connections[index], statement.encode(), None)
 
-    def verify(expected, reverse=False):
-        items = "('second'),('blocked')" if reverse else "('blocked'),('second')"
+    def verify(expected, reverse=False, rows=2, options=""):
+        items = ["('blocked')", "('second')"][:rows]
         return f"""
-            SELECT CASE WHEN count(*) = 2 AND bool_and(v[2] = {expected} AND v[1] = length(t))
+            SELECT CASE WHEN count(*) = {rows} AND bool_and(v[2] = {expected} AND v[1] = length(t))
                         THEN 1 ELSE error('unexpected vector') END
-            FROM (SELECT t, ai_embed(t, secret := 'cache_smoke', cache := true) AS v
-                  FROM (VALUES {items}) s(t));
+            FROM (SELECT t, ai_embed(t, secret := 'cache_smoke', cache := true{options}) AS v
+                  FROM (VALUES {",".join(reversed(items) if reverse else items)}) s(t));
         """
+
+    def wait_for(condition):
+        for _ in range(200):
+            if sql(2, f"SELECT IF({condition}, 1, error('not yet')) FROM ai_cache_stats();") == 0:
+                return
+            threading.Event().wait(0.01)
+        raise AssertionError("cache statistics never reached " + condition)
 
     try:
         assert api.duckdb_open(None, ctypes.byref(handle)) == 0
@@ -453,18 +461,7 @@ def check_concurrent(library):
                 owner = pool.submit(sql, 0, verify(1))
                 assert mock.arrived.wait(5)
                 waiter = pool.submit(sql, 1, verify(1, True))
-                for _ in range(200):
-                    if (
-                        sql(
-                            2,
-                            "SELECT IF(coalesced = 2 AND in_flight = 2, 1, error('not joined')) FROM ai_cache_stats();",
-                        )
-                        == 0
-                    ):
-                        break
-                    threading.Event().wait(0.01)
-                else:
-                    raise AssertionError("concurrent batch never joined")
+                wait_for("coalesced = 2 AND in_flight = 2")
                 assert len(mock.requests) == 1
                 assert sql(2, "SELECT * FROM ai_clear_cache();") == 0
                 assert sql(2, verify(2)) == 0
@@ -510,6 +507,27 @@ def check_concurrent(library):
             assert invalid.result(timeout=10) != 0
         assert sql(2, verify(2)) == 0
         assert len(mock.requests) == 4, mock.requests
+
+        # A query that is cancelled or reaches a limit of its own must not fail the queries that wait for its request.
+        for rows, options in ((1, ""), (2, ""), (1, ", timeout_seconds := 1"), (2, ", deadline_ms := 1000")):
+            mock.shared = 0
+            mock.arrived.clear()
+            mock.release.clear()
+            mock.requests.clear()
+            assert sql(2, "SELECT * FROM ai_clear_cache();") == 0
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                try:
+                    owner = pool.submit(sql, 0, verify(1, rows=rows, options=options))
+                    assert mock.arrived.wait(5)
+                    waiter = pool.submit(sql, 1, verify(2, rows=rows))
+                    wait_for(f"coalesced = {rows}")
+                    if not options:
+                        api.duckdb_interrupt(connections[0])
+                    assert owner.result(timeout=10) != 0
+                    assert waiter.result(timeout=10) == 0, (rows, options)
+                finally:
+                    mock.release.set()
+            assert len(mock.requests) == 2, mock.requests
     finally:
         for connection in connections:
             api.duckdb_disconnect(ctypes.byref(connection))
