@@ -20,6 +20,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_enrich()` keeps the attempts of rows that a tenant budget, HTTP 402 or 408, a deadline or a cancelled request held back. Such rows counted as failed and were given up after `max_attempts`. [#169](https://github.com/leonardovida/duckdb-ai/pull/169)
 - JSON Schema checks accept `123456.78` as a multiple of `0.01`, support tuples (`prefixItems`, or `items` with a list) and resolve percent-encoded `$ref` paths. Valid answers were rejected. [#170](https://github.com/leonardovida/duckdb-ai/pull/170)
 - JSON Schema checks apply `if`, `then`, `else` and `dependentSchemas`. They were ignored, so an answer that broke them passed. [#171](https://github.com/leonardovida/duckdb-ai/pull/171)
+- JSON functions accept a reply with a sentence after the JSON, and skip brackets in the text before it. `Here is [1]: {"a": 1}` returned `[1]`. [#172](https://github.com/leonardovida/duckdb-ai/pull/172)
 
 ## 0.13.0 - 2026-12-23
 
