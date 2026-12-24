@@ -1942,8 +1942,9 @@ std::string StripReasoning(const std::string &text, const std::string &prompt, b
 //! the same request returns without streaming, so parsing, prices and error handling do not change.
 class StreamedAnswer {
 public:
-	StreamedAnswer(const ProviderConfig &config_p, const std::function<void(const std::string &)> &on_text_p)
-	    : config(config_p), on_text(on_text_p) {
+	StreamedAnswer(const ProviderConfig &config_p, const std::string &request_p,
+	               const std::function<void(const std::string &)> &on_text_p)
+	    : config(config_p), request(request_p), on_text(on_text_p) {
 	}
 
 	bool Started() const {
@@ -2112,7 +2113,7 @@ private:
 			}
 		}
 		bool unfinished = false;
-		auto visible = StripReasoning(answer, "", unfinished);
+		auto visible = StripReasoning(answer, request, unfinished);
 		if (!visible.empty()) {
 			started = true;
 			on_text(visible);
@@ -2146,6 +2147,8 @@ private:
 	}
 
 	const ProviderConfig &config;
+	//! The answer can repeat a reasoning tag that the request has.
+	const std::string &request;
 	const std::function<void(const std::string &)> &on_text;
 	std::string line;
 	std::string answer;
@@ -2176,7 +2179,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 	std::unique_ptr<StreamedAnswer> stream;
 	for (long attempt = 0; attempt <= retry_policy.count; attempt++) {
 		if (options.on_text && !embedding) {
-			stream = std::unique_ptr<StreamedAnswer>(new StreamedAnswer(config, options.on_text));
+			stream = std::unique_ptr<StreamedAnswer>(new StreamedAnswer(config, payload, options.on_text));
 		}
 		try {
 			bool retry = false;
