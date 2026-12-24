@@ -82,7 +82,8 @@ def main(duckdb):
             mock.reply = {"content": content, "stop_reason": reason, "usage": usage, **extra}
         else:
             usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
-            mock.reply = {"choices": [{"message": {"content": text}, "finish_reason": reason}], "usage": usage}
+            message = {"content": text, **extra}
+            mock.reply = {"choices": [{"message": message, "finish_reason": reason}], "usage": usage}
         query = "CREATE TABLE t AS SELECT ai_complete('hi', return_result := true) AS r;"
         return run(query + "SELECT r.value AS value, r.error AS error, total_tokens FROM t, ai_usage();", provider)[0]
 
@@ -92,6 +93,10 @@ def main(duckdb):
         ("anthropic", "max_tokens", "max_tokens was reached"),
         ("anthropic", "model_context_window_exceeded", "context window is full"),
         ("anthropic", "schema_enforcement_failed", "does not match response_schema"),
+        ("anthropic", "server_timeout", "stopped before the answer was complete (server_timeout)"),
+        ("anthropic", "pause_turn", "stopped for a tool (pause_turn)"),
+        ("anthropic", "tool_use", "stopped for a tool (tool_use)"),
+        ("openai", "tool_calls", "stopped for a tool (tool_calls)"),
         ("openai", "content_filter", "declined to answer (content_filter)"),
         ("openai", "content_filter: SAFETY", "declined to answer (content_filter: SAFETY)"),
         ("openai", "sensitive", "declined to answer (sensitive)"),
@@ -109,6 +114,14 @@ def main(duckdb):
             assert row["total_tokens"] == 10, (reason, text, row)
     for provider, reason in (("anthropic", "end_turn"), ("anthropic", "stop_sequence"), ("openai", "stop")):
         assert answer(provider, "Done", reason)["value"] == "Done", reason
+        # A complete answer without text: null content, or no content blocks.
+        row = answer(provider, None, reason)
+        assert row == {"value": "", "error": None, "total_tokens": 10}, (reason, row)
+    thinking = [{"type": "thinking", "thinking": "Nothing to say.", "signature": "s"}]
+    assert answer("anthropic", None, "end_turn", content=thinking)["value"] == ""
+    # vLLM reports a model that never ended its reasoning like this.
+    row = answer("openai", None, "stop", reasoning="hmm")
+    assert row["value"] is None and "contained only reasoning" in row["error"], row
 
     # Each provider's documented maximum number of texts per embedding request.
     embed = "SELECT count(*) AS n FROM (SELECT i, ai_embed(i::VARCHAR) AS v FROM range({}) t(i)) WHERE v[1] = i;"

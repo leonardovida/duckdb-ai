@@ -3362,9 +3362,44 @@ std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjs
 	} else if (config.protocol == "responses") {
 		YyjsonDirectString(root, "status", reason);
 	} else {
-		YyjsonDirectString(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "finish_reason", reason);
+		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
+		auto message = YyjsonObjectGet(choice, "message");
+		auto content = YyjsonObjectGet(message, "content");
+		YyjsonDirectString(choice, "finish_reason", reason);
+		// vLLM sends null content when the model never ended its reasoning.
+		std::string reasoning;
+		if (reason == "stop" && content && duckdb_yyjson::yyjson_is_null(content) &&
+		    (YyjsonDirectString(message, "reasoning_content", reasoning) ||
+		     YyjsonDirectString(message, "reasoning", reasoning)) &&
+		    !reasoning.empty()) {
+			return "reasoning_only";
+		}
 	}
 	return reason;
+}
+
+//! Returns whether the provider reports a complete answer that has no text. OpenAI-compatible servers then send null
+//! content, and Anthropic sends no content blocks or only its reasoning.
+bool IsEmptyAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
+	auto reason = ResponseStopReason(config, root);
+	if (config.protocol != "anthropic_messages") {
+		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
+		auto content = YyjsonObjectGet(YyjsonObjectGet(choice, "message"), "content");
+		return reason == "stop" && content && duckdb_yyjson::yyjson_is_null(content);
+	}
+	auto content = YyjsonObjectGet(root, "content");
+	if ((reason != "end_turn" && reason != "stop_sequence") || !content || !duckdb_yyjson::yyjson_is_arr(content)) {
+		return false;
+	}
+	duckdb_yyjson::yyjson_val *block;
+	size_t index, count;
+	yyjson_arr_foreach(content, index, count, block) {
+		std::string type;
+		if (!YyjsonDirectString(block, "type", type) || (type != "thinking" && type != "redacted_thinking")) {
+			return false;
+		}
+	}
+	return true;
 }
 
 //! The error for a response that ended before a usable answer, or an empty string. Such a response can still hold
@@ -3380,10 +3415,15 @@ std::string IncompleteAnswerError(const std::string &reason) {
 		return "AI provider response stopped because the model's context window is full; shorten the input";
 	}
 	// OpenRouter and Mistral report "error", DeepSeek "insufficient_system_resource" or "aborted", Z.AI
-	// "network_error".
+	// "network_error", Anthropic "server_timeout".
 	if (reason == "error" || reason == "insufficient_system_resource" || reason == "aborted" ||
-	    reason == "network_error") {
+	    reason == "network_error" || reason == "server_timeout") {
 		return "AI provider stopped before the answer was complete (" + reason + "); try again or use another model";
+	}
+	// The text so far only announces the tool call. Anthropic pauses a turn when a server tool ran too many times.
+	if (reason == "tool_calls" || reason == "tool_use" || reason == "function_call" || reason == "pause_turn") {
+		return "AI provider response stopped for a tool (" + reason +
+		       ") before the answer was complete; use ai_provider_call to run tools and continue the conversation";
 	}
 	// Gemini adds a detail, as in "content_filter: SAFETY". Z.AI reports "sensitive".
 	if (reason == "refusal" || reason == "sensitive" || StartsWith(reason, "content_filter")) {
@@ -3443,7 +3483,7 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 			return value;
 		}
 	}
-	if (root && !IncompleteAnswerError(ResponseStopReason(config, root)).empty()) {
+	if (root && (IsEmptyAnswer(config, root) || !IncompleteAnswerError(ResponseStopReason(config, root)).empty())) {
 		// Declined, or nothing but reasoning fit in the token limit. Return no text so the caller reports the reason
 		// and keeps the token counts, instead of failing here as an unreadable response.
 		return std::string();
