@@ -83,6 +83,9 @@
 #include <unordered_set>
 #include <utility>
 
+#include "utf8proc.hpp"
+#include "utf8proc_wrapper.hpp"
+
 namespace duckdb {
 
 namespace {
@@ -255,6 +258,8 @@ struct AiChunkScanData : public LocalTableFunctionState {
 	std::string input;
 	TextChunkPlan chunks;
 	idx_t heading_line_start = 0;
+	//! The marks that opened the code block around heading_line_start, such as "```". Empty outside a code block.
+	std::string code_fence;
 	idx_t page_offset = 0;
 	idx_t page = 1;
 	std::string heading;
@@ -3436,17 +3441,24 @@ bool ParseStructuredScore(const std::string &input, double &score) {
 //! or the start of a range such as "0-1" or "0 to 1". "0.8 out of 1" is a score.
 bool ContinuesAsAnotherNumber(const std::string &rest) {
 	auto next = LowerAscii(TrimAscii(rest));
+	if (StartsWith(next, "(")) {
+		next = TrimAscii(next.substr(1));
+	}
+	// Returns the word after the separator when it starts like a number, without punctuation at its end.
 	auto number_after = [&](const std::string &separator) {
 		std::string number;
 		if (StartsWith(next, separator)) {
 			auto value = TrimAscii(next.substr(separator.size()));
-			number = value.substr(0, value.find_first_not_of("0123456789."));
+			if (value.find_first_of("0123456789.") == 0) {
+				number = CleanLabelReply(value.substr(0, value.find_first_of(" \t\r\n)")));
+			}
 		}
 		return number;
 	};
 	for (std::string separator : {"/", "out of ", "of "}) {
 		auto scale = number_after(separator);
-		if (!scale.empty() && scale != "1" && scale != "1." && scale != "1.0") {
+		// The whole word counts, because "1/1,000" and "1/1e2" are other scales.
+		if (!scale.empty() && scale != "1" && scale != "1.0") {
 			return true;
 		}
 	}
@@ -4655,6 +4667,39 @@ bool MatchClassificationLabel(const std::vector<std::string> &labels, const std:
 	return false;
 }
 
+//! Returns whether the text goes on with the same word at the position, so that a label which ends there is only a part
+//! of the word: "C" in "C++" or "caf" in "café".
+bool ContinuesWord(const std::string &text, size_t position) {
+	if (position >= text.size()) {
+		return false;
+	}
+	auto c = static_cast<unsigned char>(text[position]);
+	if (c < 0x80) {
+		return std::isalnum(c) || c == '+' || c == '#';
+	}
+	int length = 0;
+	auto codepoint = Utf8Proc::UTF8ToCodepoint(text.data() + position, length, text.size() - position);
+	if (codepoint < 0) {
+		return false;
+	}
+	switch (utf8proc_category(codepoint)) {
+	case UTF8PROC_CATEGORY_LU:
+	case UTF8PROC_CATEGORY_LL:
+	case UTF8PROC_CATEGORY_LT:
+	case UTF8PROC_CATEGORY_LM:
+	case UTF8PROC_CATEGORY_LO:
+	case UTF8PROC_CATEGORY_MN:
+	case UTF8PROC_CATEGORY_MC:
+	case UTF8PROC_CATEGORY_ME:
+	case UTF8PROC_CATEGORY_ND:
+	case UTF8PROC_CATEGORY_NL:
+	case UTF8PROC_CATEGORY_NO:
+		return true;
+	default:
+		return false;
+	}
+}
+
 bool CanonicalClassificationLabel(const std::string &parameter, const std::string &candidate, std::string &canonical,
                                   std::string &error) {
 	auto labels = ClassificationLabelsFromParameter(parameter);
@@ -4681,7 +4726,7 @@ bool CanonicalClassificationLabel(const std::string &parameter, const std::strin
 			if (key.size() <= best_length || lowered.compare(0, key.size(), key) != 0) {
 				continue;
 			}
-			if (lowered.size() == key.size() || !std::isalnum(static_cast<unsigned char>(lowered[key.size()]))) {
+			if (!ContinuesWord(lowered, key.size())) {
 				canonical = label;
 				best_length = key.size();
 			}
@@ -4739,9 +4784,17 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	for (auto &label : labels) {
 		max_commas = MaxValue<size_t>(max_commas, std::count(label.begin(), label.end(), ','));
 	}
+	// Chinese, Japanese and Arabic have commas of their own: "，", "、" and "،". Keep one that is part of a label.
+	auto text = reply;
+	for (std::string comma : {"\xEF\xBC\x8C", "\xE3\x80\x81", "\xD8\x8C"}) {
+		if (std::none_of(labels.begin(), labels.end(),
+		                 [&](const std::string &label) { return label.find(comma) != std::string::npos; })) {
+			text = StringUtil::Replace(text, comma, ",");
+		}
+	}
 	std::vector<std::string> pieces;
 	std::string canonical;
-	for (auto &line : StringUtil::Split(reply, '\n')) {
+	for (auto &line : StringUtil::Split(text, '\n')) {
 		// A line that is a label can itself start like a list item, such as "1. Low".
 		auto item = MatchClassificationLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
 		auto parts = StringUtil::Split(item, ',');
@@ -4767,6 +4820,25 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	return pieces;
 }
 
+//! Returns whether a part of a reply names a label: the label alone, or the label and an explanation after a colon, a
+//! dash or a parenthesis, also in full width. "Billing is not involved" is a sentence that only starts with a label.
+bool NamesLabel(const std::vector<std::string> &labels, const std::string &part, std::string &canonical) {
+	for (auto &text : {part, StripReplyLabel(part)}) {
+		if (MatchClassificationLabel(labels, text, canonical)) {
+			return true;
+		}
+		for (std::string separator :
+		     {":", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
+			auto position = text.find(separator);
+			if (position != std::string::npos &&
+			    MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 // Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
 bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply, std::vector<std::string> &outputs,
                           std::string &error) {
@@ -4782,12 +4854,14 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		outputs = SplitMultiLabelReply(labels, text);
 		std::string canonical;
 		std::string label_error;
-		size_t known = 0;
+		std::set<std::string> named;
 		for (auto &output : outputs) {
-			known += CanonicalClassificationLabel(parameter, output, canonical, label_error) ? 1 : 0;
+			if (NamesLabel(labels, output, canonical)) {
+				named.insert(canonical);
+			}
 		}
 		// With fewer than two labels, the rest of the reply is an explanation of the first one.
-		if (known < 2 && CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
+		if (named.size() < 2 && CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
 			outputs = {canonical};
 			return true;
 		}
@@ -4866,6 +4940,24 @@ bool StartsWithSqlKeyword(const std::string &text) {
 	return false;
 }
 
+//! Returns the tag of a dollar-quoted string that starts at the position, such as "$$" or "$body$", or an empty string.
+std::string DollarQuoteTag(const std::string &sql, size_t start) {
+	// A '$' inside a name, such as a$b$c, does not start a string.
+	if (sql[start] != '$' || (start > 0 && (std::isalnum(static_cast<unsigned char>(sql[start - 1])) ||
+	                                        sql[start - 1] == '_' || sql[start - 1] == '$'))) {
+		return "";
+	}
+	auto end = start + 1;
+	while (end < sql.size() && (std::isalnum(static_cast<unsigned char>(sql[end])) || sql[end] == '_')) {
+		end++;
+	}
+	// $1 is a parameter.
+	if (end >= sql.size() || sql[end] != '$' || (sql[start + 1] >= '0' && sql[start + 1] <= '9')) {
+		return "";
+	}
+	return sql.substr(start, end - start + 1);
+}
+
 //! Returns the position of the first ';' outside quotes and comments, or npos.
 size_t FirstStatementEnd(const std::string &sql) {
 	for (size_t i = 0; i < sql.size(); i++) {
@@ -4879,6 +4971,16 @@ size_t FirstStatementEnd(const std::string &sql) {
 				return std::string::npos;
 			}
 			i = close;
+		} else if (c == '$') {
+			auto tag = DollarQuoteTag(sql, i);
+			if (tag.empty()) {
+				continue;
+			}
+			auto close = sql.find(tag, i + tag.size());
+			if (close == std::string::npos) {
+				return std::string::npos;
+			}
+			i = close + tag.size() - 1;
 		} else if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
 			i = sql.find('\n', i);
 			if (i == std::string::npos) {
@@ -9492,6 +9594,12 @@ bool IsChunkWhitespace(char value) {
 	return value == ' ' || value == '\t' || value == '\r' || value == '\n';
 }
 
+//! True after an empty line, with Unix or Windows line endings.
+bool EndsParagraph(const std::string &input, idx_t byte) {
+	return (byte >= 2 && input.compare(byte - 2, 2, "\n\n") == 0) ||
+	       (byte >= 4 && input.compare(byte - 4, 4, "\r\n\r\n") == 0);
+}
+
 idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan, idx_t start, idx_t target) {
 	auto minimum = start + MaxValue<idx_t>(1, (target - start) / 2);
 	auto find_boundary = [&](uint8_t kind) {
@@ -9501,7 +9609,7 @@ idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan,
 			if (kind == 0 && byte > 0 && input[byte - 1] == '\f') {
 				return candidate;
 			}
-			if (kind == 0 && byte >= 2 && input[byte - 1] == '\n' && input[byte - 2] == '\n') {
+			if (kind == 0 && EndsParagraph(input, byte)) {
 				return candidate;
 			}
 			if (kind == 1 && byte > 0 && (input[byte - 1] == '.' || input[byte - 1] == '!' || input[byte - 1] == '?') &&
@@ -9526,20 +9634,42 @@ idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan,
 	return target;
 }
 
-void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &line_start, std::string &heading) {
+//! Follows the headings up to byte_offset. A "# comment" in a fenced code block is not a heading.
+void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &line_start, std::string &heading,
+                            std::string &code_fence) {
 	while (line_start <= byte_offset && line_start < input.size()) {
 		auto line_end = input.find_first_of("\n\f", line_start);
 		if (line_end == std::string::npos) {
 			line_end = input.size();
 		}
-		auto marker_end = line_start;
-		while (marker_end < line_end && input[marker_end] == '#' && marker_end - line_start < 6) {
+		auto line = input.substr(line_start, line_end - line_start);
+		line_start = line_end + 1;
+		auto text_start = line.find_first_not_of(' ');
+		auto mark = text_start == std::string::npos || text_start > 3 ? ' ' : line[text_start];
+		if (mark == '`' || mark == '~') {
+			auto fence_end = MinValue<size_t>(line.find_first_not_of(mark, text_start), line.size());
+			auto rest = line.substr(fence_end);
+			if (code_fence.empty()) {
+				// Inline code such as ```x``` also starts with backticks.
+				if (fence_end - text_start >= 3 && (mark == '~' || rest.find('`') == std::string::npos)) {
+					code_fence = std::string(fence_end - text_start, mark);
+				}
+			} else if (mark == code_fence[0] && fence_end - text_start >= code_fence.size() &&
+			           TrimAscii(rest).empty()) {
+				code_fence.clear();
+			}
+			continue;
+		}
+		if (!code_fence.empty()) {
+			continue;
+		}
+		size_t marker_end = 0;
+		while (marker_end < line.size() && line[marker_end] == '#' && marker_end < 6) {
 			marker_end++;
 		}
-		if (marker_end > line_start && marker_end < line_end && input[marker_end] == ' ') {
-			heading = TrimAscii(input.substr(marker_end + 1, line_end - marker_end - 1));
+		if (marker_end > 0 && marker_end < line.size() && line[marker_end] == ' ') {
+			heading = TrimAscii(line.substr(marker_end + 1));
 		}
-		line_start = line_end + 1;
 	}
 }
 
@@ -9563,6 +9693,7 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 	auto overlap = static_cast<idx_t>(std::floor(static_cast<double>(size) * settings.overlap_percent / 100.0));
 	plan.stride = size - overlap;
 	bool skipped_duplicate = false;
+	bool windows_paragraphs = false;
 	if (settings.strategy == "fixed" || plan.codepoints <= size) {
 		plan.count = plan.codepoints <= size ? 1 : 1 + (plan.codepoints - size + plan.stride - 1) / plan.stride;
 	} else {
@@ -9571,6 +9702,9 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 			auto end = MinValue<idx_t>(plan.codepoints, start + size);
 			if (end < plan.codepoints) {
 				end = FindRecursiveChunkEnd(input, plan, start, end);
+				auto byte = plan.ByteOffset(end);
+				windows_paragraphs =
+				    windows_paragraphs || (byte >= 2 && input[byte - 2] == '\r' && EndsParagraph(input, byte));
 			}
 			// A paragraph or page break can fall entirely inside the overlap.
 			// Resume after it instead of emitting the same suffix a second time.
@@ -9600,6 +9734,10 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 	hash = StableTextHash(duckdb_fmt::format("|{}|{}|{:.6f}", settings.strategy, size, settings.overlap_percent), hash);
 	if (skipped_duplicate) {
 		hash = StableTextHash("|distinct-ends", hash);
+	}
+	if (windows_paragraphs) {
+		// Earlier versions split these texts elsewhere, so the same id would name another chunk.
+		hash = StableTextHash("|windows-paragraphs", hash);
 	}
 	plan.id_prefix = duckdb_fmt::format("{}:{:016x}:", plan.source_id, hash);
 	return plan;
@@ -9799,6 +9937,7 @@ void LoadChunkInputRow(ClientContext &context, const AiChunkBindData &bind_data_
 	state.input.clear();
 	state.chunks = TextChunkPlan {};
 	state.heading_line_start = 0;
+	state.code_fence.clear();
 	state.page_offset = 0;
 	state.page = 1;
 	state.heading.clear();
@@ -9874,7 +10013,7 @@ OperatorResultType AiChunkFunction(ExecutionContext &context, TableFunctionInput
 		set_string(plan.id_prefix + std::to_string(index));
 		set_ubigint(index);
 		if (bind_data.prep_search) {
-			AdvanceMarkdownHeading(data.input, byte_start, data.heading_line_start, data.heading);
+			AdvanceMarkdownHeading(data.input, byte_start, data.heading_line_start, data.heading, data.code_fence);
 			data.page += NumericCast<idx_t>(
 			    std::count(data.input.data() + data.page_offset, data.input.data() + byte_start, '\f'));
 			data.page_offset = byte_start;

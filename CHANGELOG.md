@@ -7,6 +7,18 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+## 0.13.1 - 2026-12-24
+
+### Highlights
+
+- The extension works with MotherDuck again, because it builds against DuckDB 2.0.1. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)
+- A `WHERE` clause that combines `ai_filter()` with other conditions calls the model only for the rows that pass those conditions. Some queries sent a request for every row. [#167](https://github.com/leonardovida/duckdb-ai/pull/167)
+- The read-only check rejects functions that write to an attached database, such as `postgres_execute()` and `md_delete_flight()`. [#166](https://github.com/leonardovida/duckdb-ai/pull/166)
+
+### Upgrading from 0.13.0
+
+The SQL API is unchanged. Some answers that were accepted before are now errors, which follow `on_error` and `return_result`: answers that a provider stopped halfway, replies that only start with a label, rerank scores such as `1 out of 10`, and JSON that breaks an `if` or `dependentSchemas` rule. Refresh stored chunks and vectors of documents with Windows line endings.
+
 ### Compatibility
 
 - The extension builds against DuckDB 2.0.1. MotherDuck does not accept connections from DuckDB 2.0.0 clients, so use DuckDB 2.0.1 when you combine `ai` with MotherDuck. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)
@@ -27,6 +39,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 - JSON functions accept a reply with a sentence after the JSON, and skip brackets in the text before it. `Here is [1]: {"a": 1}` returned `[1]`. [#172](https://github.com/leonardovida/duckdb-ai/pull/172)
 - `ai_rerank()` reads `0,85` as 0.85 and rejects replies such as `1 out of 10`, `1 %` and `0.5 to 0.7`. They returned 0, 1, 1 and 0.5. [#173](https://github.com/leonardovida/duckdb-ai/pull/173)
 - `ai_build_classifier()` accepts labels such as `**Billing**.`, as `ai_classify()` does, and stores the embedding model that it used. Without a configured embedding model it stored the chat model, and `ai_classify_optimized()` then failed. [#174](https://github.com/leonardovida/duckdb-ai/pull/174)
+- `ai_classify()` no longer reads `C++` as the label `C`, or `café` as `caf`. A reply outside the label set is an error. [#175](https://github.com/leonardovida/duckdb-ai/pull/175)
+- Generated SQL with a semicolon in a dollar-quoted string, such as `$$a;b$$`, is no longer cut off at that semicolon. [#177](https://github.com/leonardovida/duckdb-ai/pull/177)
+- `ai_generate_chunks()` and `ai_prep_search()` end a paragraph at an empty line with Windows line endings, and `# comment` in a fenced code block is no longer used as the heading. Refresh stored chunks of documents with Windows line endings. [#178](https://github.com/leonardovida/duckdb-ai/pull/178)
+- `ai_classify_labels()` splits a reply at Chinese, Japanese and Arabic commas. It returned only the first label for `技术、账单`. [#180](https://github.com/leonardovida/duckdb-ai/pull/180)
 
 ## 0.13.0 - 2026-12-23
 

@@ -126,6 +126,23 @@ def run(duckdb_path):
         assert value(f"ai_classify({reply('bug report: crash')}, ['bug', 'bug report'])") == "bug report"
         assert value(f"ai_classify({reply('P1: urgent')}, ['P1: urgent', 'P2'])") == "P1: urgent"
         query(f"SELECT ai_classify({reply('not sure')}, {labels});", error="outside the allowed label set")
+        # A label that is only the start of another word does not match.
+        for text, choices in [("C++", "['C', 'Rust']"), ("café", "['caf', 'bar']"), ("技术支持", "['技术', '账单']")]:
+            query(f"SELECT ai_classify({reply(text)}, {choices});", error="outside the allowed label set")
+        for text in ("技术：应用崩溃", "技术。", "技术—crash"):
+            assert value(f"ai_classify({reply(text)}, ['技术', '账单'])") == "技术", text
+        wide_labels = "['技术', '账单', '其他']"
+        for text, expected in [
+            ("技术：应用崩溃~NL~账单：发票错误", "[技术, 账单]"),
+            ("技术（应用崩溃）~NL~账单—发票错误", "[技术, 账单]"),
+            ("技术、账单", "[技术, 账单]"),
+            ("技术，账单", "[技术, 账单]"),
+            ("技术：应用崩溃，无法启动", "[技术]"),
+        ]:
+            assert value(f"ai_classify_labels({reply(text)}, {wide_labels})::VARCHAR") == expected, text
+        assert value(f"ai_classify_labels({reply('甲、乙')}, ['甲、乙', '甲'])::VARCHAR") == "[甲、乙]"
+        for text, label in [("إيجابي، النص جيد", "إيجابي"), ("技術｡", "技術")]:
+            assert value(f"ai_classify({reply(text)}, ['{label}', 'x'])") == label, text
         query(f"SELECT ai_classify({reply(' ')}, {labels});", error="empty reply instead of a label")
 
         # Sentiment returns one of its three labels.
@@ -147,6 +164,10 @@ def run(duckdb_path):
             ("1. billing~NL~2. technical", "[billing, technical]"),
             ("* billing~NL~* technical", "[billing, technical]"),
             ("technical~NL~The user reports a crash, twice.", "[technical]"),
+            ("technical~NL~Billing is not involved.", "[technical]"),
+            ("technical~NL~technical issue caused a crash, twice.", "[technical]"),
+            ("- billing: wrong invoice~NL~- technical (a crash)", "[billing, technical]"),
+            ("Billing: wrong invoice~NL~Technical – a crash", "[billing, technical]"),
             ('["Billing", "billing"]', "[billing]"),
             ("```json~NL~[]~NL~```", "[]"),
         ]:
@@ -183,9 +204,27 @@ def run(duckdb_path):
             ("0.9 - 2 of 3 terms match", 0.9),
             ("0.8 out of 1", 0.8),
             ("0.8/1.0", 0.8),
+            ("0.8/1, relevant", 0.8),
+            ("0.8 (out of 1)", 0.8),
         ]:
             assert value(f"ai_rerank({reply(text)}, 'q')") == expected, text
-        for text in ("0x1p-1", "1e-1", "8/10", "80%", "1.5", "1 %", "1 / 10", "1 out of 5", "0-1", "0 to 1", "0,1,1"):
+        for text in (
+            "0x1p-1",
+            "1e-1",
+            "8/10",
+            "80%",
+            "1.5",
+            "1 %",
+            "1 / 10",
+            "1 out of 5",
+            "0-1",
+            "0 to 1",
+            "0,1,1",
+            "1/1,000",
+            "0.8/1,5",
+            "1/1e2",
+            "1 (out of 10)",
+        ):
             assert value(f"ai_rerank({reply(text)}, 'q', on_error := 'null')") is None, text
 
         # Text outputs are trimmed and ai_extract drops a JSON fence.
@@ -258,6 +297,9 @@ def run(duckdb_path):
             ("```sql SELECT 43```", "SELECT 43"),
             ("SQL: SELECT 44;~NL~~NL~This selects 44.", "SELECT 44"),
             ("SELECT 'a;b' AS s; and then some words", "SELECT 'a;b' AS s"),
+            ("SELECT $$a;b$$ AS s; and then some words", "SELECT $$a;b$$ AS s"),
+            ("SELECT $t$a;$$b$t$ AS s; Done.", "SELECT $t$a;$$b$t$ AS s"),
+            ("SELECT 1 AS a$$b$$; and then some words", "SELECT 1 AS a$$b$$"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
 
