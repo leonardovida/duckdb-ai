@@ -602,7 +602,8 @@ Use [automatic model selection](#evaluations-and-auto-routing) with
 `model := 'auto', eval := 'triage'` to apply the tested template and model.
 
 Description: Calls a configured completion provider and returns the completion
-text as `VARCHAR`.
+text as `VARCHAR`. Reasoning that a server puts in front of the answer, such as a
+`<think>...</think>` block, is removed.
 
 Example:
 

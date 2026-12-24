@@ -18,7 +18,8 @@ def find_marker(value):
     if isinstance(value, str):
         start = value.find("<<<")
         end = value.find(">>>", start + 3) if start >= 0 else -1
-        return value[start + 3 : end].replace("~NL~", "\n") if end >= 0 else None
+        # "~/" keeps a closing tag out of the prompt, where it would mean that the answer may repeat it.
+        return value[start + 3 : end].replace("~NL~", "\n").replace("~/", "/") if end >= 0 else None
     items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
     for item in items:
         found = find_marker(item)
@@ -277,7 +278,22 @@ def run(duckdb_path):
         assert value(f"ai_extract_record({reply('DEEP:30000')}, '{schema}', on_error := 'null') IS NULL") is True
 
         # Reasoning blocks are removed; a reply cut off by max_tokens is an error, and its tokens are still logged.
-        assert value(f"ai_complete({reply('<think>hmm</think>~NL~Answer')})") == "Answer"
+        # Many chat templates put the opening tag in the prompt, so that the reply only has the closing one.
+        for text, expected in [
+            ("<think>hmm</think>~NL~Answer", "Answer"),
+            ("[THINK]hmm[/THINK]Answer", "Answer"),
+            ("hmm~NL~<~/think>~NL~~NL~Answer", "Answer"),
+            ("hmm.<~/think>Answer", "Answer"),
+            ("Close it with `<~/think>`.", "Close it with `</think>`."),
+            ("First <think>, then <~/think>.", "First <think>, then </think>."),
+            ("hmm</think>Answer", "hmm</think>Answer"),
+        ]:
+            assert value(f"ai_complete({reply(text)})") == expected, text
+        # Without the fix, the first word of the reasoning became the label.
+        assert (
+            value(f"ai_classify({reply('technical? No, an invoice.~NL~<~/think>~NL~billing')}, {labels})") == "billing"
+        )
+        query(f"SELECT ai_complete({reply('<think>hmm')});", error="contained only reasoning and no answer")
         query(f"SELECT ai_complete({reply('LENGTH:partial')});", error="max_tokens was reached")
         rows = query(
             f"SELECT ai_complete_json({reply('not json')}, on_error := 'null') AS r; "

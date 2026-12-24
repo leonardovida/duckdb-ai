@@ -1924,7 +1924,19 @@ std::string TransportHint(const ProviderConfig &config, const CompletionOptions 
 
 std::string RedactProviderSecrets(const ProviderConfig &config, const std::string &input);
 bool ExtractMessageContentText(duckdb_yyjson::yyjson_val *message, std::string &result);
-std::string StripLeadingReasoning(const std::string &text);
+
+//! The tags that models put around their reasoning when it is part of the reply.
+struct ReasoningTag {
+	const char *open;
+	const char *close;
+};
+constexpr ReasoningTag REASONING_TAGS[] = {{"<think>", "</think>"},
+                                           {"<thinking>", "</thinking>"},
+                                           {"<reasoning>", "</reasoning>"},
+                                           {"<thought>", "</thought>"},
+                                           {"[THINK]", "[/THINK]"}};
+
+std::string StripReasoning(const std::string &text, const std::string &prompt, bool &unfinished);
 
 //! Passes an answer on while the provider writes it. When the stream ends, it replaces the events with the body that
 //! the same request returns without streaming, so parsing, prices and error handling do not change.
@@ -2089,16 +2101,18 @@ private:
 		if (start == std::string::npos) {
 			return;
 		}
-		for (std::string tag : {"<think>", "<thinking>", "<reasoning>"}) {
-			auto length = std::min(tag.size(), answer.size() - start);
-			if (answer.compare(start, length, tag, 0, length) != 0) {
+		for (auto &tag : REASONING_TAGS) {
+			std::string open = tag.open;
+			auto length = std::min(open.size(), answer.size() - start);
+			if (answer.compare(start, length, open, 0, length) != 0) {
 				continue;
 			}
-			if (length < tag.size() || answer.find("</" + tag.substr(1), start) == std::string::npos) {
+			if (length < open.size() || answer.find(tag.close, start) == std::string::npos) {
 				return;
 			}
 		}
-		auto visible = StripLeadingReasoning(answer);
+		bool unfinished = false;
+		auto visible = StripReasoning(answer, "", unfinished);
 		if (!visible.empty()) {
 			started = true;
 			on_text(visible);
@@ -3341,6 +3355,8 @@ std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjs
 		YyjsonDirectString(root, "stop_reason", reason);
 	} else if (config.protocol == "ollama_chat") {
 		YyjsonDirectString(root, "done_reason", reason);
+	} else if (config.protocol == "responses") {
+		YyjsonDirectString(root, "status", reason);
 	} else {
 		YyjsonDirectString(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "finish_reason", reason);
 	}
@@ -3432,26 +3448,34 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 	                  ErrorBodySnippet(config, body));
 }
 
-//! Reasoning models served by llama.cpp, vLLM, LM Studio and some gateways put their reasoning inline as a leading
-//! <think>...</think> block. It is not part of the answer, so it is removed. An unclosed block means the reply was
-//! all reasoning (usually cut off by max_tokens), which leaves no answer text.
-std::string StripLeadingReasoning(const std::string &text) {
-	static const std::pair<const char *, const char *> tags[] = {
-	    {"<think>", "</think>"}, {"<thinking>", "</thinking>"}, {"<reasoning>", "</reasoning>"}};
+//! Reasoning models served by llama.cpp, vLLM, LM Studio and some gateways put their reasoning inline, in front of the
+//! answer. It is not part of the answer, so it is removed. The chat template of many models opens the block in the
+//! prompt, and then the reply has only the closing tag. A reply that ends inside the block is unfinished.
+std::string StripReasoning(const std::string &text, const std::string &prompt, bool &unfinished) {
 	auto start = text.find_first_not_of(" \t\r\n");
 	if (start == std::string::npos) {
 		return text;
 	}
-	for (auto &tag : tags) {
-		if (text.compare(start, std::strlen(tag.first), tag.first) != 0) {
+	auto answer_after = [&](size_t end) {
+		auto answer = text.find_first_not_of(" \t\r\n", end);
+		return answer == std::string::npos ? std::string() : text.substr(answer);
+	};
+	for (auto &tag : REASONING_TAGS) {
+		if (text.compare(start, std::strlen(tag.open), tag.open) != 0) {
 			continue;
 		}
-		auto end = text.find(tag.second, start);
-		if (end == std::string::npos) {
-			return std::string();
+		auto end = text.find(tag.close, start);
+		unfinished = end == std::string::npos;
+		return unfinished ? std::string() : answer_after(end + std::strlen(tag.close));
+	}
+	for (auto &tag : REASONING_TAGS) {
+		auto end = text.find(tag.close);
+		// An answer can also be about such a tag: it quotes the tag, has both tags or repeats the text of the prompt.
+		if (end == std::string::npos || text.find(tag.open) < end || prompt.find(tag.close) != std::string::npos ||
+		    (end > 0 && std::strchr("`\"'", text[end - 1]))) {
+			continue;
 		}
-		auto answer = text.find_first_not_of(" \t\r\n", end + std::strlen(tag.second));
-		return answer == std::string::npos ? std::string() : text.substr(answer);
+		return answer_after(end + std::strlen(tag.close));
 	}
 	return text;
 }
@@ -3612,8 +3636,8 @@ int64_t CheckedTokenSum(std::initializer_list<int64_t> counts) {
 	return total;
 }
 
-CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpResponse &response,
-                                       bool native = false) {
+CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpResponse &response, bool native = false,
+                                       const std::string &prompt = std::string()) {
 	std::string error;
 	auto body = native ? NativeResponseJson(response.body) : response.body;
 	auto doc = ReadYyjsonDocument(body, error);
@@ -3659,12 +3683,13 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	if (native && response_error && !duckdb_yyjson::yyjson_is_null(response_error)) {
 		throw IOException("Provider returned an error object");
 	}
+	result.finish_reason = ResponseStopReason(config, root);
 	if (native) {
 		result.text = body;
 	} else {
-		auto text = ExtractCompletionText(config, root, response.body);
-		result.text = StripLeadingReasoning(text);
-		if (result.text.empty() && !text.empty()) {
+		bool unfinished = false;
+		result.text = StripReasoning(ExtractCompletionText(config, root, response.body), prompt, unfinished);
+		if (unfinished && IncompleteAnswerError(result.finish_reason).empty()) {
 			result.finish_reason = "reasoning_only";
 		}
 	}
@@ -3708,7 +3733,6 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 			                                       std::max<int64_t>(0, result.cached_prompt_tokens),
 			                                       std::max<int64_t>(0, result.cache_creation_prompt_tokens)});
 		}
-		YyjsonDirectString(root, "stop_reason", result.finish_reason);
 		return result;
 	}
 	if (config.protocol == "ollama_chat") {
@@ -3718,7 +3742,6 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 		if (result.prompt_tokens >= 0 && result.completion_tokens >= 0) {
 			result.total_tokens = CheckedTokenSum({result.prompt_tokens, result.completion_tokens});
 		}
-		YyjsonDirectString(root, "done_reason", result.finish_reason);
 		return result;
 	}
 	auto usage = YyjsonObjectGet(root, "usage");
@@ -3741,10 +3764,7 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 		    YyjsonIntegerOrMissing(YyjsonObjectGet(usage, "input_tokens_details"), "cached_tokens");
 		result.cache_creation_prompt_tokens =
 		    YyjsonIntegerOrMissing(YyjsonObjectGet(usage, "input_tokens_details"), "cache_write_tokens");
-		YyjsonDirectString(root, "status", result.finish_reason);
 	}
-	auto first_choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
-	YyjsonDirectString(first_choice, "finish_reason", result.finish_reason);
 	return result;
 }
 
@@ -4932,7 +4952,7 @@ CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config
 	bool parsed = false;
 	try {
 		outcome.try_next = true;
-		result = ParseCompletionResult(config, response, native);
+		result = ParseCompletionResult(config, response, native, prompt);
 		parsed = true;
 		// Another model would stop at the same max_tokens.
 		outcome.try_next = result.finish_reason != "length" && result.finish_reason != "max_tokens";
