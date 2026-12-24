@@ -1565,6 +1565,10 @@ The whole statement is checked. These return `false`:
 - `INSERT`, `UPDATE`, `DELETE` or `MERGE` inside a `WITH` clause.
 - Functions with side effects, such as `nextval()`, `checkpoint()`,
   `ai_enrich()` and `ai_clear_cache()`.
+- `postgres_execute()` and `mysql_execute()`, because they send any statement to
+  an attached database.
+- MotherDuck and DuckLake functions that change something, such as
+  `md_delete_flight()` and `ducklake_expire_snapshots()`.
 - `query()`, because it runs SQL that is only known at execution.
 
 The check covers writes, not access: a `SELECT` can still read any table or file
