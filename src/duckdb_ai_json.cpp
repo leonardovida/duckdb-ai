@@ -1088,6 +1088,17 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 			return false;
 		}
 	}
+	auto if_schema = ObjectField(schema, "if");
+	if (if_schema) {
+		std::string child_error;
+		auto condition = ValidateJsonValueAgainstSchema(value, *if_schema, path, child_error, context);
+		auto keyword = condition ? "then" : "else";
+		auto branch_schema = ObjectField(schema, keyword);
+		if (branch_schema && !ValidateJsonValueAgainstSchema(value, *branch_schema, path, child_error, context)) {
+			error = path + " failed the schema in " + keyword + ": " + child_error;
+			return false;
+		}
+	}
 	auto const_schema = ObjectField(schema, "const");
 	if (const_schema && !JsonValueEquals(value, *const_schema)) {
 		error = path + " does not match schema const";
@@ -1268,6 +1279,20 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 						error = JsonPathChild(path, required.string_value) + " is required by dependentRequired";
 						return false;
 					}
+				}
+			}
+		}
+		auto dependent_schemas = ObjectField(schema, "dependentSchemas");
+		if (dependent_schemas && dependent_schemas->type == JsonValueType::OBJECT) {
+			for (auto &dependency : dependent_schemas->object_value) {
+				if (value.object_value.find(dependency.first) == value.object_value.end()) {
+					continue;
+				}
+				std::string child_error;
+				if (!ValidateJsonValueAgainstSchema(value, dependency.second, path, child_error, context)) {
+					error =
+					    path + " failed the schema in dependentSchemas for " + dependency.first + ": " + child_error;
+					return false;
 				}
 			}
 		}

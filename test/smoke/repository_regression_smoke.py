@@ -177,6 +177,19 @@ def run(duckdb_path):
         )
         schema_check("[1]", {"contains": False}, False, "false contains schema")
         schema_check("[1]", {"contains": True}, True, "true contains schema")
+        conditional = {
+            "if": {"properties": {"kind": {"const": "refund"}}},
+            "then": {"required": ["amount"]},
+            "else": {"required": ["reason"]},
+        }
+        schema_check('{"kind":"refund","amount":1}', conditional, True, "then schema")
+        schema_check('{"kind":"refund","reason":"x"}', conditional, False, "missing then property")
+        schema_check('{"kind":"other","reason":"x"}', conditional, True, "else schema")
+        schema_check('{"kind":"other","amount":1}', conditional, False, "missing else property")
+        dependent = {"dependentSchemas": {"card": {"required": ["address"]}}}
+        schema_check('{"card":1}', dependent, False, "missing dependent property")
+        schema_check('{"card":1,"address":"x"}', dependent, True, "dependent schema")
+        schema_check('{"cash":1}', dependent, True, "dependent schema without its property")
         schema_check("[9007199254740992,9007199254740993]", {"uniqueItems": True}, True, "distinct large integers")
         schema_check("[9007199254740992,9007199254740992.0]", {"uniqueItems": True}, False, "equal integer and real")
         schema_check(
