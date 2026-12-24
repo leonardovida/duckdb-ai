@@ -179,8 +179,8 @@ jobs:
       CC: gcc
       CXX: g++
       # DuckDB 2.0 takes its version from here instead of git describe. The sanitizer
-      # step loads this build into the vanilla v2.0.0 CLI, which requires a match.
-      OVERRIDE_GIT_DESCRIBE: v2.0.0
+      # step loads this build into the vanilla v2.0.1 CLI, which requires a match.
+      OVERRIDE_GIT_DESCRIBE: v2.0.1
     steps:
       - uses: actions/checkout@v7
         with:
@@ -223,7 +223,7 @@ jobs:
         run: |
           cmake -G Ninja -S duckdb -B build/release -DAI_ENABLE_SANITIZERS=ON
           cmake --build build/release --target ai_loadable_extension -j2
-          curl --fail --location https://github.com/duckdb/duckdb/releases/download/v2.0.0/duckdb-cli-linux-amd64.tar.gz | tar -xzO duckdb > build/release/duckdb-host
+          curl --fail --location https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-cli-linux-amd64.tar.gz | tar -xzO duckdb > build/release/duckdb-host
           chmod +x build/release/duckdb-host
           python3 test/smoke/sanitizer_smoke.py --duckdb build/release/duckdb-host --extension build/release/extension/ai/ai.duckdb_extension
 
@@ -236,7 +236,7 @@ jobs:
     name: Platform checks
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: ai
       reduced_ci_mode: 'enabled'
@@ -266,6 +266,6 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.distribution }}
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
     with:
-      duckdb_version: v2.0.0
+      duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: ai

@@ -46,7 +46,7 @@ On an exact DuckDB release tag, the Makefile supplies that version to CMake
 so the CLI can install matching `httpfs` and `quack` binaries. If the Quack
 test reports a missing extension under a commit-specific URL, check
 `git submodule status` and `SELECT version()`. For a tagless checkout of
-the pinned v2.0.0 sources, use `OVERRIDE_GIT_DESCRIBE=v2.0.0 GEN=ninja make release`
+the pinned v2.0.1 sources, use `OVERRIDE_GIT_DESCRIBE=v2.0.1 GEN=ninja make release`
 as in CI.
 
 For a before/after comparison of mixed-model embedding requests and chunking,
@@ -116,10 +116,10 @@ After building the normal release core, instrument only the loadable extension:
 ```sh
 cmake -G Ninja -S duckdb -B build/release -DAI_ENABLE_SANITIZERS=ON
 cmake --build build/release --target ai_loadable_extension -j2
-python3 test/smoke/sanitizer_smoke.py --duckdb /path/to/vanilla-duckdb-v2.0.0 --extension build/release/extension/ai/ai.duckdb_extension
+python3 test/smoke/sanitizer_smoke.py --duckdb /path/to/vanilla-duckdb-v2.0.1 --extension build/release/extension/ai/ai.duckdb_extension
 ```
 
-The host must use DuckDB v2.0.0. Static DuckDB linkage is required for C++ RTTI;
+The host must use DuckDB v2.0.1. Static DuckDB linkage is required for C++ RTTI;
 the project-owned sources are instrumented while core/vendor code remains
 uninstrumented. Restore `AI_ENABLE_SANITIZERS=OFF` and rebuild before publishing
 normal extension artifacts. CI performs this after the regular checks and also

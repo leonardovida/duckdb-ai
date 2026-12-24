@@ -7,6 +7,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+### Compatibility
+
+- The extension builds against DuckDB 2.0.1. MotherDuck does not accept connections from DuckDB 2.0.0 clients, so use DuckDB 2.0.1 when you combine `ai` with MotherDuck. [#164](https://github.com/leonardovida/duckdb-ai/pull/164)
+
 ## 0.13.0 - 2026-12-23
 
 ### Highlights
