@@ -24,6 +24,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_rerank()` reads `0,85` as 0.85 and rejects replies such as `1 out of 10`, `1 %` and `0.5 to 0.7`. They returned 0, 1, 1 and 0.5. [#173](https://github.com/leonardovida/duckdb-ai/pull/173)
 - `ai_build_classifier()` accepts labels such as `**Billing**.`, as `ai_classify()` does, and stores the embedding model that it used. Without a configured embedding model it stored the chat model, and `ai_classify_optimized()` then failed. [#174](https://github.com/leonardovida/duckdb-ai/pull/174)
 - `ai_classify()` no longer reads `C++` as the label `C`, or `café` as `caf`. A reply outside the label set is an error. [#175](https://github.com/leonardovida/duckdb-ai/pull/175)
+- Generated SQL with a semicolon in a dollar-quoted string, such as `$$a;b$$`, is no longer cut off at that semicolon. [#177](https://github.com/leonardovida/duckdb-ai/pull/177)
 
 ## 0.13.0 - 2026-12-23
 

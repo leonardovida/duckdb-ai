@@ -263,6 +263,8 @@ def run(duckdb_path):
             ("```sql SELECT 43```", "SELECT 43"),
             ("SQL: SELECT 44;~NL~~NL~This selects 44.", "SELECT 44"),
             ("SELECT 'a;b' AS s; and then some words", "SELECT 'a;b' AS s"),
+            ("SELECT $$a;b$$ AS s; and then some words", "SELECT $$a;b$$ AS s"),
+            ("SELECT $t$a;$$b$t$ AS s; Done.", "SELECT $t$a;$$b$t$ AS s"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
 
