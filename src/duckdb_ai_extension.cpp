@@ -6357,15 +6357,27 @@ void AiRecommendedBatchSizeFunction(DataChunk &args, ExpressionState &, Vector &
 //! Functions that a SELECT can call although they change data, settings or external resources.
 bool FunctionHasSideEffects(const std::string &name) {
 	static const std::unordered_set<std::string> functions = {
-	    "ai_clear_cache", "ai_clear_usage", "ai_deprovision_endpoint", "ai_enrich", "ai_eval", "ai_provider_call",
-	    "ai_provision_endpoint", "ai_batch_init", "ai_batch_resume", "ai_batch_submit", "ai_init_registry",
-	    "ai_init_trace_review", "ai_trace_ingest", "checkpoint", "create_external_resource",
+	    "add_grammar_extension", "ai_clear_cache", "ai_clear_usage", "ai_deprovision_endpoint", "ai_enrich", "ai_eval",
+	    "ai_provider_call", "ai_provision_endpoint", "ai_batch_init", "ai_batch_resume", "ai_batch_submit",
+	    "ai_init_registry", "ai_init_trace_review", "ai_trace_ingest", "checkpoint", "create_external_resource",
 	    "deregister_external_resource", "destroy_external_resource", "disable_logging", "disable_profiling",
-	    "enable_logging", "enable_profiling", "force_checkpoint", "nextval", "register_external_resource",
-	    "register_external_resource_type", "setseed", "setval", "truncate_duckdb_logs", "write_log",
+	    "duckdb_ai_create_external_model", "remove_grammar_extension", "enable_logging", "enable_profiling",
+	    "force_checkpoint", "nextval", "register_external_resource", "register_external_resource_type", "setseed",
+	    "setval", "truncate_duckdb_logs", "write_log",
 	    // These run SQL that is only known during execution.
-	    "json_execute_serialized_sql", "query"};
-	return functions.find(name) != functions.end();
+	    "json_execute_serialized_sql", "query",
+	    // These send any statement to an attached database.
+	    "mssql_execute", "mysql_execute", "postgres_execute"};
+	if (functions.find(name) != functions.end()) {
+		return true;
+	}
+	// MotherDuck and DuckLake name their functions after the action, such as md_delete_flight() and
+	// ducklake_expire_snapshots().
+	static const std::unordered_set<std::string> actions = {
+	    "add",  "cancel", "cleanup", "create", "delete", "drop",    "expire", "flush", "grant",  "interrupt",
+	    "link", "merge",  "pause",   "resume", "revoke", "rewrite", "run",    "set",   "unlink", "update"};
+	auto parts = StringUtil::Split(name, '_');
+	return parts.size() > 2 && (parts[0] == "md" || parts[0] == "ducklake") && actions.find(parts[1]) != actions.end();
 }
 
 void RequireReadOnlyNode(QueryNode &node);

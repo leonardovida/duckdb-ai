@@ -322,9 +322,14 @@ SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
   ('FROM ai_enrich(''t'', key := ''a'', input := ''b'', task := ''summarize'', target := ''c'')'),
   ('SELECT 1 WHERE EXISTS (FROM AI_Clear_Cache())'),
   ('SELECT coalesce(nextval(''s''), 1)'),
+  ('FROM postgres_execute(''db'', ''DROP TABLE t'')'),
+  ('FROM mysql_execute(''db'', ''DROP TABLE t'')'),
+  ('FROM remove_grammar_extension(''x'')'),
+  ('FROM MD_DELETE_FLIGHT(''x'')'),
+  ('FROM ducklake_expire_snapshots(''lake'')'),
   ('FROM query(''SELECT 1'')')) t(q)) GROUP BY ok;
 ----
-false	8
+false	13
 
 query II
 SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
