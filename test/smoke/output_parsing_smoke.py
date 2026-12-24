@@ -131,6 +131,16 @@ def run(duckdb_path):
             query(f"SELECT ai_classify({reply(text)}, {choices});", error="outside the allowed label set")
         for text in ("技术：应用崩溃", "技术。", "技术—crash"):
             assert value(f"ai_classify({reply(text)}, ['技术', '账单'])") == "技术", text
+        wide_labels = "['技术', '账单', '其他']"
+        for text, expected in [
+            ("技术：应用崩溃~NL~账单：发票错误", "[技术, 账单]"),
+            ("技术（应用崩溃）~NL~账单—发票错误", "[技术, 账单]"),
+            ("技术、账单", "[技术, 账单]"),
+            ("技术，账单", "[技术, 账单]"),
+            ("技术：应用崩溃，无法启动", "[技术]"),
+        ]:
+            assert value(f"ai_classify_labels({reply(text)}, {wide_labels})::VARCHAR") == expected, text
+        assert value(f"ai_classify_labels({reply('甲、乙')}, ['甲、乙', '甲'])::VARCHAR") == "[甲、乙]"
         for text, label in [("إيجابي، النص جيد", "إيجابي"), ("技術｡", "技術")]:
             assert value(f"ai_classify({reply(text)}, ['{label}', 'x'])") == label, text
         query(f"SELECT ai_classify({reply(' ')}, {labels});", error="empty reply instead of a label")

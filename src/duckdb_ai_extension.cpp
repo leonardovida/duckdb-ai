@@ -4784,9 +4784,17 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	for (auto &label : labels) {
 		max_commas = MaxValue<size_t>(max_commas, std::count(label.begin(), label.end(), ','));
 	}
+	// Chinese, Japanese and Arabic have commas of their own: "，", "、" and "،". Keep one that is part of a label.
+	auto text = reply;
+	for (std::string comma : {"\xEF\xBC\x8C", "\xE3\x80\x81", "\xD8\x8C"}) {
+		if (std::none_of(labels.begin(), labels.end(),
+		                 [&](const std::string &label) { return label.find(comma) != std::string::npos; })) {
+			text = StringUtil::Replace(text, comma, ",");
+		}
+	}
 	std::vector<std::string> pieces;
 	std::string canonical;
-	for (auto &line : StringUtil::Split(reply, '\n')) {
+	for (auto &line : StringUtil::Split(text, '\n')) {
 		// A line that is a label can itself start like a list item, such as "1. Low".
 		auto item = MatchClassificationLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
 		auto parts = StringUtil::Split(item, ',');
@@ -4813,13 +4821,14 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 }
 
 //! Returns whether a part of a reply names a label: the label alone, or the label and an explanation after a colon, a
-//! dash or a parenthesis. "Billing is not involved" is a sentence that only starts with a label.
+//! dash or a parenthesis, also in full width. "Billing is not involved" is a sentence that only starts with a label.
 bool NamesLabel(const std::vector<std::string> &labels, const std::string &part, std::string &canonical) {
 	for (auto &text : {part, StripReplyLabel(part)}) {
 		if (MatchClassificationLabel(labels, text, canonical)) {
 			return true;
 		}
-		for (std::string separator : {":", " (", " - ", " \xE2\x80\x93", " \xE2\x80\x94"}) {
+		for (std::string separator :
+		     {":", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
 			auto position = text.find(separator);
 			if (position != std::string::npos &&
 			    MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
