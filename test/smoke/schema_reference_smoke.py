@@ -59,6 +59,10 @@ def schema_cases():
     escaped["$defs"] = {"a/b~c": {"type": "string", "minLength": 3}}
     add("escaped_pointer_invalid", escaped, {"x": "ab"}, False)
     add("escaped_pointer_valid", escaped, {"x": "abc"}, True)
+    encoded = wrapped({"$ref": "#/$defs/Postal%20code%2Fzip"})
+    encoded["$defs"] = {"Postal code": {"zip": {"type": "string", "minLength": 3}}}
+    add("percent_encoded_pointer_invalid", encoded, {"x": "ab"}, False)
+    add("percent_encoded_pointer_valid", encoded, {"x": "abc"}, True)
     indexed = wrapped({"$ref": "#/$defs/choices/anyOf/0"})
     indexed["$defs"] = {"choices": {"anyOf": [{"type": "integer", "minimum": 5}]}}
     add("array_pointer_invalid", indexed, {"x": 4}, False)

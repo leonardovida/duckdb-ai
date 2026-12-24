@@ -461,11 +461,12 @@ Type unions accept only their listed types. Nested boolean schemas are supported
 `maxLength` count Unicode code points, so an emoji counts as one and a combining
 mark counts separately from its base character. Numeric equality and bounds
 compare the original decimal values, including equivalent exponent spellings.
-Integer `multipleOf` checks use decimal arithmetic without narrowing to 64 bits.
+`multipleOf` checks also use decimal arithmetic, so `123456.78` is a multiple of
+`0.01`. `prefixItems` checks the elements of a tuple by position, and `items`
+applies to the elements after them.
 Numbers whose double conversion is non-finite are rejected. Typed integer
 projection preserves exact values within the signed `BIGINT` range; projected
-`number` fields use DuckDB `DOUBLE` precision. Non-integer `multipleOf` checks
-still use floating-point tolerance.
+`number` fields use DuckDB `DOUBLE` precision.
 
 ## Lifetime and persisted diagnostics
 

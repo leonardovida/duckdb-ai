@@ -5,6 +5,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "re2/re2.h"
 
 #include <algorithm>
@@ -446,6 +447,25 @@ bool IsExactIntegerMultiple(std::string magnitude, const std::string &divisor) {
 	return remainder == "0";
 }
 
+//! Decimal divisibility, so 123456.78 is a multiple of 0.01 although neither has an exact double.
+bool IsExactMultiple(const JsonValue &value, const JsonValue &divisor) {
+	auto dividend = ExactDecimal(value);
+	auto unit = ExactDecimal(divisor);
+	if (dividend.digits == "0") {
+		return true;
+	}
+	// Both numbers are digits * 10^(order - digits.size()). Digits never end in zero, so a dividend with more decimal
+	// places than the divisor cannot be a multiple.
+	auto dividend_exponent = AddDecimalExponent(dividend.order, -NumericCast<int64_t>(dividend.digits.size()));
+	auto unit_exponent = AddDecimalExponent(unit.order, -NumericCast<int64_t>(unit.digits.size()));
+	if (CompareIntegerText(dividend_exponent, unit_exponent) < 0) {
+		return false;
+	}
+	// The divisor is a nonzero double, so its exponent is small. A dividend is at most 1e309.
+	auto zeros = std::stoll(dividend_exponent) - std::stoll(unit_exponent);
+	return IsExactIntegerMultiple(dividend.digits + std::string(NumericCast<size_t>(zeros), '0'), unit.digits);
+}
+
 bool ConvertYyjsonValue(duckdb_yyjson::yyjson_val *source, JsonValue &target, std::string &error,
                         bool strict_keys = false) {
 	if (!source || duckdb_yyjson::yyjson_is_null(source)) {
@@ -806,7 +826,8 @@ const JsonValue *ResolveLocalSchemaReference(const JsonValue &root, const std::s
 	if (reference.empty() || reference[0] != '#') {
 		return nullptr;
 	}
-	auto pointer = reference.substr(1);
+	// The fragment of a URI is percent-encoded: "#/$defs/Postal%20Address".
+	auto pointer = StringUtil::URLDecode(reference.substr(1));
 	const JsonValue *node = &root;
 	size_t position = 0;
 	while (node && position < pointer.size()) {
@@ -933,7 +954,9 @@ void ExtractSchemaPropertyList(const JsonValue &root, const JsonValue &schema_p,
 		}
 		if (property.type == "array" && property_schema.type == JsonValueType::OBJECT) {
 			auto items_schema = ObjectField(property_schema, "items");
-			if (items_schema && items_schema->type == JsonValueType::OBJECT) {
+			// The elements of a tuple can have different types, so it has no typed list.
+			if (items_schema && items_schema->type == JsonValueType::OBJECT &&
+			    !ObjectField(property_schema, "prefixItems")) {
 				auto &item_schema = *ResolveSchemaNode(root, items_schema);
 				property.item_type = SchemaTypeName(item_schema);
 				if (property.item_type == "object") {
@@ -1129,19 +1152,10 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 		}
 		if (SchemaNumberField(schema, "multipleOf", numeric_bound) && numeric_bound > 0) {
 			auto &divisor = *ObjectField(schema, "multipleOf");
-			if (IsJsonInteger(value) && IsJsonInteger(divisor)) {
-				auto divisor_text = ExactIntegerText(divisor);
-				if (!IsExactIntegerMultiple(ExactIntegerText(value), divisor_text)) {
-					error = path + " must be a multiple of " + divisor_text;
-					return false;
-				}
-			} else {
-				auto remainder = std::fmod(std::fabs(value.number_value), numeric_bound);
-				auto tolerance = std::max(1e-12, std::fabs(numeric_bound) * 1e-12);
-				if (remainder > tolerance && std::fabs(remainder - numeric_bound) > tolerance) {
-					error = path + " must be a multiple of " + JsonDouble(numeric_bound);
-					return false;
-				}
+			if (!IsExactMultiple(value, divisor)) {
+				error = path + " must be a multiple of " +
+				        (IsJsonInteger(divisor) ? ExactIntegerText(divisor) : JsonDouble(numeric_bound));
+				return false;
 			}
 		}
 	}
@@ -1304,13 +1318,21 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 				same_hash_items.push_back(&value.array_value[i]);
 			}
 		}
+		// A tuple lists one schema per position in "prefixItems", or in an "items" array before draft 2020-12. The
+		// remaining elements then follow "items" or "additionalItems".
 		auto items_schema = ObjectField(schema, "items");
-		if (items_schema && items_schema->type != JsonValueType::ARRAY) {
-			for (idx_t i = 0; i < value.array_value.size(); i++) {
-				if (!ValidateJsonValueAgainstSchema(value.array_value[i], *items_schema, JsonPathIndex(path, i), error,
-				                                    context)) {
-					return false;
-				}
+		auto tuple_schema = ObjectField(schema, "prefixItems");
+		if (items_schema && items_schema->type == JsonValueType::ARRAY) {
+			tuple_schema = items_schema;
+			items_schema = ObjectField(schema, "additionalItems");
+		}
+		idx_t tuple_size =
+		    tuple_schema && tuple_schema->type == JsonValueType::ARRAY ? tuple_schema->array_value.size() : 0;
+		for (idx_t i = 0; i < value.array_value.size(); i++) {
+			auto item_schema = i < tuple_size ? &tuple_schema->array_value[i] : items_schema;
+			if (item_schema && !ValidateJsonValueAgainstSchema(value.array_value[i], *item_schema,
+			                                                   JsonPathIndex(path, i), error, context)) {
+				return false;
 			}
 		}
 		auto contains_schema = ObjectField(schema, "contains");
