@@ -456,6 +456,9 @@ documented JSON Schema subset rather than full JSON Schema draft parity.
 Schema `pattern` checks use RE2-compatible regular expressions so validation
 has bounded-time matching behavior; constructs unsupported by RE2 are rejected.
 
+`if`, `then`, `else` and `dependentSchemas` are checked like `allOf`, `anyOf`,
+`oneOf` and `not`.
+
 Type unions accept only their listed types. Nested boolean schemas are supported:
 `true` allows any value and `false` rejects every value. String `minLength` and
 `maxLength` count Unicode code points, so an emoji counts as one and a combining
