@@ -94,6 +94,12 @@ def main(duckdb):
         ("anthropic", "schema_enforcement_failed", "does not match response_schema"),
         ("openai", "content_filter", "declined to answer (content_filter)"),
         ("openai", "content_filter: SAFETY", "declined to answer (content_filter: SAFETY)"),
+        ("openai", "sensitive", "declined to answer (sensitive)"),
+        ("openai", "model_length", "context window is full"),
+        ("openai", "error", "stopped before the answer was complete (error)"),
+        ("openai", "insufficient_system_resource", "stopped before the answer was complete"),
+        ("openai", "aborted", "stopped before the answer was complete"),
+        ("openai", "network_error", "stopped before the answer was complete"),
         ("openai", "length", "max_tokens was reached"),
     ]:
         for text in ("The first half", "", None):
