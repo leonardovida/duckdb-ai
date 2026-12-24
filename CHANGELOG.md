@@ -25,6 +25,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_build_classifier()` accepts labels such as `**Billing**.`, as `ai_classify()` does, and stores the embedding model that it used. Without a configured embedding model it stored the chat model, and `ai_classify_optimized()` then failed. [#174](https://github.com/leonardovida/duckdb-ai/pull/174)
 - `ai_classify()` no longer reads `C++` as the label `C`, or `café` as `caf`. A reply outside the label set is an error. [#175](https://github.com/leonardovida/duckdb-ai/pull/175)
 - Generated SQL with a semicolon in a dollar-quoted string, such as `$$a;b$$`, is no longer cut off at that semicolon. [#177](https://github.com/leonardovida/duckdb-ai/pull/177)
+- `ai_generate_chunks()` and `ai_prep_search()` end a paragraph at an empty line with Windows line endings, and `# comment` in a fenced code block is no longer used as the heading. Refresh stored chunks of documents with Windows line endings. [#178](https://github.com/leonardovida/duckdb-ai/pull/178)
 
 ## 0.13.0 - 2026-12-23
 
