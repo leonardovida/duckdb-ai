@@ -170,16 +170,22 @@ def run(duckdb_path):
             assert value(f"ai_filter({reply(text)}, 'x')") is expected, text
         assert value(f"ai_filter({reply('Not sure')}, 'x', on_error := 'null')") is None
 
-        # Scores: JSON, labels and explanations are accepted; hex, exponents and ratios are not.
+        # Scores: JSON, labels and explanations are accepted; hex, exponents, ratios and ranges are not.
         for text, expected in [
             ("0.85", 0.85),
             ("**0.7** - relevant", 0.7),
             ("Relevance score: 0.50~NL~~NL~Because...", 0.5),
             ('{"score": 0.4}', 0.4),
             (".5", 0.5),
+            ("0,85", 0.85),
+            ("Score: 0,7 - relevant", 0.7),
+            ("0, not relevant", 0),
+            ("0.9 - 2 of 3 terms match", 0.9),
+            ("0.8 out of 1", 0.8),
+            ("0.8/1.0", 0.8),
         ]:
             assert value(f"ai_rerank({reply(text)}, 'q')") == expected, text
-        for text in ("0x1p-1", "1e-1", "8/10", "80%", "1.5"):
+        for text in ("0x1p-1", "1e-1", "8/10", "80%", "1.5", "1 %", "1 / 10", "1 out of 5", "0-1", "0 to 1", "0,1,1"):
             assert value(f"ai_rerank({reply(text)}, 'q', on_error := 'null')") is None, text
 
         # Text outputs are trimmed and ai_extract drops a JSON fence.
