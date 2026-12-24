@@ -5982,22 +5982,6 @@ std::string JoinClassifierLabels(const std::vector<std::string> &labels) {
 	return result;
 }
 
-idx_t ClassifierLabelIndex(const std::vector<std::string> &labels, const std::string &input) {
-	auto normalized = TrimAscii(StripMarkdownJsonFence(input));
-	std::vector<std::string> parsed;
-	std::string error;
-	if (duckdb_ai::ExtractJsonStringArray("[" + normalized + "]", parsed, error) && parsed.size() == 1) {
-		normalized = parsed[0];
-	}
-	normalized = LowerAscii(normalized);
-	for (idx_t i = 0; i < labels.size(); i++) {
-		if (LowerAscii(labels[i]) == normalized) {
-			return i;
-		}
-	}
-	return DConstants::INVALID_INDEX;
-}
-
 std::string BuildClassifierArtifact(const ClassifierBuildBindData &bind_data, const ClassifierBuildState &state) {
 	auto samples = ClassifierSamples(state);
 	std::vector<ProviderStringJob> label_jobs;
@@ -6014,10 +5998,9 @@ std::string BuildClassifierArtifact(const ClassifierBuildBindData &bind_data, co
 		AppendSystemPrompt(job.options, BuildTaskSystemPrompt(AiTaskKind::CLASSIFY, labels_text));
 		duckdb_ai::Complete(BuildTaskUserPrompt(AiTaskKind::CLASSIFY, job.input, labels_text), job.options,
 		                    [&](const duckdb_ai::CompletionResult &response) {
-			                    job.output = response.text;
-			                    if (ClassifierLabelIndex(bind_data.labels, job.output) == DConstants::INVALID_INDEX) {
-				                    throw InvalidInputException("ai_build_classifier received an unknown label: %s",
-				                                                job.output);
+			                    std::string error;
+			                    if (!CanonicalClassificationLabel(labels_text, response.text, job.output, error)) {
+				                    throw InvalidInputException("ai_build_classifier %s", error);
 			                    }
 		                    });
 	});
@@ -6030,15 +6013,12 @@ std::string BuildClassifierArtifact(const ClassifierBuildBindData &bind_data, co
 			}
 			continue;
 		}
-		auto label_index = ClassifierLabelIndex(bind_data.labels, job.output);
-		if (label_index == DConstants::INVALID_INDEX) {
-			if (job.fail_on_error) {
-				throw InvalidInputException("ai_build_classifier received an unknown label: %s", job.output);
-			}
-			continue;
+		auto label = std::find(bind_data.labels.begin(), bind_data.labels.end(), job.output);
+		if (label == bind_data.labels.end()) {
+			throw InvalidInputException("ai_build_classifier label is outside the label set: %s", job.output);
 		}
 		labelled_samples.push_back(std::move(job.input));
-		labelled_classes.push_back(label_index);
+		labelled_classes.push_back(NumericCast<idx_t>(label - bind_data.labels.begin()));
 	}
 	if (labelled_samples.empty()) {
 		throw InvalidInputException("ai_build_classifier could not label any sampled rows");
@@ -6113,7 +6093,10 @@ std::string BuildClassifierArtifact(const ClassifierBuildBindData &bind_data, co
 	auto accuracy = evaluated == 0 ? 0 : static_cast<double>(correct) / static_cast<double>(evaluated);
 	auto all_classes_present = std::all_of(counts.begin(), counts.end(), [](idx_t count) { return count > 0; });
 	auto usable = evaluated > 0 && all_classes_present && accuracy >= bind_data.quality_threshold;
-	auto embedding_config = duckdb_ai::ResolveProvider(bind_data.embedding_options);
+	// Resolve the names as an embedding call does. The default chat model of the provider cannot embed.
+	auto described_options = bind_data.embedding_options;
+	described_options.function_name = "ai_embed";
+	auto embedding_config = duckdb_ai::DescribeModel(described_options);
 	std::ostringstream artifact;
 	artifact.imbue(std::locale::classic());
 	artifact << std::setprecision(17);

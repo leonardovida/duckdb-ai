@@ -31,6 +31,8 @@ class RegressionProvider(BaseHTTPRequestHandler):
             prompt = request["messages"][-1]["content"]
             if "return JSON:" in prompt:
                 content = prompt.split("return JSON:", 1)[1]
+            elif "decorated alpha item" in prompt:
+                content = "**Alpha**."
             elif "alpha item" in prompt:
                 content = "alpha"
             elif "beta item" in prompt:
@@ -397,6 +399,22 @@ def run(duckdb_path):
             [["false", "0"]],
             "unvalidated artifact cannot be usable",
         )
+        first_request = len(RegressionProvider.requests)
+        # Small models decorate a label, and an embedding model that is not set is the default one of the provider.
+        check(
+            "RESET duckdb_ai_model; RESET duckdb_ai_embedding_model;"
+            "CREATE TEMP TABLE training AS SELECT CASE WHEN i < 5 THEN 'decorated alpha item ' ELSE 'beta item ' END "
+            "|| i AS text FROM range(10) t(i);"
+            "CREATE TEMP TABLE classifier AS SELECT ai_build_classifier(text, ['alpha', 'beta'], "
+            "optimization := 'minimize_cost', quality_threshold := 1) AS artifact FROM training;"
+            "SELECT artifact->>'$.usable', artifact->>'$.embedding.provider', artifact->>'$.embedding.model' "
+            "FROM classifier;"
+            "SELECT r.value, r.used_fallback FROM (SELECT ai_classify_optimized('alpha', artifact) AS r FROM classifier);",
+            [["true", "openai", "text-embedding-3-small"], ["alpha", "false"]],
+            "classifier with decorated labels and the default embedding model",
+        )
+        models = {request["model"] for request in RegressionProvider.requests[first_request:] if "input" in request}
+        assert models == {"text-embedding-3-small"}, models
         check(
             "SELECT sum(ai_embed('alpha item ' || i)[1]) FROM range(1500) t(i);"
             "SELECT count(*), min(event_id), max(event_id), bool_and(status = 'ok') FROM ai_usage();"
