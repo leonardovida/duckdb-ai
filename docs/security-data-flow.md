@@ -134,7 +134,8 @@ the time of the call. Text fields are included only when
 `duckdb_ai_log_include_text` or `DUCKDB_AI_LOG_INCLUDE_TEXT=1` is enabled.
 
 When strict logging is disabled, outbound usage logs are queued in memory and
-sent asynchronously on a best-effort basis. Enabling `duckdb_ai_log_strict` or
+sent asynchronously on a best-effort basis. A database that closes waits up to 5
+seconds for the queue. Enabling `duckdb_ai_log_strict` or
 `DUCKDB_AI_LOG_STRICT=1` posts logs synchronously and fails the SQL query if the
 collector request fails.
 

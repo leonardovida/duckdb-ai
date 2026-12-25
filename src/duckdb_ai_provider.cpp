@@ -47,6 +47,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -125,10 +126,14 @@ struct ModelHealth {
 };
 
 struct ProviderRuntimeState;
-void StopUsageLogWorker(ProviderRuntimeState &state);
+void StopUsageLogWorkers(ProviderRuntimeState &state);
 
 const size_t MAX_USAGE_EVENTS = 1024;
 const size_t MAX_USAGE_LOG_QUEUE = 4096;
+//! A collector on another server takes about as long as a fast model, so one worker falls behind.
+const size_t MAX_USAGE_LOG_WORKERS = 8;
+//! How long a database that closes waits for the usage logs in the queue.
+constexpr std::chrono::seconds USAGE_LOG_CLOSE_TIMEOUT {5};
 //! Bound untrusted provider and telemetry responses before appending them to an
 //! in-memory string. This still accommodates large batched embedding responses.
 constexpr size_t DEFAULT_MAX_HTTP_RESPONSE_BYTES = 64ULL * 1024ULL * 1024ULL;
@@ -204,9 +209,12 @@ struct ProviderRuntimeState : public ObjectCacheEntry {
 	std::mutex usage_log_mutex;
 	std::condition_variable usage_log_cv;
 	std::deque<UsageLogJob> usage_log_queue;
-	std::thread usage_log_worker;
-	bool usage_log_worker_started = false;
+	std::vector<std::thread> usage_log_workers;
+	size_t idle_usage_log_workers = 0;
+	size_t running_usage_log_workers = 0;
+	std::condition_variable usage_log_workers_done;
 	bool usage_log_shutdown = false;
+	std::atomic<bool> usage_log_cancelled {false};
 	uint64_t dropped_usage_log_events = 0;
 };
 
@@ -1969,64 +1977,73 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 }
 
 void UsageLogWorkerLoop(ProviderRuntimeState *state) {
+	request_cancelled = &state->usage_log_cancelled;
+	std::unique_lock<std::mutex> lock(state->usage_log_mutex);
 	while (true) {
-		UsageLogJob job;
-		{
-			std::unique_lock<std::mutex> lock(state->usage_log_mutex);
-			state->usage_log_cv.wait(lock,
-			                         [&]() { return state->usage_log_shutdown || !state->usage_log_queue.empty(); });
-			if (state->usage_log_shutdown) {
-				// Non-strict usage logs are best-effort. Draining the queue here would block database
-				// shutdown on up to MAX_USAGE_LOG_QUEUE network posts, so drop what is left instead.
-				state->usage_log_queue.clear();
-				return;
-			}
-			job = std::move(state->usage_log_queue.front());
-			state->usage_log_queue.pop_front();
+		state->idle_usage_log_workers++;
+		state->usage_log_cv.wait(lock, [&]() { return state->usage_log_shutdown || !state->usage_log_queue.empty(); });
+		state->idle_usage_log_workers--;
+		if (state->usage_log_queue.empty()) {
+			break;
 		}
+		auto job = std::move(state->usage_log_queue.front());
+		state->usage_log_queue.pop_front();
+		lock.unlock();
+		bool sent = false;
 		try {
 			HttpPost(job.url, job.payload, job.headers, job.timeout_seconds, true, job.retry_count,
 			         job.retry_backoff_ms);
-		} catch (...) {
-			// Non-strict usage logs are best-effort and must not fail later queries from the worker thread.
+			sent = true;
+		} catch (...) { // NOLINT: a usage log that is lost must not fail a query
 		}
+		lock.lock();
+		state->dropped_usage_log_events += !sent;
 	}
-}
-
-void StartUsageLogWorkerLocked(ProviderRuntimeState &state) {
-	if (state.usage_log_worker_started) {
-		return;
-	}
-	state.usage_log_worker = std::thread(UsageLogWorkerLoop, &state);
-	state.usage_log_worker_started = true;
+	state->running_usage_log_workers--;
+	state->usage_log_workers_done.notify_all();
 }
 
 void EnqueueUsageLog(ProviderRuntimeState &state, UsageLogJob job) {
-	{
-		std::lock_guard<std::mutex> lock(state.usage_log_mutex);
-		StartUsageLogWorkerLocked(state);
-		if (state.usage_log_queue.size() >= MAX_USAGE_LOG_QUEUE) {
-			state.usage_log_queue.pop_front();
-			state.dropped_usage_log_events++;
+	std::lock_guard<std::mutex> lock(state.usage_log_mutex);
+	if (state.idle_usage_log_workers <= state.usage_log_queue.size() &&
+	    state.usage_log_workers.size() < MAX_USAGE_LOG_WORKERS) {
+		try {
+			state.usage_log_workers.emplace_back(UsageLogWorkerLoop, &state);
+			state.running_usage_log_workers++;
+		} catch (std::system_error &) {
+			// The process has no room for another thread. The workers that run take this log too.
+			if (state.usage_log_workers.empty()) {
+				throw;
+			}
 		}
-		state.usage_log_queue.push_back(std::move(job));
 	}
+	if (state.usage_log_queue.size() >= MAX_USAGE_LOG_QUEUE) {
+		state.usage_log_queue.pop_front();
+		state.dropped_usage_log_events++;
+	}
+	state.usage_log_queue.push_back(std::move(job));
 	state.usage_log_cv.notify_one();
 }
 
-void StopUsageLogWorker(ProviderRuntimeState &state) {
+//! A script often ends right after its last call, so the logs in the queue still get a moment to leave.
+void StopUsageLogWorkers(ProviderRuntimeState &state) {
 	{
-		std::lock_guard<std::mutex> lock(state.usage_log_mutex);
+		std::unique_lock<std::mutex> lock(state.usage_log_mutex);
 		state.usage_log_shutdown = true;
+		state.usage_log_cv.notify_all();
+		state.usage_log_workers_done.wait_for(lock, USAGE_LOG_CLOSE_TIMEOUT,
+		                                      [&]() { return state.running_usage_log_workers == 0; });
+		// A collector that does not answer must not keep the database open.
+		state.usage_log_queue.clear();
+		state.usage_log_cancelled = true;
 	}
-	state.usage_log_cv.notify_all();
-	if (state.usage_log_worker_started && state.usage_log_worker.joinable()) {
-		state.usage_log_worker.join();
+	for (auto &worker : state.usage_log_workers) {
+		worker.join();
 	}
 }
 
 ProviderRuntimeState::~ProviderRuntimeState() {
-	StopUsageLogWorker(*this);
+	StopUsageLogWorkers(*this);
 }
 
 double BudgetLimit(ClientContext *context) {
@@ -4978,6 +4995,9 @@ void SubmitUsageLog(const CompletionOptions &options, const std::string &log_end
 		if (log_strict) {
 			throw IOException("%s: %s", error_prefix, ErrorMessage(ex));
 		}
+		auto &state = RuntimeState(options);
+		std::lock_guard<std::mutex> lock(state.usage_log_mutex);
+		state.dropped_usage_log_events++;
 	}
 }
 

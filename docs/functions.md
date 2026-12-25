@@ -2347,9 +2347,12 @@ Description: Groups the retained usage buffer by `query_id`. `calls` counts
 per-input events (one event per request for `ai_decide` and `ai_jev`), while `batch_count` counts distinct provider request operation
 IDs, so packed embedding execution is visible without losing row-level token and
 error details. The result also includes retries, cache hits, total tokens,
-elapsed time, estimated cost, retained events, and counters for usage or log
-events dropped from bounded buffers. `total_tokens` and `estimated_cost_usd`
-are `NULL` when no call in the group reported tokens or had a price.
+elapsed time, estimated cost, retained events, and a counter for usage events
+dropped from the bounded buffer. `queued_log_events` and `dropped_log_events`
+count the [usage logs](best-practices.md#log-usage-without-leaking-text) that wait
+for the collector and those that did not reach it. `total_tokens` and
+`estimated_cost_usd` are `NULL` when no call in the group reported tokens or had a
+price.
 
 Example:
 
