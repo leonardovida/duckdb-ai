@@ -163,6 +163,16 @@ def run(duckdb, library=None):
                 assert not calls and sum(r["reused"] for r in rows) == 30, (order, rows)
             rows = query("SELECT count(*) AS n FROM ai_eval_details('triage') WHERE passed;")
             assert rows == [{"n": 90}], rows
+            # A table name ignores case, so every spelling continues the same evaluation.
+            rows = query("SELECT * FROM ai_eval('Triage', dry_run:=true);")
+            assert [(r["eval_name"], r["dev_pending"]) for r in rows] == [("triage", 0)] * 2, rows
+            rows = query(f"SELECT ai_auto('TRIAGE','deny live') a, ai_auto('Triage','deny',run_id:='{first_run}') b;")
+            assert rows[0]["a"]["value"] == rows[0]["b"]["value"] == "no" and len(calls) == 2, (rows, calls)
+            for function in ("ai_eval_history", "ai_eval_details", "ai_eval_slices"):
+                rows = query(
+                    f"SELECT (SELECT count(*) FROM {function}('TRIAGE')) n, count(*) m FROM {function}('triage');"
+                )
+                assert rows[0]["n"] == rows[0]["m"] > 0, (function, rows)
             rows = query(
                 """
                 INSERT INTO triage VALUES (20,'accept new','yes','dev','normal',false,'verified');

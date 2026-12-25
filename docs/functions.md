@@ -2056,8 +2056,9 @@ systems. The report never dispatches candidate calls.
 
 Compare candidates on development cases, then test only the cheapest
 eligible candidate on a separate holdout. The table name is also the use
-case name. Supply a constant, unqualified table name in the current
-database's `main` schema. Use a committed DuckDB table, up to 10,000 rows.
+case name. Like any table name, it ignores case. Supply a constant,
+unqualified table name in the current database's `main` schema. Use a
+committed DuckDB table, up to 10,000 rows.
 Keep external data in your lake and copy a representative sample locally.
 
 ```sql
