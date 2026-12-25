@@ -69,12 +69,12 @@ particular region. NULL prices mean the extension has no applicable rate.
 | [`cohere`](#cohere) | OpenAI-compatible chat and embeddings | `command-a-plus-05-2026`; embeddings use `embed-v4.0` | `COHERE_API_KEY` | Defaults to `https://api.cohere.ai/compatibility/v1`. |
 | [`dashscope`](#alibaba-cloud-model-studio--dashscope) / `qwen` | OpenAI-compatible chat and embeddings | `qwen-plus`; embeddings use `text-embedding-v4` | `DASHSCOPE_API_KEY`, `ALIBABA_API_KEY`, or `QWEN_API_KEY` | Defaults to `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`; override with a workspace-specific base URL when needed. |
 | [`deepinfra`](#deepinfra) | OpenAI-compatible chat and embeddings | `meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo`; embeddings use `BAAI/bge-large-en-v1.5` | `DEEPINFRA_API_KEY` | Defaults to `https://api.deepinfra.com/v1/openai`. |
-| [`fireworks`](#fireworks-ai) | OpenAI-compatible chat and embeddings | `accounts/fireworks/models/gpt-oss-120b`; embeddings use `nomic-ai/nomic-embed-text-v1.5` | `FIREWORKS_API_KEY` | Defaults to `https://api.fireworks.ai/inference/v1`. |
+| [`fireworks`](#fireworks-ai) | OpenAI-compatible chat and embeddings | `accounts/fireworks/models/glm-5p3-flash`; embeddings use `nomic-ai/nomic-embed-text-v1.5` | `FIREWORKS_API_KEY` | Defaults to `https://api.fireworks.ai/inference/v1`. |
 | [`gemini`](#gemini) / `gcp` / `google` | Chat, embeddings and Google Decisions | `gemini-3.8-flash`, `gemini-embedding-2`, `gemini-decision-1` | `GEMINI_API_KEY` | Defaults to Google's OpenAI-compatible endpoint. |
 | [`groq`](#groq) | OpenAI-compatible chat | `openai/gpt-oss-20b` | `GROQ_API_KEY` | Defaults to `https://api.groq.com/openai/v1`. |
 | [`huggingface`](#hugging-face) / `hf` | OpenAI-compatible chat | `openai/gpt-oss-120b` | `HF_TOKEN`, `HUGGINGFACE_API_KEY`, or `HUGGING_FACE_HUB_TOKEN` | Defaults to `https://router.huggingface.co/v1`. |
 | [`hunyuan`](#tencent-tokenhub--hunyuan) / `tencent_hunyuan` | OpenAI-compatible chat through Tencent TokenHub | `hy3` | `HUNYUAN_API_KEY`, `TOKENHUB_API_KEY`, or `TENCENT_TOKENHUB_API_KEY` | Defaults to `https://tokenhub.tencentmaas.com/v1`; `TOKENHUB_BASE_URL` selects another TokenHub region. |
-| [`minimax`](#minimax) | OpenAI-compatible chat | `MiniMax-M2.7` | `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` | Defaults to `https://api.minimax.io/v1`. |
+| [`minimax`](#minimax) | OpenAI-compatible chat | `MiniMax-M3.1-Flash` | `MINIMAX_API_KEY` or `MINI_MAX_API_KEY` | Defaults to `https://api.minimax.io/v1`. |
 | [`mimo`](#xiaomi-mimo) / `xiaomi` | OpenAI-compatible chat | `mimo-v2.6-flash` | `MIMO_API_KEY` (sent in the `api-key` header) | Defaults to `https://api.xiaomimimo.com/v1`. |
 | [`mistral`](#mistral) | OpenAI-compatible chat and embeddings | `mistral-small-latest`; embeddings use `mistral-embed` | `MISTRAL_API_KEY` | Defaults to `https://api.mistral.ai/v1`. |
 | [`moonshot`](#moonshot-ai--kimi) / `kimi` | OpenAI-compatible chat | `kimi-k3` | `MOONSHOT_API_KEY` or `KIMI_API_KEY` | Defaults to `https://api.moonshot.ai/v1`. |
@@ -82,17 +82,17 @@ particular region. NULL prices mean the extension has no applicable rate.
 | [`nvidia`](#nvidia-nim) / `nvidia_nim` | OpenAI-compatible chat | `nvidia/nemotron-3-super-120b-a12b` | `NVIDIA_API_KEY` | Defaults to `https://integrate.api.nvidia.com/v1`. |
 | [`zai`](#zai) / `zhipu` | OpenAI-compatible chat and embeddings | `glm-4.7-flash`; embeddings use `embedding-3` | `ZAI_API_KEY` | Defaults to `https://api.z.ai/api/paas/v4`. |
 | [`deepseek`](#deepseek) | OpenAI-compatible chat | `deepseek-flash` | `DEEPSEEK_API_KEY` | Defaults to `https://api.deepseek.com`. |
-| [`openrouter`](#openrouter) | OpenAI-compatible chat and embeddings | `openai/gpt-4o-mini`; embeddings use `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` | Defaults to `https://openrouter.ai/api/v1`. |
+| [`openrouter`](#openrouter) | OpenAI-compatible chat and embeddings | `openai/gpt-5.6-luna`; embeddings use `openai/text-embedding-3-small` | `OPENROUTER_API_KEY` | Defaults to `https://openrouter.ai/api/v1`. |
 | [`databricks`](#databricks) | OpenAI-compatible chat | `databricks-gpt-oss-120b` | `DATABRICKS_TOKEN` | Derives `/serving-endpoints` from `DATABRICKS_HOST`, or accepts full Model Serving, AI Gateway, or chat-completions URLs. |
 | [`snowflake`](#snowflake-cortex-rest) | OpenAI-compatible chat | `claude-sonnet-4-5` | `SNOWFLAKE_PAT` or `SNOWFLAKE_TOKEN` | Derives `/api/v2/cortex/v1` from Snowflake account URL, host, or account id. |
 | [`perplexity`](#perplexity) / `pplx` | OpenAI-compatible chat; Decisions API for `ai_decide` | `sonar`; decisions use `pplx-decider-v1.1-27b` | `PERPLEXITY_API_KEY` | Defaults to `https://api.perplexity.ai`. |
 | [`poe`](#poe) | OpenAI-compatible chat | `GPT-5.4` | `POE_API_KEY` | Defaults to `https://api.poe.com/v1`. |
 | [`qianfan`](#baidu-qianfan--ernie) / `ernie` | OpenAI-compatible chat | `ernie-5.1` | `QIANFAN_API_KEY`, `BAIDU_QIANFAN_API_KEY`, or `BAIDU_API_KEY` | Defaults to `https://qianfan.baidubce.com/v2`. |
-| [`sambanova`](#sambanova-cloud) | OpenAI-compatible chat | `Meta-Llama-3.3-70B-Instruct` | `SAMBANOVA_API_KEY` | Defaults to `https://api.sambanova.ai/v1`. |
+| [`sambanova`](#sambanova-cloud) | OpenAI-compatible chat | `MiniMax-M3.1-Flash` | `SAMBANOVA_API_KEY` | Defaults to `https://api.sambanova.ai/v1`. |
 | [`siliconflow`](#siliconflow) | OpenAI-compatible chat | `Qwen/Qwen2.5-72B-Instruct` | `SILICONFLOW_API_KEY` | Defaults to `https://api.siliconflow.com/v1`. |
-| [`together`](#together-ai) | OpenAI-compatible chat and embeddings | `meta-llama/Llama-3.3-70B-Instruct-Turbo`; embeddings use `intfloat/multilingual-e5-large-instruct` | `TOGETHER_API_KEY` | Defaults to `https://api.together.xyz/v1`. |
+| [`together`](#together-ai) | OpenAI-compatible chat and embeddings | `Qwen/Qwen3.5-9B`; embeddings need `model := ...` | `TOGETHER_API_KEY` | Defaults to `https://api.together.xyz/v1`. |
 | [`stepfun`](#stepfun) / `step` | OpenAI-compatible chat | `step-3.5-flash` | `STEPFUN_API_KEY` or `STEP_API_KEY` | Defaults to `https://api.stepfun.com/v1`. |
-| [`vercel`](#vercel-ai-gateway) / `vercel_ai_gateway` | OpenAI-compatible chat and embeddings | `openai/gpt-4o-mini`; embeddings use `openai/text-embedding-3-small` | `AI_GATEWAY_API_KEY`, `VERCEL_AI_GATEWAY_API_KEY`, or `VERCEL_OIDC_TOKEN` | Defaults to `https://ai-gateway.vercel.sh/v1`. |
+| [`vercel`](#vercel-ai-gateway) / `vercel_ai_gateway` | OpenAI-compatible chat and embeddings | `openai/gpt-5.6-luna`; embeddings use `openai/text-embedding-3-small` | `AI_GATEWAY_API_KEY`, `VERCEL_AI_GATEWAY_API_KEY`, or `VERCEL_OIDC_TOKEN` | Defaults to `https://ai-gateway.vercel.sh/v1`. |
 | [`vertex`](#google-vertex-ai) / `google_vertex` | OpenAI-compatible chat | `google/gemini-3.8-flash` | `VERTEX_AI_ACCESS_TOKEN`, `GOOGLE_CLOUD_ACCESS_TOKEN`, or `VERTEX_API_KEY` | Derives the endpoint from `GOOGLE_CLOUD_PROJECT`, or accepts `VERTEX_AI_BASE_URL`, `GOOGLE_VERTEX_BASE_URL`, or secret `BASE_URL`. |
 | [`volcengine`](#volcengine-ark--doubao) / `doubao` | OpenAI-compatible chat | `doubao-seed-2-1-pro-260628` | `VOLCENGINE_API_KEY`, `ARK_API_KEY`, or `DOUBAO_API_KEY` | Defaults to `https://ark.cn-beijing.volces.com/api/v3`. |
 | [`xai`](#xai--spacexai) / `grok` | OpenAI-compatible chat | `grok-4.6` | `XAI_API_KEY` | Defaults to `https://api.x.ai/v1`. |
@@ -771,7 +771,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET openrouter_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'openrouter',
-    MODEL 'openai/gpt-4o-mini'
+    MODEL 'openai/gpt-5.6-luna'
 );
 
 SELECT ai_complete(
@@ -787,7 +787,7 @@ SELECT ai_embed(
 ```
 
 OpenRouter model names include the upstream provider prefix, for example
-`openai/gpt-4o-mini`.
+`openai/gpt-5.6-luna`.
 
 Set `OPENROUTER_HTTP_REFERER` and `OPENROUTER_X_TITLE` to send OpenRouter's
 optional attribution headers.
@@ -830,7 +830,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET together_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'together',
-    MODEL 'meta-llama/Llama-3.3-70B-Instruct-Turbo'
+    MODEL 'Qwen/Qwen3.5-9B'
 );
 
 SELECT ai_complete(
@@ -841,14 +841,16 @@ SELECT ai_complete(
 SELECT ai_embed(
     'DuckDB vector search',
     secret := 'together_ai',
-    model := 'intfloat/multilingual-e5-large-instruct'
+    model := 'my-org/my-embedding-endpoint'
 )[1] AS first_embedding_value;
 ```
 
-Together removed its serverless embedding models in September 2026, so the
-default embedding model `intfloat/multilingual-e5-large-instruct` only works
-with a dedicated endpoint that serves it. Pass `model := ...` with the model
-your dedicated endpoint runs, or use another embedding provider.
+`Qwen/Qwen3.5-9B` thinks before it answers. `ai_complete()` can switch this off
+with `request_options := '{"reasoning":{"enabled":false}}'`.
+
+Together removed its last serverless embedding model in September 2026, so
+`ai_embed()` has no default model here. Pass `model := ...` with the name of your
+dedicated endpoint, or use another embedding provider.
 
 ## Fireworks AI
 
@@ -863,7 +865,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET fireworks_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'fireworks',
-    MODEL 'accounts/fireworks/models/gpt-oss-120b'
+    MODEL 'accounts/fireworks/models/glm-5p3-flash'
 );
 
 SELECT ai_complete(
@@ -879,7 +881,7 @@ SELECT ai_embed(
 ```
 
 Fireworks model IDs are passed through unchanged. This supports serverless base
-models such as `accounts/fireworks/models/gpt-oss-120b`, fast routers such as
+models such as `accounts/fireworks/models/glm-5p3-flash`, fast routers such as
 `accounts/fireworks/routers/kimi-k2p6-turbo`, account deployments, and embedding
 models such as `fireworks/qwen3-embedding-8b`. Use a model ID available to the
 configured Fireworks account.
@@ -1074,7 +1076,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET sambanova_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'sambanova',
-    MODEL 'Meta-Llama-3.3-70B-Instruct'
+    MODEL 'MiniMax-M3.1-Flash'
 );
 
 SELECT ai_complete(
@@ -1124,7 +1126,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET vercel_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'vercel_ai_gateway',
-    MODEL 'openai/gpt-4o-mini'
+    MODEL 'openai/gpt-5.6-luna'
 );
 
 SELECT ai_complete(
@@ -1281,7 +1283,7 @@ LOAD ai;
 CREATE OR REPLACE SECRET minimax_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'minimax',
-    MODEL 'MiniMax-M2.7'
+    MODEL 'MiniMax-M3.1-Flash'
 );
 
 SELECT ai_complete(
@@ -1421,6 +1423,9 @@ SELECT ai_complete(
 
 Perplexity is configured for completion calls. Embeddings are not configured for
 this provider.
+
+Perplexity ended support for this API on September 27, 2026. `sonar` requests keep
+working, because Perplexity passes them to its Agent API.
 
 ## NVIDIA NIM
 

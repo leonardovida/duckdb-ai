@@ -1720,7 +1720,7 @@ def run_duckdb_provider_metadata(duckdb_path: Path) -> str:
             provider := 'fireworks',
             model := 'fireworks/qwen3-embedding-8b'
         ) AS fireworks_embedding_request;
-        SELECT ai_embedding_request_json('hello together embedding', provider := 'together')
+        SELECT ai_embedding_request_json('hello together embedding', provider := 'together', model := 'my-org/e5')
             AS together_embedding_request;
         SELECT ai_completion_request_json('hello ark', provider := 'ark') AS volcengine_request;
         SELECT ai_completion_request_json('hello stepfun', provider := 'step') AS stepfun_request;
@@ -1779,11 +1779,11 @@ def assert_provider_metadata(output: str):
         '"model":"qwen-plus"',
         '"model":"kimi-k3"',
         '"model":"kimi-k2.7-code-highspeed"',
-        '"model":"accounts/fireworks/models/gpt-oss-120b"',
+        '"model":"accounts/fireworks/models/glm-5p3-flash"',
         '"model":"accounts/fireworks/routers/kimi-k2p6-turbo"',
         '"model":"accounts/example/deployments/custom-chat"',
         '"model":"fireworks/qwen3-embedding-8b"',
-        '"model":"intfloat/multilingual-e5-large-instruct"',
+        '"model":"my-org/e5"',
         "fireworks_provider_default_temperature",
         '"model":"doubao-seed-2-1-pro-260628"',
         '"model":"step-3.5-flash"',

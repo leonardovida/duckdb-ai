@@ -2711,7 +2711,7 @@ any other call. A model that also has a `location` uses only environment variabl
 so name the secret of that server.
 
 Quote option values. An unquoted value is read up to the next `,` or `)` with
-its whitespace removed, so `model = gpt-4o-mini` works but a value containing
+its whitespace removed, so `model = gpt-5.6-luna` works but a value containing
 spaces must be quoted.
 
 Embedding profiles can set `max_batch_inputs`, `max_inputs`,
@@ -3027,27 +3027,27 @@ Supported provider names and aliases are:
 | `databricks` | `mosaic`, `mosaic_ai`, `databricks_ai` | Yes | No | `databricks-gpt-oss-120b` |
 | `deepinfra` | `deepinfra_ai` | Yes | Yes | `meta-llama/Meta-Llama-3.1-8B-Instruct-Turbo` |
 | `deepseek` | none | Yes | No | `deepseek-flash` |
-| `fireworks` | `fireworks_ai` | Yes | Yes | `accounts/fireworks/models/gpt-oss-120b` |
+| `fireworks` | `fireworks_ai` | Yes | Yes | `accounts/fireworks/models/glm-5p3-flash` |
 | `gemini` | `gcp`, `google`, `google_gemini` | Yes | Yes | `gemini-3.8-flash` |
 | `groq` | `groqcloud`, `groq_cloud` | Yes | No | `openai/gpt-oss-20b` |
 | `huggingface` | `hf`, `hugging_face`, `huggingface_hub`, `hf_inference` | Yes | No | `openai/gpt-oss-120b` |
 | `hunyuan` | `tencent`, `tencent_hunyuan` | Yes | No | `hy3` |
-| `minimax` | `mini_max` | Yes | No | `MiniMax-M2.7` |
+| `minimax` | `mini_max` | Yes | No | `MiniMax-M3.1-Flash` |
 | `mimo` | `xiaomi`, `xiaomi_mimo` | Yes | No | `mimo-v2.6-flash` |
 | `mistral` | none | Yes | Yes | `mistral-small-latest` |
 | `moonshot` | `kimi`, `moonshot_ai`, `kimi_api` | Yes | No | `kimi-k3` |
 | `nebius` | `nebius_ai`, `nebius_token_factory`, `token_factory` | Yes | No | `Qwen/Qwen3-30B-A3B-Instruct-2507` |
 | `nvidia` | `nvidia_nim`, `nim` | Yes | No | `nvidia/nemotron-3-super-120b-a12b` |
-| `openrouter` | none | Yes | Yes | `openai/gpt-4o-mini` |
+| `openrouter` | none | Yes | Yes | `openai/gpt-5.6-luna` |
 | `perplexity` | `pplx` | Yes | No | `sonar` |
 | `poe` | `poe_api` | Yes | No | `GPT-5.4` |
 | `qianfan` | `baidu`, `baidu_qianfan`, `ernie`, `wenxin` | Yes | No | `ernie-5.1` |
-| `sambanova` | `sambanova_ai`, `samba_nova`, `sambacloud`, `samba_cloud` | Yes | No | `Meta-Llama-3.3-70B-Instruct` |
+| `sambanova` | `sambanova_ai`, `samba_nova`, `sambacloud`, `samba_cloud` | Yes | No | `MiniMax-M3.1-Flash` |
 | `siliconflow` | `silicon_flow` | Yes | No | `Qwen/Qwen2.5-72B-Instruct` |
 | `snowflake` | none | Yes | No | `claude-sonnet-4-5` |
 | `stepfun` | `step`, `step_fun`, `stepfun_ai` | Yes | No | `step-3.5-flash` |
-| `together` | `together_ai` | Yes | Yes | `meta-llama/Llama-3.3-70B-Instruct-Turbo` |
-| `vercel` | `vercel_ai_gateway`, `vercel_gateway`, `ai_gateway` | Yes | Yes | `openai/gpt-4o-mini` |
+| `together` | `together_ai` | Yes | With `model :=` | `Qwen/Qwen3.5-9B` |
+| `vercel` | `vercel_ai_gateway`, `vercel_gateway`, `ai_gateway` | Yes | Yes | `openai/gpt-5.6-luna` |
 | `vertex` | `google_vertex`, `vertex_ai`, `gcp_vertex` | Yes | No | `google/gemini-3.8-flash` |
 | `volcengine` | `volcano`, `volcano_engine`, `volcengine_ark`, `doubao`, `ark` | Yes | No | `doubao-seed-2-1-pro-260628` |
 | `xai` | `x.ai`, `x-ai`, `grok` | Yes | No | `grok-4.6` |
