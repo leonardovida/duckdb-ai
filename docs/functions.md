@@ -2662,8 +2662,11 @@ ORDER BY custom_id;
 
 Returns `job_key`, `batch_id`, `custom_id`, `value`, `embedding`, `error`,
 `provider` and `model`. All are VARCHAR except `embedding DOUBLE[]`.
-Failures have NULL values. Missing IDs get an error. Duplicate or unexpected
-IDs abort the import and leave the job available for another resume.
+Failures have NULL values, and `error` has the reason, as for a direct call.
+Missing IDs get an error too. If OpenAI rejected the whole job, for example
+because the model has no batch support, that error includes the reason.
+Duplicate or unexpected IDs abort the import and leave the job available for
+another resume.
 
 #### `ai_batch_retry(job_key)`
 

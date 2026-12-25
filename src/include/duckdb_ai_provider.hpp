@@ -395,6 +395,8 @@ struct BatchState {
 	std::string status;
 	std::string output_file;
 	std::string error_file;
+	//! Why the provider rejected the whole job.
+	std::string error;
 };
 
 struct BatchAnswer {

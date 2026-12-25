@@ -5796,7 +5796,41 @@ BatchState OpenBatch(const CompletionOptions &options, const std::string &file_i
 	};
 	read_file("output_file_id", batch.output_file);
 	read_file("error_file_id", batch.error_file);
+	// A rejected job has no files, only the reason, for example a model without batch support.
+	if (YyjsonDirectString(YyjsonArrayGet(YyjsonObjectGet(YyjsonObjectGet(root, "errors"), "data"), 0), "message",
+	                       batch.error)) {
+		batch.error = TruncateErrorBody(batch.error);
+	}
 	return batch;
+}
+
+//! Reads one answer with the checks of a direct call, so a batch reports the same reasons for a missing answer.
+void ReadBatchAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *body, bool embedding,
+                     BatchAnswer &answer) {
+	if (!duckdb_yyjson::yyjson_is_obj(body)) {
+		throw IOException("Batch result has no response body");
+	}
+	if (embedding) {
+		auto vectors = ParseEmbeddingArrays(config, body, 1);
+		if (vectors.size() != 1 || vectors.front().empty()) {
+			throw IOException("Invalid batch embedding");
+		}
+		answer.embedding = std::move(vectors.front());
+		return;
+	}
+	size_t length = 0;
+	auto json = duckdb_yyjson::yyjson_val_write(body, 0, &length);
+	if (!json) {
+		throw IOException("Invalid batch response body");
+	}
+	HttpResponse response(std::string(json, length), 200, 0, -1);
+	free(json);
+	auto result = ParseCompletionResult(config, response);
+	RequireCompleteAnswer(result, false);
+	if (result.text.empty()) {
+		throw IOException("Missing or incomplete batch completion");
+	}
+	answer.value = std::move(result.text);
 }
 
 std::vector<BatchAnswer> DownloadBatch(const CompletionOptions &options, const BatchState &batch, bool embedding) {
@@ -5829,24 +5863,12 @@ std::vector<BatchAnswer> DownloadBatch(const CompletionOptions &options, const B
 					YyjsonDirectString(YyjsonObjectGet(body, "error"), "message", answer.error);
 				}
 				answer.error = answer.error.empty() ? "Batch item failed" : ErrorBodySnippet(config, answer.error);
-			} else if (!duckdb_yyjson::yyjson_is_obj(body)) {
-				throw IOException("Batch result has no response body");
 			} else {
-				if (embedding) {
-					auto vectors = ParseEmbeddingArrays(config, body, 1);
-					if (vectors.size() != 1 || vectors.front().empty()) {
-						throw IOException("Invalid batch embedding");
-					}
-					answer.embedding = std::move(vectors.front());
-				} else {
-					auto choice = YyjsonArrayGet(YyjsonObjectGet(body, "choices"), 0);
-					std::string finish;
-					YyjsonDirectString(choice, "finish_reason", finish);
-					if ((!finish.empty() && finish != "stop") ||
-					    !YyjsonDirectString(YyjsonObjectGet(choice, "message"), "content", answer.value) ||
-					    answer.value.empty()) {
-						answer.error = "Missing or incomplete batch completion";
-					}
+				try {
+					ReadBatchAnswer(config, body, embedding, answer);
+				} catch (std::exception &ex) {
+					// One bad answer must not keep the others from being imported.
+					answer.error = ErrorMessage(ex);
 				}
 			}
 			answers.push_back(std::move(answer));

@@ -42,6 +42,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - An error that comes with HTTP status 200, as from OpenRouter when a model fails, or in a Claude stream before the first piece, counts as the HTTP status that it names. It is retried and passed to `fallback` models. The call failed at once, and `ai_enrich()` counted a failed attempt for a rate limit. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
 - An empty answer with citations is an empty string, and an error that repeats the prompt is an error. The text of a citation, or the prompt, was returned as the answer. `ai_redact()` no longer takes a text that a Privacy Filter service found for the masked text. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
 - Provider errors include the reason that OpenRouter passes on, instead of only `Provider returned error`, and the type of a Claude error, such as `overloaded_error`. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
+- `ai_batch_results()` shows why OpenAI rejected a job, such as a model without batch support, and why an answer is missing, such as `max_tokens` or a refusal. It only had `Missing batch result` and `Missing or incomplete batch completion`. [#193](https://github.com/leonardovida/duckdb-ai/pull/193)
+- `ai_batch_resume()` imports the other answers when one answer cannot be read. The import failed, also when it was repeated. [#193](https://github.com/leonardovida/duckdb-ai/pull/193)
 
 ## 0.13.1 - 2026-12-24
 
