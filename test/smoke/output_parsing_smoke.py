@@ -236,6 +236,9 @@ def run(duckdb_path):
             ("billing: no; not mentioned~NL~technical: yes; it crashed", "[technical]"),
         ):
             assert value(f"ai_classify_labels({reply(text)}, ['billing', 'technical'])::VARCHAR") == expected, text
+        text = "billing: no~NL~technical: yes"
+        four_labels = "['billing', 'technical', 'yes', 'no']"
+        assert value(f"ai_classify_labels({reply(text)}, {four_labels})::VARCHAR") == "[technical]"
         text = "yes: no~NL~no: no~NL~maybe: yes"
         assert value(f"ai_classify_labels({reply(text)}, ['yes', 'no', 'maybe'])::VARCHAR") == "[maybe]"
         text = "billing: overdue (30 days), technical"

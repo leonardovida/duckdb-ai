@@ -4820,6 +4820,8 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 			return false;
 		}
 	}
+	const std::set<std::string> answers = {"yes", "no", "true", "false", "1", "0", "none", "n/a"};
+	bool after_colon = false;
 	for (size_t position = 0; position < text.size();) {
 		// The longest label wins, as "terms" is also the start of "terms and conditions".
 		size_t length = 0;
@@ -4833,8 +4835,13 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 			}
 		}
 		if (length > 0) {
+			// "billing: no" is an answer, also when "no" is one of the labels.
+			if (after_colon && answers.count(text.substr(position, length)) > 0) {
+				return false;
+			}
 			outputs.push_back(std::move(canonical));
 			position += length;
+			after_colon = false;
 			continue;
 		}
 		// Labels can be in another language, and then this word often is too.
@@ -4846,6 +4853,9 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 		}
 		if (length == 0) {
 			length = PunctuationLength(text, position);
+			auto punctuation = text.substr(position, length);
+			after_colon = punctuation != "\n" &&
+			              (after_colon || (!outputs.empty() && (punctuation == ":" || punctuation == "\xEF\xBC\x9A")));
 		}
 		if (length == 0) {
 			auto rest = text.substr(position);
