@@ -2861,9 +2861,11 @@ std::string CorrectJson(const std::string &json) {
 			// "1/* one */2" is not 12.
 			result += ' ';
 		} else if (c != '\\' || (next != '{' && next != '}' && next != '[' && next != ']')) {
-			auto last = result.find_last_not_of(" \t\r\n");
-			if ((c == '}' || c == ']') && last != std::string::npos && result[last] == ',') {
-				result.erase(last);
+			if (c == '}' || c == ']') {
+				auto last = result.find_last_not_of(" \t\r\n");
+				if (last != std::string::npos && result[last] == ',') {
+					result.erase(last);
+				}
 			}
 			result += c;
 		}
@@ -6168,19 +6170,22 @@ size_t FirstStatementEnd(const std::string &sql) {
 //! need it, so only "\_" changes there, unless the query names the backslash as its ESCAPE character. `sql` can be a
 //! line of the query.
 std::string UnescapeSql(const std::string &sql, const std::string &query) {
-	const bool in_strings = !StringUtil::Contains(LowerAscii(query), "escape");
 	const std::string punctuation = "_*'\"`#~$&<>=!|+-%.,;:()[]{}/";
+	const std::string quoted_punctuation = StringUtil::Contains(LowerAscii(query), "escape") ? "" : "_";
 	std::string result;
+	size_t quoted_end = 0;
 	for (size_t i = 0; i < sql.size(); i++) {
-		auto end = SkipQuotedSql(sql, i);
-		if (end > i) {
-			auto quoted = sql.substr(i, end - i);
-			result += in_strings ? StringUtil::Replace(quoted, "\\_", "_") : quoted;
-			i = end - 1;
-			continue;
+		if (i >= quoted_end) {
+			quoted_end = SkipQuotedSql(sql, i);
 		}
-		if (sql[i] == '\\' && i + 1 < sql.size() && punctuation.find(sql[i + 1]) != std::string::npos) {
-			i++;
+		if (sql[i] == '\\' && i + 1 < sql.size()) {
+			auto &escaped = i < quoted_end ? quoted_punctuation : punctuation;
+			if (sql[i + 1] == '\\') {
+				// The two in a pattern such as '\\_' stand for one backslash.
+				result += sql[i++];
+			} else if (escaped.find(sql[i + 1]) != std::string::npos) {
+				i++;
+			}
 		}
 		result += sql[i];
 	}

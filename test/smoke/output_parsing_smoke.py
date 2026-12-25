@@ -570,6 +570,8 @@ def run(duckdb_path):
                 r"""SELECT "Id" FROM a_b WHERE c = 'x' AND d ~ '\d\*' AND e = 'new_one' -- it's a_b""",
             ),
             (r"SELECT a\_b FROM t WHERE c LIKE '\_%' ESCAPE '\'", r"SELECT a_b FROM t WHERE c LIKE '\_%' ESCAPE '\'"),
+            # Two backslashes are one in a pattern.
+            (r"SELECT a\_b FROM t WHERE c ~ '\\_\_'", r"SELECT a_b FROM t WHERE c ~ '\\__'"),
             (r"SELECT 'a\_b' AS v", r"SELECT 'a\_b' AS v"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
