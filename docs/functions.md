@@ -244,7 +244,7 @@ becomes an option:
 | `key` | required | Column that identifies a row, or a list such as `['tenant_id', 'id']`. It must be unique and not NULL |
 | `input` | required | Column or SQL expression with the text, for example `'subject \|\| chr(10) \|\| body'` |
 | `task` | required | See the table above |
-| `target` | required | Table for the results. It is created on the first run |
+| `target` | required | Table for the results. It is created on the first run, also when the source is empty |
 | `dry_run` | `false` | Report the work without doing it |
 | `refresh` | `false` | Send rows again whose prompt, model, endpoint or options changed |
 | `max_calls` | `10000` | Stop with an error before sending anything if the run needs more calls |
@@ -273,7 +273,7 @@ The statement returns one row:
 | Column | Meaning |
 | --- | --- |
 | `status` | `done`, `partial` when another run has work to do, or `dry run` |
-| `source_rows`, `skipped` | Rows in the source, and rows with empty or NULL text |
+| `source_rows`, `skipped` | Rows in the source, and rows whose text is NULL, empty or only white space |
 | `up_to_date` | Rows that already had a current result |
 | `outdated` | Rows saved with other options. Pass `refresh := true` to send them |
 | `gave_up` | Rows that reached `max_attempts` |

@@ -640,12 +640,14 @@ void Enrichment::OpenTarget() {
 
 void Enrichment::Plan() {
 	auto source = "(SELECT " + Keys("") + ", (" + input_sql + ")::VARCHAR AS ai_input FROM " + request.source + ")";
+	const string is_blank = "regexp_full_match(ai_input, '\\s*')";
 	string null_keys;
 	for (auto &key : request.keys) {
 		null_keys += (null_keys.empty() ? "" : " OR ") + Quote(key) + " IS NULL";
 	}
-	auto totals = Query("SELECT count(*), count(*) FILTER (WHERE coalesce(trim(ai_input), '') = ''), count(DISTINCT (" +
-	                    Keys("") + ", 0)), count(*) FILTER (WHERE " + null_keys + ") FROM " + source);
+	auto totals =
+	    Query("SELECT count(*), count(*) FILTER (WHERE ai_input IS NULL OR " + is_blank + "), count(DISTINCT (" +
+	          Keys("") + ", 0)), count(*) FILTER (WHERE " + null_keys + ") FROM " + source);
 	source_rows = Number(*totals, 0);
 	skipped = Number(*totals, 1);
 	if (Number(*totals, 3)) {
@@ -674,7 +676,7 @@ void Enrichment::Plan() {
 	      (request.refresh ? "'pending'" : "'outdated'") + " WHEN saved.error IS NOT NULL AND " + same +
 	      " AND saved.failed_attempts >= " + std::to_string(request.max_attempts) +
 	      " THEN 'gave up' ELSE 'pending' END AS ai_state FROM (SELECT *, md5(ai_input) AS input_hash FROM " + source +
-	      " WHERE trim(ai_input) <> '') source " + join + ") WHERE ai_state <> 'current'");
+	      " WHERE NOT " + is_blank + ") source " + join + ") WHERE ai_state <> 'current'");
 	auto states =
 	    Query("SELECT count(*) FILTER (WHERE ai_state = 'outdated'), count(*) FILTER (WHERE ai_state = 'gave up') "
 	          "FROM ai_enrich_rows");
@@ -851,15 +853,17 @@ void Enrichment::RunLane(Connection &connection) {
 
 void Enrichment::Execute() {
 	last_save = std::chrono::steady_clock::now();
+	if (!target_exists) {
+		// Also when there is nothing to do, so that the next statement can read the table.
+		Query("CREATE TABLE " + request.target + " AS " + ResultRows() + " LIMIT 0");
+	}
 	if (!pending) {
 		ReportToJob();
 		return;
 	}
-	// A target that cannot be written must fail before any call is paid for.
 	if (target_exists) {
+		// A target that cannot be written must fail before any call is paid for.
 		Query("DELETE FROM " + request.target + " WHERE false");
-	} else {
-		Query("CREATE TABLE " + request.target + " AS " + ResultRows() + " LIMIT 0");
 	}
 	if (job) {
 		job->Preparing(nullptr);
@@ -871,7 +875,7 @@ void Enrichment::Execute() {
 		SendCalls();
 		ReportToJob();
 	}
-	if (!target_exists && succeeded + failed == 0) {
+	if (!target_exists && succeeded + failed == 0 && (exception || !setup_error.empty())) {
 		Query("DROP TABLE " + request.target);
 	}
 	if (exception) {

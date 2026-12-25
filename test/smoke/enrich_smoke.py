@@ -285,6 +285,31 @@ def incremental(session):
     assert mock.reset() == 20
 
 
+def nothing_to_send(session):
+    """The next statement reads the target, so a first run creates it even when it saves nothing."""
+    count = "SELECT count(*) AS n FROM out;"
+    rows = session.rows(
+        "CREATE TABLE src(id INTEGER, message VARCHAR);"
+        + enrich(LABELS)
+        + count
+        # A text of spaces, tabs and line breaks is empty too.
+        + "INSERT INTO src VALUES (1, NULL), (2, ''), (3, chr(13) || chr(10) || chr(9) || ' ');"
+        + enrich(LABELS)
+        + count
+        + "INSERT INTO src VALUES (4, 'billing');"
+        + enrich(LABELS)
+        + "SET duckdb_ai_max_requests_per_query = 0;"
+        + enrich(LABELS, target="held_back")
+        + "SELECT count(*) AS n FROM held_back;"
+    )
+    check(rows[0], status="done", source_rows=0, calls=0)
+    check(rows[2], status="done", source_rows=3, skipped=3, calls=0)
+    check(rows[4], status="done", source_rows=4, skipped=3, succeeded=1)
+    check(rows[5], status="partial", succeeded=0, failed=0, remaining=1)
+    assert rows[1] == rows[3] == rows[6] == {"n": 0}, rows
+    assert session.mock.reset() == 1
+
+
 def names_and_keys(session):
     table = '"my schema"."Tickets ""q"" x"'
     text = '"the ""text"" col"'
@@ -621,7 +646,7 @@ def main():
     args = parser.parse_args()
     mock = Mock()
     session = Session(args.duckdb, mock)
-    for test in (every_task, incremental, names_and_keys, limits, failures, speed):
+    for test in (every_task, incremental, nothing_to_send, names_and_keys, limits, failures, speed):
         test(session)
         print("ok", test.__name__)
     if args.library:
