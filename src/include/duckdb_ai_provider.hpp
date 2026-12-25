@@ -345,6 +345,8 @@ std::string ProviderBaseUrl(const std::string &provider);
 std::string ProviderProtocol(const std::string &provider);
 //! Return conservative execution limits for the resolved provider/model.
 ProviderCapabilities GetProviderCapabilities(const CompletionOptions &options, bool embedding = false);
+//! True when the key of a secret with this base URL, or without one, may be sent to the server of base_url.
+bool SecretBelongsTo(const std::string &provider, const std::string &secret_base_url, const std::string &base_url);
 //! Apply safe pricing metadata stored in an external model's JSON options.
 void ApplyModelProfileOptions(CompletionOptions &options);
 //! Throws when the JSON options of an external model have an unknown name or an invalid value. Calls ignore unknown

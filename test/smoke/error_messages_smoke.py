@@ -244,15 +244,20 @@ def check_config(duckdb, url):
         assert rows == [
             {"provider": provider, "model": "m", "base_url": url, "api_key": "secret", "problem": None}
         ], rows
-    # An external model without a credential does too, unless it names a server of its own.
+    # An external model without a credential does too, unless it names another server.
     model = "CREATE EXTERNAL MODEL prof WITH (provider = 'openai', model = 'p'"
-    for location, key in ("", "secret"), (f", location = '{url}/other'", "missing"):
+    for location, session, key in (
+        ("", "", "secret"),
+        ("", f"SET duckdb_ai_base_url = '{url}/other';", "secret"),
+        (f", location = '{url}/other'", "", "secret"),
+        (", location = 'https://other.example/v1'", "", "missing"),
+    ):
         rows = query(
             duckdb,
             f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY '{SECRET_KEY}', MODEL 'm', BASE_URL '{url}');"
-            f"{model}{location}); SELECT model, api_key FROM ai_config(profile := 'prof') LIMIT 1;",
+            f"{model}{location}); {session} SELECT model, api_key FROM ai_config(profile := 'prof') LIMIT 1;",
         )
-        assert rows == [{"model": "p", "api_key": key}], rows
+        assert rows == [{"model": "p", "api_key": key}], (location, session, rows)
     # A malformed base URL can hold credentials, which must not be shown.
     rows = query(
         duckdb,

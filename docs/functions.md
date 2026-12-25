@@ -2717,8 +2717,9 @@ secret, or to the built-in endpoint of the provider. A `location` on another
 host fails before a request is sent.
 
 `credential` is optional. Without it, a model uses the secret of its provider, like
-any other call. A model that also has a `location` uses only environment variables,
-so name the secret of that server.
+any other call. If the model has a `location`, that secret must belong to the same
+scheme, host and port. For another server, name its secret, or the model uses only
+environment variables.
 
 Quote option values. An unquoted value is read up to the next `,` or `)` with
 its whitespace removed, so `model = gpt-5.6-luna` works but a value containing
