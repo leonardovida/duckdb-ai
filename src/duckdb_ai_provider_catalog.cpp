@@ -504,10 +504,14 @@ std::string BedrockBaseUrl(std::string value) {
 		}
 		value = "https://" + value;
 	}
-	if (EndsWith(value, "/v1") || EndsWith(value, "/chat/completions")) {
+	if (EndsWith(value, "/chat/completions")) {
 		return value;
 	}
-	return value + "/v1";
+	if (value.find("bedrock-runtime") != std::string::npos) {
+		// This endpoint also has AWS's own APIs, so its OpenAI-compatible API has a path of its own.
+		return StripUrlSuffix(value, {"/openai/v1", "/openai", "/v1"}) + "/openai/v1";
+	}
+	return EndsWith(value, "/v1") ? value : value + "/v1";
 }
 
 std::string CloudflareWorkersAiBaseUrl(std::string value) {
@@ -639,6 +643,14 @@ std::string NormalizeBaseUrlPath(const std::string &provider, const std::string 
 std::string NormalizeBaseUrlForProvider(const std::string &provider, const std::string &base_url) {
 	auto path_end = UrlPathEnd(base_url);
 	return NormalizeBaseUrlPath(provider, base_url.substr(0, path_end)) + base_url.substr(path_end);
+}
+
+std::string BedrockModelBaseUrl(const std::string &base_url, const std::string &model) {
+	const std::string mantle = ".api.aws/v1";
+	auto name = LowerAscii(model);
+	auto openai_path = (StartsWith(name, "openai.") && !StartsWith(name, "openai.gpt-oss")) ||
+	                   StartsWith(name, "xai.") || StartsWith(name, "google.gemma-4");
+	return openai_path && EndsWith(base_url, mantle) ? StripUrlSuffix(base_url, {"/v1"}) + "/openai/v1" : base_url;
 }
 
 namespace {
