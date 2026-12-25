@@ -6167,20 +6167,23 @@ size_t FirstStatementEnd(const std::string &sql) {
 
 //! Returns SQL without the backslashes that some models write before punctuation, as in Markdown: "first\_name" or
 //! "COUNT(\*)". Outside strings, DuckDB has no use for a backslash. In a string, a pattern such as '\d' or '\*' can
-//! need it, so only "\_" changes there, unless the query names the backslash as its ESCAPE character. `sql` can be a
-//! line of the query.
-std::string UnescapeSql(const std::string &sql, const std::string &query) {
+//! need it, so only "\_" changes there, unless the query names the backslash as its ESCAPE character. Returns the text
+//! between two positions of the query, which can be one line of it.
+std::string UnescapeSql(const std::string &sql, size_t start, size_t end) {
 	const std::string punctuation = "_*'\"`#~$&<>=!|+-%.,;:()[]{}/";
-	const std::string quoted_punctuation = StringUtil::Contains(LowerAscii(query), "escape") ? "" : "_";
+	const std::string quoted_punctuation = StringUtil::Contains(LowerAscii(sql), "escape") ? "" : "_";
 	std::string result;
 	size_t quoted_end = 0;
 	char escaped_quote = 0;
-	for (size_t i = 0; i < sql.size(); i++) {
+	for (size_t i = 0; i < end; i++) {
 		if (i >= quoted_end) {
 			quoted_end = SkipQuotedSql(sql, i);
 			escaped_quote = 0;
 		}
-		if (sql[i] == '\\' && i + 1 < sql.size()) {
+		if (i < start) {
+			continue;
+		}
+		if (sql[i] == '\\' && i + 1 < end) {
 			auto next = sql[i + 1];
 			if (next == '\\') {
 				// The two in a pattern such as '\\_' stand for one backslash.
@@ -6363,7 +6366,7 @@ std::string FindGeneratedSql(const std::string &input) {
 std::string ExtractGeneratedSql(const std::string &input) {
 	auto sql = FindGeneratedSql(input);
 	if (StringUtil::Contains(sql, "\\") && ParseStatementType(sql) == StatementType::INVALID_STATEMENT) {
-		auto unescaped = FindGeneratedSql(UnescapeSql(sql, sql));
+		auto unescaped = FindGeneratedSql(UnescapeSql(sql, 0, sql.size()));
 		if (ParseStatementType(unescaped) != StatementType::INVALID_STATEMENT) {
 			return unescaped;
 		}
@@ -8245,25 +8248,18 @@ std::string BuildPromptFixLinePrompt(const std::string &sql, const std::string &
 	return prompt;
 }
 
-std::string ReplaceSqlLine(const std::string &sql, idx_t one_based_line_number, const std::string &replacement) {
-	std::string output;
-	idx_t current_line = 1;
-	size_t line_start = 0;
-	while (line_start <= sql.size()) {
-		auto line_end = sql.find('\n', line_start);
-		auto has_newline = line_end != std::string::npos;
-		auto line = sql.substr(line_start, has_newline ? line_end - line_start : std::string::npos);
-		if (!output.empty()) {
-			output += '\n';
-		}
-		output += current_line == one_based_line_number ? replacement : line;
-		if (!has_newline) {
-			break;
-		}
-		line_start = line_end + 1;
-		current_line++;
+//! Returns the position where a line of the query starts.
+size_t SqlLineStart(const std::string &sql, idx_t one_based_line_number) {
+	size_t start = 0;
+	for (idx_t line = 1; line < one_based_line_number; line++) {
+		start = sql.find('\n', start) + 1;
 	}
-	return output;
+	return start;
+}
+
+std::string ReplaceSqlLine(std::string sql, idx_t one_based_line_number, const std::string &replacement) {
+	auto start = SqlLineStart(sql, one_based_line_number);
+	return sql.replace(start, MinValue(sql.find('\n', start), sql.size()) - start, replacement);
 }
 
 std::string GeneratePromptFixupSql(const std::string &sql, const std::string &schema_context,
@@ -8928,7 +8924,8 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 				}
 				auto query = ReplaceSqlLine(bind_data.sql, line_number, replacement);
 				if (!ValidateReadOnlySql(query, other_error)) {
-					replacement = UnescapeSql(replacement, query);
+					auto start = SqlLineStart(query, line_number);
+					replacement = UnescapeSql(query, start, start + replacement.size());
 				}
 				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), other_error)) {
 					throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "

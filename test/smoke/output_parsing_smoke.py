@@ -616,11 +616,16 @@ def run(duckdb_path):
                 f"SELECT line_number::INT AS n, replacement_line AS l FROM ai_fix_sql({sql}, error := '{message}');"
             )
             assert (rows[0]["n"], rows[0]["l"]) == expected, (message, rows)
-        # The next line names the backslash as the escape character of the pattern.
-        answer = r"WHERE a\_b LIKE ''x\_%''"
-        sql = rf"'SELECT 1 FROM t' || chr(10) || 'WHERE' || chr(10) || 'ESCAPE ''\'' -- <<<{answer}>>>'"
-        rows = query(f"SELECT replacement_line AS l FROM ai_fix_sql({sql}, error := 'syntax error LINE 2: WHERE');")
-        assert rows == [{"l": r"WHERE a_b LIKE 'x\_%'"}], rows
+        for before, answer, after, expected in [
+            # The next line names the backslash as the escape character of the pattern.
+            ("SELECT 1 FROM t", r"WHERE a\_b LIKE ''x\_%''", r"ESCAPE ''\''", r"WHERE a_b LIKE 'x\_%'"),
+            # The line starts or ends inside a string.
+            ("SELECT regexp_matches(s, ''", r"a\*b'') FROM a\_b", "", r"a\*b') FROM a_b"),
+            ("SELECT", r"a\_b, c ~ ''\d\*", r"\*'' FROM t", r"a_b, c ~ '\d\*"),
+        ]:
+            sql = f"'{before}' || chr(10) || 'x y z' || chr(10) || '{after} -- <<<{answer}>>>'"
+            rows = query(f"SELECT replacement_line AS l FROM ai_fix_sql({sql}, error := 'syntax error LINE 2: x');")
+            assert rows == [{"l": expected}], rows
         # The query without the line is valid, and it would delete every filter.
         for answer in ["I cannot fix this query.", "```sql~NL~```"]:
             sql = f"'SELECT 1 AS a' || chr(10) || 'WHERE a = = 1 -- <<<{answer}>>>'"
