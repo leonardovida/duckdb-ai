@@ -119,6 +119,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Functions with a structured answer, such as `ai_score()` and `ai_extract_record()`, work with Claude 5.5 and later on Databricks, which rejected the schema. Snowflake's models other than Claude and OpenAI's ignore the schema and now read it in the system prompt. [#237](https://github.com/leonardovida/duckdb-ai/pull/237)
 - Functions with a structured answer, such as `ai_score()` and `ai_extract_record()`, support models that have JSON mode only: Llama and others on Groq, and ERNIE 5.1 and older on Baidu Qianfan. The schema now goes into the system prompt, also for Alibaba's DashScope, where most models ignore it in the request. [#238](https://github.com/leonardovida/duckdb-ai/pull/238)
 - A `response_schema` for Volcengine and Cerebras keeps to what they accept: limits such as `minimum` for Volcengine move to the description, and `strict` is off for keywords that they reject. Volcengine rejected the schema of `ai_score()`, and Cerebras rejects free-form objects, `uniqueItems` and others since July. [#238](https://github.com/leonardovida/duckdb-ai/pull/238)
+- `ai_complete()` and chats return the answer when Mistral ran a connector or another tool itself. They returned the tool's result or an empty answer. [#239](https://github.com/leonardovida/duckdb-ai/pull/239)
+- An answer that stops for a tool is also an error with Ollama, and with a tool that the request forces at OpenAI. It was an empty answer. [#239](https://github.com/leonardovida/duckdb-ai/pull/239)
+- A Gemini reply without content is an empty answer, or an error with Gemini's reason such as `MALFORMED_FUNCTION_CALL`, and keeps its token counts and cost. It was reported as an unreadable response. [#239](https://github.com/leonardovida/duckdb-ai/pull/239)
 
 ## 0.13.1 - 2026-12-24
 

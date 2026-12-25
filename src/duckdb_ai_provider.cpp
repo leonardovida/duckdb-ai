@@ -2084,6 +2084,8 @@ std::string TransportHint(const ProviderConfig &config, const CompletionOptions 
 
 std::string RedactProviderSecrets(const ProviderConfig &config, const std::string &input);
 bool ExtractMessageContentText(duckdb_yyjson::yyjson_val *message, std::string &result);
+bool IsToolResult(duckdb_yyjson::yyjson_val *message);
+bool CallsTool(duckdb_yyjson::yyjson_val *message);
 
 //! The tags that models put around their reasoning when it is part of the reply.
 struct ReasoningTag {
@@ -2256,10 +2258,12 @@ private:
 	}
 
 	void OllamaEvent(duckdb_yyjson::yyjson_val *root) {
+		auto message = YyjsonObjectGet(root, "message");
 		std::string text;
-		if (YyjsonDirectString(YyjsonObjectGet(root, "message"), "content", text)) {
+		if (YyjsonDirectString(message, "content", text)) {
 			Text(text);
 		}
+		calls_tool = calls_tool || CallsTool(message);
 		if (duckdb_yyjson::yyjson_is_true(YyjsonObjectGet(root, "done"))) {
 			done = true;
 			YyjsonDirectString(root, "done_reason", finish_reason);
@@ -2271,9 +2275,10 @@ private:
 		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
 		auto delta = YyjsonObjectGet(choice, "delta");
 		std::string text;
-		if (delta && ExtractMessageContentText(delta, text)) {
+		if (delta && !IsToolResult(delta) && ExtractMessageContentText(delta, text)) {
 			Text(text);
 		}
+		calls_tool = calls_tool || CallsTool(delta);
 		std::string declined;
 		if (delta && YyjsonDirectString(delta, "refusal", declined)) {
 			refusal += declined;
@@ -2344,17 +2349,19 @@ private:
 	std::string Body() const {
 		auto text = "\"" + JsonEscape(answer) + "\"";
 		auto reason = "\"" + JsonEscape(finish_reason) + "\"";
+		std::string tool_calls = calls_tool ? ",\"tool_calls\":[{}]" : "";
 		if (config.protocol == "anthropic_messages") {
 			return "{\"content\":[{\"type\":\"text\",\"text\":" + text + "}],\"stop_reason\":" + reason +
 			       ",\"usage\":{" + CountsJson() + "}}";
 		}
 		if (config.protocol == "ollama_chat") {
 			auto usage = CountsJson();
-			return "{\"message\":{\"role\":\"assistant\",\"content\":" + text + "},\"done_reason\":" + reason +
-			       (usage.empty() ? "" : "," + usage) + "}";
+			return "{\"message\":{\"role\":\"assistant\",\"content\":" + text + tool_calls +
+			       "},\"done_reason\":" + reason + (usage.empty() ? "" : "," + usage) + "}";
 		}
-		auto message =
-		    answer.empty() && !refusal.empty() ? "\"refusal\":\"" + JsonEscape(refusal) + "\"" : "\"content\":" + text;
+		auto message = (answer.empty() && !refusal.empty() ? "\"refusal\":\"" + JsonEscape(refusal) + "\""
+		                                                   : "\"content\":" + text) +
+		               tool_calls;
 		return "{\"choices\":[{\"message\":{\"role\":\"assistant\"," + message + "},\"finish_reason\":" + reason +
 		       "}],\"usage\":" + (chat_usage.empty() ? "{}" : chat_usage) + "}";
 	}
@@ -2365,6 +2372,7 @@ private:
 	std::string line;
 	std::string answer;
 	std::string refusal;
+	bool calls_tool = false;
 	std::string finish_reason;
 	std::string error;
 	std::string error_event;
@@ -3807,13 +3815,67 @@ bool ExtractMessageContentText(duckdb_yyjson::yyjson_val *message, std::string &
 	return true;
 }
 
+//! Whether the message holds the result of a tool that the provider ran itself.
+bool IsToolResult(duckdb_yyjson::yyjson_val *message) {
+	std::string value;
+	return (YyjsonDirectString(message, "role", value) && value == "tool") ||
+	       YyjsonDirectString(message, "tool_call_id", value);
+}
+
+bool CallsTool(duckdb_yyjson::yyjson_val *message) {
+	return duckdb_yyjson::yyjson_arr_size(YyjsonObjectGet(message, "tool_calls")) > 0 ||
+	       duckdb_yyjson::yyjson_is_obj(YyjsonObjectGet(message, "function_call"));
+}
+
+//! The answer of a chat completion. Mistral sends a list of messages when it ran a tool itself: the call, the tool's
+//! result and the answer.
+bool ExtractChoiceText(duckdb_yyjson::yyjson_val *choice, std::string &result) {
+	auto messages = YyjsonObjectGet(choice, "messages");
+	if (!duckdb_yyjson::yyjson_is_arr(messages)) {
+		return ExtractMessageContentText(YyjsonObjectGet(choice, "message"), result);
+	}
+	std::string combined;
+	bool found_text = false;
+	duckdb_yyjson::yyjson_val *message;
+	size_t index, count;
+	yyjson_arr_foreach(messages, index, count, message) {
+		std::string text;
+		if (!IsToolResult(message) && ExtractMessageContentText(message, text)) {
+			combined += text;
+			found_text = true;
+		}
+	}
+	if (found_text) {
+		result = std::move(combined);
+	}
+	return found_text;
+}
+
+//! Whether the model ended its answer itself. Together reports "eos".
+bool EndsAnswer(const std::string &reason) {
+	return reason == "stop" || reason == "eos" || reason == "end_turn" || reason == "stop_sequence";
+}
+
+//! Whether a message has no content at all. OpenAI-compatible servers send null, and Gemini leaves out the field.
+bool HasNoContent(duckdb_yyjson::yyjson_val *message) {
+	auto content = YyjsonObjectGet(message, "content");
+	return duckdb_yyjson::yyjson_is_obj(message) && (!content || duckdb_yyjson::yyjson_is_null(content));
+}
+
 //! Why the provider ended the response, in its own words.
 std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
 	std::string reason;
 	if (config.protocol == "anthropic_messages") {
 		YyjsonDirectString(root, "stop_reason", reason);
 	} else if (config.protocol == "ollama_chat") {
+		auto message = YyjsonObjectGet(root, "message");
+		std::string text;
 		YyjsonDirectString(root, "done_reason", reason);
+		YyjsonDirectString(message, "content", text);
+		// Ollama reports "stop" for a tool too.
+		if (EndsAnswer(reason) && IsBlank(text) && CallsTool(message)) {
+			return "tool_calls";
+		}
 	} else if (config.protocol == "responses") {
 		YyjsonDirectString(root, "status", reason);
 	} else if (config.protocol == "gemini_decisions") {
@@ -3829,45 +3891,50 @@ std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjs
 	} else {
 		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
 		auto message = YyjsonObjectGet(choice, "message");
-		auto content = YyjsonObjectGet(message, "content");
 		YyjsonDirectString(choice, "finish_reason", reason);
+		std::string text;
+		if (ExtractChoiceText(choice, text) && !IsBlank(text)) {
+			return reason;
+		}
 		// OpenAI's models decline in their own words, in place of the content.
 		std::string refusal;
-		std::string text;
-		if (YyjsonDirectString(message, "refusal", refusal) && !refusal.empty() &&
-		    (!ExtractMessageContentText(message, text) || text.empty())) {
+		if (YyjsonDirectString(message, "refusal", refusal) && !refusal.empty()) {
 			return "refusal: " + TruncateErrorBody(refusal);
+		}
+		// OpenAI reports "stop" for a tool that the request forces.
+		if (EndsAnswer(reason) && CallsTool(message)) {
+			return "tool_calls";
 		}
 		// vLLM sends null content when the model never ended its reasoning.
 		std::string reasoning;
-		if (reason == "stop" && content && duckdb_yyjson::yyjson_is_null(content) &&
-		    (YyjsonDirectString(message, "reasoning_content", reasoning) ||
-		     YyjsonDirectString(message, "reasoning", reasoning)) &&
-		    !reasoning.empty()) {
+		std::string reasoning_content;
+		YyjsonDirectString(message, "reasoning", reasoning);
+		YyjsonDirectString(message, "reasoning_content", reasoning_content);
+		if (EndsAnswer(reason) && HasNoContent(message) && !(reasoning.empty() && reasoning_content.empty())) {
 			return "reasoning_only";
 		}
 	}
 	return reason;
 }
 
-//! Returns whether the provider reports a complete answer that has no text. OpenAI-compatible servers then send null
-//! content, and Anthropic sends no content blocks or only its reasoning.
-bool IsEmptyAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
-	auto reason = ResponseStopReason(config, root);
+//! Whether the reply has the usual fields and no text in them. Anthropic sends no content blocks, or only its reasoning
+//! and the tools that it ran.
+bool HasNoText(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
 	if (config.protocol != "anthropic_messages") {
-		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
-		auto content = YyjsonObjectGet(YyjsonObjectGet(choice, "message"), "content");
-		return reason == "stop" && content && duckdb_yyjson::yyjson_is_null(content);
+		auto parent = config.protocol == "ollama_chat" ? root : YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
+		return HasNoContent(YyjsonObjectGet(parent, "message"));
 	}
 	auto content = YyjsonObjectGet(root, "content");
-	if ((reason != "end_turn" && reason != "stop_sequence") || !content || !duckdb_yyjson::yyjson_is_arr(content)) {
+	if (!duckdb_yyjson::yyjson_is_arr(content)) {
 		return false;
 	}
 	duckdb_yyjson::yyjson_val *block;
 	size_t index, count;
 	yyjson_arr_foreach(content, index, count, block) {
 		std::string type;
-		if (!YyjsonDirectString(block, "type", type) || (type != "thinking" && type != "redacted_thinking")) {
+		YyjsonDirectString(block, "type", type);
+		if (type != "thinking" && type != "redacted_thinking" && type != "server_tool_use" && type != "mcp_tool_use" &&
+		    type != "container_upload" && !EndsWith(type, "_tool_result")) {
 			return false;
 		}
 	}
@@ -3876,7 +3943,7 @@ bool IsEmptyAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root
 
 //! The error for a response that ended before a usable answer, or an empty string. Such a response can still hold
 //! text: the start of an answer that was cut off, declined halfway, or that does not match the schema.
-std::string IncompleteAnswerError(const std::string &reason) {
+std::string IncompleteAnswerError(const std::string &reason, bool has_text = true) {
 	// Ollama and OpenAI-compatible APIs report "length"; Anthropic reports "max_tokens".
 	if (reason == "length" || reason == "max_tokens") {
 		return "AI provider response stopped because max_tokens was reached; raise max_tokens or request a shorter "
@@ -3885,12 +3952,6 @@ std::string IncompleteAnswerError(const std::string &reason) {
 	// Mistral reports "model_length".
 	if (reason == "model_context_window_exceeded" || reason == "model_length") {
 		return "AI provider response stopped because the model's context window is full; shorten the input";
-	}
-	// OpenRouter and Mistral report "error", DeepSeek "insufficient_system_resource" or "aborted", Z.AI
-	// "network_error", Anthropic "server_timeout".
-	if (reason == "error" || reason == "insufficient_system_resource" || reason == "aborted" ||
-	    reason == "network_error" || reason == "server_timeout") {
-		return "AI provider stopped before the answer was complete (" + reason + "); try again or use another model";
 	}
 	// The text so far only announces the tool call. Anthropic pauses a turn when a server tool ran too many times.
 	if (reason == "tool_calls" || reason == "tool_use" || reason == "function_call" || reason == "pause_turn") {
@@ -3907,6 +3968,16 @@ std::string IncompleteAnswerError(const std::string &reason) {
 	if (reason == "reasoning_only") {
 		return "AI provider response contained only reasoning and no answer; raise max_tokens or lower the model's "
 		       "reasoning effort";
+	}
+	// OpenRouter and Mistral report "error", DeepSeek "insufficient_system_resource" or "aborted", Z.AI
+	// "network_error" and Anthropic "server_timeout". Gemini reports a tool call that it rejected, for example
+	// "function_call_filter: MALFORMED_FUNCTION_CALL". An unknown reason only matters when there is no text.
+	auto name = LowerAscii(reason);
+	if (reason == "error" || reason == "insufficient_system_resource" || reason == "aborted" ||
+	    reason == "network_error" || reason == "server_timeout" || StartsWith(name, "function_call_filter") ||
+	    name == "malformed_function_call" || name == "unexpected_tool_call" ||
+	    (!has_text && !reason.empty() && !EndsAnswer(reason))) {
+		return "AI provider stopped before the answer was complete (" + reason + "); try again or use another model";
 	}
 	return "";
 }
@@ -3928,7 +3999,9 @@ duckdb_yyjson::yyjson_val *UnusualAnswer(const ProviderConfig &config, duckdb_yy
 	}
 	auto choices = YyjsonObjectGet(root, "choices");
 	auto choice = YyjsonArrayGet(choices, 0);
-	return !choices ? root : YyjsonObjectGet(choice, "message") ? nullptr : choice;
+	return !choices                                                                    ? root
+	       : YyjsonObjectGet(choice, "message") || YyjsonObjectGet(choice, "messages") ? nullptr
+	                                                                                   : choice;
 }
 
 //! The masked text of a Privacy Filter service. Texts elsewhere in the reply can be the originals that it found.
@@ -3958,17 +4031,15 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 			return value;
 		}
 	} else {
-		auto message = YyjsonObjectGet(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "message");
-		if (ExtractMessageContentText(message, value)) {
-			return value;
-		}
-		if (FindYyjsonStringField(UnusualAnswer(config, root), "content", value)) {
+		if (ExtractChoiceText(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), value) ||
+		    FindYyjsonStringField(UnusualAnswer(config, root), "content", value)) {
 			return value;
 		}
 	}
-	if (root && (IsEmptyAnswer(config, root) || !IncompleteAnswerError(ResponseStopReason(config, root)).empty())) {
-		// Declined, or nothing but reasoning fit in the token limit. Return no text so the caller reports the reason
-		// and keeps the token counts, instead of failing here as an unreadable response.
+	auto reason = ResponseStopReason(config, root);
+	if (!reason.empty() && (HasNoText(config, root) || !IncompleteAnswerError(reason).empty())) {
+		// Empty, declined, or nothing but reasoning fit in the token limit. Return no text so the caller reports the
+		// reason and keeps the token counts, instead of failing here as an unreadable response.
 		return std::string();
 	}
 	if (HasErrorObject(root)) {
@@ -4290,6 +4361,11 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	auto prompt_token_details = YyjsonObjectGet(usage, "prompt_tokens_details");
 	result.cached_prompt_tokens = YyjsonIntegerOrMissing(prompt_token_details, "cached_tokens");
 	result.cache_creation_prompt_tokens = YyjsonIntegerOrMissing(prompt_token_details, "cache_write_tokens");
+	// Gemini leaves out a count of 0, so a reply without an answer can have only the total, which includes the
+	// thinking.
+	if (result.completion_tokens < 0 && result.prompt_tokens >= 0 && result.total_tokens >= result.prompt_tokens) {
+		result.completion_tokens = result.total_tokens - result.prompt_tokens;
+	}
 	// Gemini and Grok count thinking only in the total, although it costs the same as other output.
 	if (result.prompt_tokens >= 0 && result.completion_tokens >= 0 &&
 	    result.total_tokens - result.prompt_tokens > result.completion_tokens) {
@@ -4321,7 +4397,7 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 
 //! Reported as an error after parsing so the usage event keeps the tokens the provider charged for.
 void RequireCompleteAnswer(const CompletionResult &result) {
-	auto error = IncompleteAnswerError(result.finish_reason);
+	auto error = IncompleteAnswerError(result.finish_reason, !result.text.empty());
 	if (!error.empty()) {
 		throw IOException("%s", error);
 	}

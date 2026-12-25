@@ -349,10 +349,15 @@ def main(duckdb):
             content = [{"type": "text", "text": text}] if text else []
             usage = {"input_tokens": 7, "output_tokens": 3}
             mock.reply = {"content": content, "stop_reason": reason, "usage": usage, **extra}
+        elif provider == "ollama":
+            counts = {"prompt_eval_count": 7, "eval_count": 3}
+            mock.reply = {"message": {"content": text or "", **extra}, "done": True, "done_reason": reason, **counts}
         else:
             usage = {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
-            message = {"content": text, **extra}
-            mock.reply = {"choices": [{"message": message, "finish_reason": reason}], "usage": usage}
+            # Gemini leaves out empty fields.
+            message = {} if text is None and provider == "gemini" else {"content": text}
+            choice = {"messages": extra["messages"]} if "messages" in extra else {"message": {**message, **extra}}
+            mock.reply = {"choices": [{**choice, "finish_reason": reason}], "usage": usage}
         query = "CREATE TABLE t AS SELECT ai_complete('hi', return_result := true) AS r;"
         return run(query + "SELECT r.value AS value, r.error AS error, total_tokens FROM t, ai_usage();", provider)[0]
 
@@ -374,6 +379,8 @@ def main(duckdb):
         ("openai", "insufficient_system_resource", "stopped before the answer was complete"),
         ("openai", "aborted", "stopped before the answer was complete"),
         ("openai", "network_error", "stopped before the answer was complete"),
+        ("gemini", "function_call_filter: MALFORMED_FUNCTION_CALL", "complete (function_call_filter: MALFORMED_FUNC"),
+        ("gemini", "unexpected_tool_call", "stopped before the answer was complete (unexpected_tool_call)"),
         ("openai", "length", "max_tokens was reached"),
     ]:
         for text in ("The first half", "", None):
@@ -381,13 +388,43 @@ def main(duckdb):
             assert row["value"] is None and message in row["error"], (reason, text, row)
             # The provider charged for it.
             assert row["total_tokens"] == 10, (reason, text, row)
-    for provider, reason in (("anthropic", "end_turn"), ("anthropic", "stop_sequence"), ("openai", "stop")):
+    for provider, reason in (
+        ("anthropic", "end_turn"),
+        ("anthropic", "stop_sequence"),
+        ("openai", "stop"),
+        ("gemini", "stop"),
+        ("together", "eos"),
+    ):
         assert answer(provider, "Done", reason)["value"] == "Done", reason
-        # A complete answer without text: null content, or no content blocks.
+        # A complete answer without text: null content, no content, or no content blocks.
         row = answer(provider, None, reason)
         assert row == {"value": "", "error": None, "total_tokens": 10}, (reason, row)
     thinking = [{"type": "thinking", "thinking": "Nothing to say.", "signature": "s"}]
     assert answer("anthropic", None, "end_turn", content=thinking)["value"] == ""
+    search = [{"type": "server_tool_use", "name": "web_search"}, {"type": "web_search_tool_result", "content": []}]
+    assert answer("anthropic", None, "end_turn", content=search)["value"] == ""
+    # A reason that is not known here is a failure when there is no text.
+    assert "stopped before the answer was complete (new)" in answer("openai", "", "new")["error"]
+    assert answer("openai", "Done", "new")["value"] == "Done"
+    # OpenAI reports "stop" for a tool that the request forces, and Ollama for every tool.
+    call = {"function": {"name": "search", "arguments": "{}"}}
+    for provider, extra in (
+        ("openai", {"tool_calls": [call]}),
+        ("openai", {"function_call": call["function"]}),
+        ("ollama", {"tool_calls": [call]}),
+    ):
+        row = answer(provider, None, "stop", **extra)
+        assert row["value"] is None and "stopped for a tool (tool_calls)" in row["error"], (provider, row)
+        assert row["total_tokens"] == 10, (provider, row)
+        assert answer(provider, "Done", "stop", **extra)["value"] == "Done", (provider, extra)
+    # Mistral runs connectors itself and sends the call, the result of the tool and the answer as a list.
+    for content in ("", None):
+        messages = [
+            {"role": "assistant", "content": content, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": "a", "content": '{"hits": 3}'},
+            {"role": "assistant", "content": [{"type": "text", "text": "3 "}, {"type": "text", "text": "hits"}]},
+        ]
+        assert answer("mistral", None, "stop", messages=messages)["value"] == "3 hits", messages
     # OpenAI's models decline in their own words. Some gateways send empty content next to them.
     for text in (None, ""):
         row = answer("openai", text, "stop", refusal="I cannot assist with that.")
@@ -395,8 +432,9 @@ def main(duckdb):
         assert row["total_tokens"] == 10, row
     assert answer("openai", "Done", "stop", refusal=None)["value"] == "Done"
     # vLLM reports a model that never ended its reasoning like this.
-    row = answer("openai", None, "stop", reasoning="hmm")
-    assert row["value"] is None and "contained only reasoning" in row["error"], row
+    for fields in ({"reasoning": "hmm"}, {"reasoning_content": "hmm"}, {"reasoning": "hmm", "reasoning_content": ""}):
+        row = answer("openai", None, "stop", **fields)
+        assert row["value"] is None and "contained only reasoning" in row["error"], (fields, row)
 
     check_schemas(mock, run)
 
@@ -488,6 +526,8 @@ def main(duckdb):
             7.5,
         ),
         ("openai", "gpt-5.4", {"prompt_tokens": 0, "completion_tokens": 100000, "total_tokens": 500000}, 100000, 1.5),
+        # Gemini leaves out a count of 0.
+        ("gemini", "gemini-4-carbon", {"prompt_tokens": 1000, "total_tokens": 101000}, 100000, 2.004),
     ):
         mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": usage}
         row = run(f"CREATE TABLE t AS SELECT ai_complete('hi', model := '{model}');" + count, provider)[0]
