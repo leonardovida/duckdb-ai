@@ -247,7 +247,8 @@ Container overhead is additional. Oversized entries are not retained.
 
 Provider HTTP calls use libcurl with interrupt-aware progress callbacks. When a
 DuckDB query is interrupted, in-flight provider calls abort and retry sleeps are
-also interruptible.
+also interruptible. The DuckDB shell interrupts its query when you press Ctrl+C.
+[Python does not](#stop-a-query-in-python-or-a-notebook).
 
 By default, a call is retried up to two times after a failure that usually
 passes quickly:
@@ -286,6 +287,39 @@ request. Hierarchical aggregate children additionally carry a
 `parent_operation_id`; retries retain the same operation ID and increment the
 event's retry count. `ai_usage_summary()` exposes both row-event calls and
 distinct request batches, plus bounded-buffer drop counters.
+
+### Stop a query in Python or a notebook
+
+DuckDB's Python client looks for Ctrl+C, or for the stop button of a notebook,
+only when a piece of the query is done. With model calls that is often the whole
+query: every request is still sent and billed, and then the query fails with
+`Query interrupted`.
+
+Run a long query in a thread, so that Python can interrupt it at once:
+
+```python
+from concurrent.futures import ThreadPoolExecutor, wait
+
+
+def run(con, work):
+    with ThreadPoolExecutor(1) as pool:
+        job = pool.submit(work)
+        try:
+            while not wait([job], timeout=0.2).done:
+                pass
+        except KeyboardInterrupt:
+            con.interrupt()
+            raise
+        return job.result()
+
+
+answers = run(con, lambda: con.sql("SELECT ai_complete(body) AS answer FROM tickets").df())
+```
+
+For many rows, start [`ai_enrich`](functions.md#ai_enrichsource-) with
+`background := true`. It returns at once, and
+[`ai_enrich_cancel`](functions.md#ai_enrich_canceljob_id) stops it and keeps the
+answers so far.
 
 ## Deadlines
 
