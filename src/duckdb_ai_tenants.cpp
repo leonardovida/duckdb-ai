@@ -231,9 +231,8 @@ struct TenantTokenData : public TableFunctionData {
 	std::string token;
 };
 
-unique_ptr<FunctionData> TenantTokenBind(ClientContext &context, TableFunctionBindInput &input,
-                                         vector<LogicalType> &types, vector<Identifier> &names) {
-	RequireAllTenants(context, "ai_set_tenant_token()");
+unique_ptr<FunctionData> TenantTokenBind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types,
+                                         vector<Identifier> &names) {
 	auto data = make_uniq<TenantTokenData>();
 	auto &tenant = input.inputs[0];
 	auto &token = input.inputs[1];
@@ -255,7 +254,8 @@ struct TenantTokenState : public GlobalTableFunctionState {
 	bool done = false;
 };
 
-unique_ptr<GlobalTableFunctionState> TenantTokenInit(ClientContext &, TableFunctionInitInput &) {
+unique_ptr<GlobalTableFunctionState> TenantTokenInit(ClientContext &context, TableFunctionInitInput &) {
+	RequireAllTenants(context, "ai_set_tenant_token()");
 	return make_uniq<TenantTokenState>();
 }
 
