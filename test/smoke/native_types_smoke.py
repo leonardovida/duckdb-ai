@@ -230,7 +230,10 @@ def run(duckdb_path):
         assert value("SELECT ai_embed(DATE '2026-01-02')[1] AS r;") == 1.0
 
         # Nested values for JSON options become JSON.
-        request = last_request("SELECT ai_complete('x', request_options := {top_p: 0.5, stop: ['END']});")
+        # The reasoning model that is the default for OpenAI rejects top_p.
+        request = last_request(
+            "SELECT ai_complete('x', model := 'gpt-4.1', request_options := {top_p: 0.5, stop: ['END']});"
+        )
         assert request["top_p"] == 0.5 and request["stop"] == ["END"], request
         assert record("ai_extract_record('x', {type: 'object', properties: {a: {type: 'string'}}})") == {"a": "mock"}
         assert value("SELECT metadata FROM ai_prep_search('abc', metadata := {uri: '/x'});") == {"uri": "/x"}
