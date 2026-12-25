@@ -63,6 +63,9 @@ std::string WithoutSnapshotDate(const std::string &model);
 //! Look up a built-in rate, with date-dependent promotions already applied.
 bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &model, const std::string &operation,
                               ModelPrice &result);
+//! Look up the built-in rate of a model for a task: completion, decision, fields or embedding.
+bool TryFindTaskPrice(const std::string &provider, const std::string &model, const std::string &task,
+                      ModelPrice &result);
 
 //! What prompt tokens cost that the provider reads from its cache or writes to it, as a share of the input price.
 struct PromptCacheRates {

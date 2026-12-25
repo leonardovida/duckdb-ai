@@ -5022,20 +5022,8 @@ double EstimateCatalogCost(const std::string &provider, const std::string &model
 	if (operation != "completion" && operation != "decision" && operation != "fields" && operation != "embedding") {
 		throw InvalidInputException("ai_estimate_cost requires task completion, decision, fields or embedding");
 	}
-	ProviderConfig config {};
-	config.provider = NormalizeProviderName(provider);
-	config.model = model;
-	if (operation == "decision" && config.provider == "cloudflare" && StartsWith(model, "@cf/cloudflare/")) {
-		config.model = model.substr(std::strlen("@cf/cloudflare/"));
-	}
-	// The original price table classifies legacy decision models as completions.
-	// Keep its SQL schema intact, but disambiguate models that also support chat.
-	const bool separate_decision_price =
-	    operation == "decision" && (config.provider == "openai" || config.provider == "gemini");
-	auto lookup = operation == "decision" && !separate_decision_price ? "completion" : operation;
 	ModelPrice price;
-	if (!TryFindBuiltinModelPrice(config.provider, config.model, lookup, price) ||
-	    price.decision != (operation == "decision")) {
+	if (!TryFindTaskPrice(provider, model, operation, price)) {
 		return -1;
 	}
 	if (operation == "embedding") {
@@ -5044,7 +5032,10 @@ double EstimateCatalogCost(const std::string &provider, const std::string &model
 		}
 		return static_cast<double>(input) * price.input_token_price_per_million / 1000000.0;
 	}
-	if (separate_decision_price) {
+	ProviderConfig config {};
+	config.provider = price.provider;
+	config.model = price.model;
+	if (price.operation == "decision") {
 		if (config.provider == "gemini" && (output || reads || writes)) {
 			throw InvalidInputException(
 			    "Gemini decision estimates require zero output, cache read and cache write tokens");
@@ -5052,7 +5043,6 @@ double EstimateCatalogCost(const std::string &provider, const std::string &model
 		config.protocol = config.provider + "_decisions";
 	} else if (operation == "fields") {
 		config.protocol = "cloudflare_decision";
-		config.model = price.model;
 	} else if (config.provider == "anthropic") {
 		config.protocol = "anthropic_messages";
 	}

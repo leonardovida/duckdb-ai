@@ -2745,7 +2745,8 @@ An unknown name or an invalid value in `options` is an error.
 `credential`, `model_type`, `capabilities`, `options`, `max_batch_inputs`,
 `max_batch_tokens`, `max_request_bytes`, `context_tokens`,
 `embedding_dimensions`, `native_batch_jobs`, input/output token prices,
-`storage`, `persistent`, and `validation_status`.
+`storage`, `persistent`, and `validation_status`. A price comes from `options`,
+or else from the built-in catalog, as in cost estimates.
 
 #### Endpoint control-plane functions
 

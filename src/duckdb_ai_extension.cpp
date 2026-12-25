@@ -8,6 +8,7 @@
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_function_docs.hpp"
 #include "duckdb_ai_provider.hpp"
+#include "duckdb_ai_provider_catalog.hpp"
 #include "duckdb_ai_registry.hpp"
 #include "duckdb_ai_traces.hpp"
 #include "duckdb_ai_jobs.hpp"
@@ -8609,23 +8610,16 @@ void AiModelsFunction(ClientContext &context, TableFunctionInput &data_p, DataCh
 		if (inspected_options.has_output_token_price_per_million) {
 			output_price = inspected_options.output_token_price_per_million;
 		}
-		if (input_price < 0 || output_price < 0) {
-			auto operation = model_type == "embedding" || ExternalModelHasCapability(capabilities, "embedding")
-			                     ? std::string("embedding")
-			                     : std::string("completion");
-			for (auto &price : duckdb_ai::ModelPrices()) {
-				if (duckdb_ai::NormalizeProviderName(price.provider) == duckdb_ai::NormalizeProviderName(provider) &&
-				    LowerAscii(price.model) == LowerAscii(model) &&
-				    (model_type == "decision" ? price.decision : price.operation == operation)) {
-					if (input_price < 0) {
-						input_price = price.input_token_price_per_million;
-					}
-					if (output_price < 0) {
-						output_price = price.output_token_price_per_million;
-					}
-					break;
-				}
-			}
+		std::string task = "completion";
+		if (model_type == "decision") {
+			task = "decision";
+		} else if (model_type == "embedding" || ExternalModelHasCapability(capabilities, "embedding")) {
+			task = "embedding";
+		}
+		duckdb_ai::ModelPrice price;
+		if (duckdb_ai::TryFindTaskPrice(provider, model, task, price)) {
+			input_price = input_price < 0 ? price.input_token_price_per_million : input_price;
+			output_price = output_price < 0 ? price.output_token_price_per_million : output_price;
 		}
 		auto name = entry.secret->GetName().GetIdentifierName();
 		auto prefix = ExternalModelSecretName("");
