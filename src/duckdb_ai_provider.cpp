@@ -2388,6 +2388,7 @@ public:
 		}
 		Line();
 		line.clear();
+		EndEvent();
 		if (!events) {
 			// The server ignored the request to stream and sent the usual body.
 			return;
@@ -2405,11 +2406,16 @@ public:
 		if (!done && finish_reason.empty()) {
 			throw IOException("AI provider \"%s\" ended the stream before the answer was complete", config.provider);
 		}
+		if (!damage.empty()) {
+			throw IOException("AI provider \"%s\" sent a part of the answer as invalid JSON %s", config.provider,
+			                  TruncateErrorBody(RedactProviderSecrets(config, damage)));
+		}
 		response.body = Body();
 	}
 
 private:
-	//! Server-sent events carry JSON after "data:". Ollama sends one JSON object per line instead.
+	//! Server-sent events carry JSON after "data:", on one or more lines, and end with an empty line. Ollama sends one
+	//! JSON object per line instead.
 	void Line() {
 		std::string data;
 		if (config.protocol == "ollama_chat") {
@@ -2417,19 +2423,38 @@ private:
 		} else if (line.compare(0, 5, "data:") == 0) {
 			data = line.substr(line.size() > 5 && line[5] == ' ' ? 6 : 5);
 		}
-		if (data.empty()) {
-			return;
+		if (line.empty() || data == "[DONE]") {
+			EndEvent();
+			done = done || !data.empty();
+		} else if (!event.empty()) {
+			event += '\n' + data;
+		} else if (!Event(data)) {
+			// Without a brace it is a word that keeps the connection open, such as "ping".
+			event = data.find('{') == std::string::npos ? "" : data;
+			if (config.protocol == "ollama_chat") {
+				EndEvent();
+			}
 		}
-		if (data == "[DONE]") {
-			done = true;
-			return;
+	}
+
+	//! Without the text of an event that cannot be read, the answer would say something else.
+	void EndEvent() {
+		if (!event.empty() && !Event(event) && finish_reason.empty() && damage.empty()) {
+			damage = "(" + parse_error + "): " + event;
 		}
-		std::string parse_error;
+		event.clear();
+	}
+
+	//! False if the data is not JSON.
+	bool Event(const std::string &data) {
 		auto doc = ReadYyjsonDocument(data, parse_error);
-		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+		if (!doc) {
+			return false;
+		}
+		auto root = duckdb_yyjson::yyjson_doc_get_root(doc.get());
 		auto failure = ReportedError(root);
 		if (!failure && !duckdb_yyjson::yyjson_is_obj(root)) {
-			return;
+			return true;
 		}
 		events++;
 		if (failure) {
@@ -2441,7 +2466,7 @@ private:
 			}
 			error_status = ReportedErrorStatus(failure);
 			error_event = data;
-			return;
+			return true;
 		}
 		if (config.protocol == "anthropic_messages") {
 			AnthropicEvent(root);
@@ -2450,6 +2475,7 @@ private:
 		} else {
 			ChatEvent(root);
 		}
+		return true;
 	}
 
 	void AnthropicEvent(duckdb_yyjson::yyjson_val *root) {
@@ -2521,7 +2547,7 @@ private:
 
 	//! Reasoning that a server puts in front of the answer is held back, as it is removed from a complete answer.
 	void Text(const std::string &text) {
-		if (text.empty()) {
+		if (text.empty() || !damage.empty()) {
 			return;
 		}
 		answer += text;
@@ -2583,6 +2609,10 @@ private:
 	const std::function<void(const std::string &)> &on_text;
 	std::string conversation;
 	std::string line;
+	//! The lines so far of an event that is not complete JSON yet
+	std::string event;
+	std::string parse_error;
+	std::string damage;
 	std::string answer;
 	std::string refusal;
 	bool calls_tool = false;

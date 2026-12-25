@@ -79,6 +79,7 @@ class ChatServer:
                 self.wfile.write(data)
 
             def reply(self, mode, body):
+                self.mode = mode
                 if mode.isdigit():
                     return self.send(int(mode), json.dumps({"error": {"message": f"mock {mode}"}}).encode())
                 if mode == "stall":
@@ -150,8 +151,18 @@ class ChatServer:
                 self.wfile.flush()
 
             def event(self, value):
-                line = json.dumps(value).encode()
-                self.chunk(line + b"\n" if self.path.endswith("/api/chat") else b"data: " + line + b"\r\n\r\n")
+                lines = [json.dumps(value).encode()]
+                if self.path.endswith("/api/chat"):
+                    lines[0] = lines[0].replace(b"order ", b"order \xe2") if self.mode == "damaged" else lines[0]
+                    return self.chunk(lines[0] + b"\n")
+                if self.mode == "damaged" and b"order " in lines[0]:
+                    lines[0] = lines[0][:-3]
+                if self.mode == "damaged_usage" and b"completion_tokens" in lines[0]:
+                    lines[0] = lines[0][:-3]
+                if self.mode == "lines":
+                    self.chunk(b": keep-alive\r\n\r\ndata: ping\r\n\r\n")
+                    lines = json.dumps(value, indent=1).encode().splitlines()
+                self.chunk(b"event: message\r\n" + b"".join(b"data: %s\r\n" % line for line in lines) + b"\r\n")
 
             def piece(self, text):
                 if self.path.endswith("/messages"):
@@ -351,6 +362,11 @@ def stream(duckdb):
                 query += f"SELECT ai_chat([{{role: 'user', content: '{prompt}'}}]{think});"
                 rows, answer = shell(duckdb, server, query, mode="closing")
                 assert "".join(row[1] for row in rows) == answer[0][0] == expected, (rows, answer)
+            # An event can have several lines of data. Without a damaged one, the answer would say something else.
+            assert "".join(row[1] for row in shell(duckdb, server, STREAM.format(options), mode="lines")[0]) == ANSWER
+            rows = shell(duckdb, server, STREAM.format(options + ", on_error := 'capture'"), mode="damaged")[0]
+            assert [row[1] for row in rows] == [WORDS[0], None], rows
+            assert "sent a part of the answer as invalid JSON (malformed JSON at byte" in rows[1][2], rows
             # A server that ignores "stream" still answers, in one piece.
             assert shell(duckdb, server, STREAM.format(options), mode="nostream")[0][0][1] == ANSWER
             # An error event before the first piece is like a request with that HTTP status, so it is sent again.
@@ -377,6 +393,11 @@ def stream(duckdb):
         assert [row[1] for row in shell(duckdb, server, STREAM.format(""), mode="connector")[0]] == WORDS
         rows = shell(duckdb, server, STREAM.format(", provider := 'anthropic', on_error := 'null'"), mode="refuse")[0]
         assert len(rows) == 1 and "declined" in rows[0][2], rows
+
+        # After the last piece only token counts can be missing.
+        query = STREAM.format("") + "SELECT status, completion_tokens FROM ai_usage();"
+        rows, events = shell(duckdb, server, query, mode="damaged_usage")
+        assert "".join(row[1] for row in rows) == ANSWER and events == [["ok", None]], (rows, events)
 
         # A cached answer arrives as one piece, and limits and budgets are the same as for ai_chat.
         count = len(server.calls)
