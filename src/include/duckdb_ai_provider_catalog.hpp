@@ -64,5 +64,13 @@ std::string WithoutSnapshotDate(const std::string &model);
 bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &model, const std::string &operation,
                               ModelPrice &result);
 
+//! What prompt tokens cost that the provider reads from its cache or writes to it, as a share of the input price.
+struct PromptCacheRates {
+	double read;
+	double write;
+};
+//! A model that is not listed gets the usual rates of the protocol.
+PromptCacheRates FindPromptCacheRates(const std::string &model, const std::string &protocol);
+
 } // namespace duckdb_ai
 } // namespace duckdb

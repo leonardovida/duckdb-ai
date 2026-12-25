@@ -1,10 +1,12 @@
 #include "duckdb_ai_provider_catalog.hpp"
 #include "duckdb_ai_text.hpp"
 
+#include <algorithm>
 #include <ctime>
 #include <chrono>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace duckdb {
@@ -470,6 +472,65 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	return prices;
 }
 
+//! The share of the input price that each model costs for prompt tokens read from the provider's cache and written to
+//! it, from the price pages in BuiltinModelPrices(). A name is any part of the model name with dashes instead of dots,
+//! because "openai/gpt-5.6-luna", "openai.gpt-5.6-luna" and "gpt-5.6-luna" cost the same. The first match counts.
+const std::vector<std::pair<const char *, PromptCacheRates>> &ListedPromptCacheRates() {
+	static const std::vector<std::pair<const char *, PromptCacheRates>> rates {
+	    {"claude-fable-5-1", {0.025, 1.25}},
+	    {"claude-fable-5-2", {0.025, 1.25}},
+	    {"claude-mythos-5-1", {0.025, 1.25}},
+	    {"claude-mythos-5-2", {0.025, 1.25}},
+	    {"claude-opus-5-5", {0.05, 1.25}},
+	    {"claude-opus-5-6", {0.05, 1.25}},
+	    {"claude-sonnet-5-5", {0.05, 1.25}},
+	    {"claude-sonnet-5-6", {0.05, 1.25}},
+	    {"claude-", {0.1, 1.25}},
+	    {"gpt-6-1", {0.05, 1.25}},
+	    {"gpt-6-2", {0.05, 1.25}},
+	    {"gpt-6-3", {0.05, 1.25}},
+	    {"gpt-6", {0.1, 1.25}},
+	    {"gpt-5-6", {0.1, 1.25}},
+	    {"gpt-5", {0.1, 1}},
+	    {"gpt-4-1", {0.25, 1}},
+	    {"gemini-4", {0.05, 1}},
+	    {"gemini-helium", {0.05, 1}},
+	    {"gemini-hydrogen", {0.05, 1}},
+	    {"gemini-carbon", {0.05, 1}},
+	    {"gemini-neon", {0.05, 1}},
+	    {"gemini-", {0.1, 1}},
+	    {"deepseek-v4-flash-0731", {0.014 / 0.44, 1}},
+	    {"deepseek-v4-pro", {0.044 / 1.32, 1}},
+	    {"deepseek-", {0.02, 1}},
+	    // GLM on Mistral.
+	    {"zai-glm-5-4", {0.18 / 1.4, 1}},
+	    {"zai-glm-5-3-flash", {0.2, 1}},
+	    {"zai-glm-", {0.1, 1}},
+	    {"glm-5-4", {0.26 / 1.4, 1}},
+	    {"glm-5-3-flashx", {0.075 / 0.37, 1}},
+	    {"glm-5-3-flash", {0.2, 1}},
+	    {"glm-5-3", {0.26 / 1.4, 1}},
+	    {"glm-5-2", {0.26 / 1.4, 1}},
+	    {"glm-5-1", {0.26 / 1.4, 1}},
+	    {"glm-5", {0.2, 1}},
+	    {"glm-4-7-flashx", {0.01 / 0.07, 1}},
+	    {"glm-4", {0.11 / 0.6, 1}},
+	    {"grok-4-7", {0.25, 1}},
+	    {"grok-4-6", {0.25, 1}},
+	    {"grok-4-5", {0.15, 1}},
+	    {"grok-4", {0.16, 1}},
+	    {"mistral-large", {0.1, 1}},
+	    {"minimax-m4", {0.0625, 1.25}},
+	    {"minimax-m3-1-flash", {0.1, 1.25}},
+	    {"minimax-m3", {0.2, 1.25}},
+	    {"kimi-k2-5", {0.1 / 0.6, 1}},
+	    {"kimi-k2-6", {0.16 / 0.95, 1}},
+	    {"kimi-k2-7", {0.2, 1}},
+	    {"inkling-2-small", {0.1 / 0.3, 1}},
+	};
+	return rates;
+}
+
 void ApplyCurrentModelPrice(ModelPrice &price) {
 	if (price.provider == "gemini" &&
 	    (price.model == "gemini-3.6-flash" || price.model == "gemini-3.7-flash" || price.model == "gemini-3.8-flash") &&
@@ -523,6 +584,27 @@ bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &mo
 	result = *entry->second;
 	ApplyCurrentModelPrice(result);
 	return true;
+}
+
+PromptCacheRates FindPromptCacheRates(const std::string &model, const std::string &protocol) {
+	auto name = LowerAscii(model);
+	std::replace(name.begin(), name.end(), '.', '-');
+	auto is_digit = [](char c) {
+		return c >= '0' && c <= '9';
+	};
+	for (auto &rate : ListedPromptCacheRates()) {
+		std::string listed = rate.first;
+		auto pos = name.find(listed);
+		if (pos == std::string::npos) {
+			continue;
+		}
+		// Version 5.2 is not the start of a date, as in "claude-fable-5-20260609".
+		auto end = pos + listed.size();
+		if (end == name.size() || !is_digit(listed.back()) || !is_digit(name[end])) {
+			return rate.second;
+		}
+	}
+	return protocol == "anthropic_messages" ? PromptCacheRates {0.1, 1.25} : PromptCacheRates {0.5, 1};
 }
 
 std::vector<ModelPrice> ModelPrices() {

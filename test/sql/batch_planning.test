@@ -26,6 +26,52 @@ SELECT ai_estimate_cost('openai', 'gpt-6-luna', 'completion', 300000, 0) = 0.06,
 ----
 true	true	true	true
 
+# Cached tokens have a price per model, however a provider writes the model's name.
+query TTI
+SELECT provider, model, round(ai_estimate_cost(provider, model, 'completion', 100000, 0, 100000) * 10, 4)
+FROM (VALUES ('openai', 'gpt-5.4'), ('openai', 'gpt-5.4-mini-2026-03-17'), ('openai', 'gpt-6-luna'),
+             ('openai', 'gpt-6.3-astra'), ('claude', 'claude-fable-5'), ('claude', 'claude-fable-5-20260609'),
+             ('claude', 'claude-fable-5-2'), ('google', 'gemini-3.5-flash'), ('google', 'gemini-4-carbon'),
+             ('deepseek', 'deepseek-flash'), ('deepseek', 'deepseek-v4-pro'), ('zai', 'glm-5.4'), ('mistral', 'zai-glm-5-4'),
+             ('mistral', 'mistral-large-4'), ('xai', 'grok-4.7'), ('xai', 'grok-4.5'), ('minimax', 'MiniMax-M4'),
+             ('cloudflare', '@cf/zai-org/glm-5.3-flash'), ('openrouter', 'openai/gpt-5.6-luna'),
+             ('openrouter', 'anthropic/claude-haiku-4.5'), ('openrouter', 'openai/gpt-4o-mini')) t(provider, model);
+----
+openai	gpt-5.4	0.25
+openai	gpt-5.4-mini-2026-03-17	0.075
+openai	gpt-6-luna	0.01
+openai	gpt-6.3-astra	0.4
+claude	claude-fable-5	1.0
+claude	claude-fable-5-20260609	1.0
+claude	claude-fable-5-2	0.2
+google	gemini-3.5-flash	0.15
+google	gemini-4-carbon	0.2
+deepseek	deepseek-flash	0.006
+deepseek	deepseek-v4-pro	0.044
+zai	glm-5.4	0.26
+mistral	zai-glm-5-4	0.18
+mistral	mistral-large-4	0.07
+xai	grok-4.7	0.5
+xai	grok-4.5	0.3
+minimax	MiniMax-M4	0.05
+cloudflare	@cf/zai-org/glm-5.3-flash	0.03
+openrouter	openai/gpt-5.6-luna	0.02
+openrouter	anthropic/claude-haiku-4.5	0.1
+openrouter	openai/gpt-4o-mini	0.075
+
+# A long prompt costs more for the whole request. Smaller models have no such rate.
+query TIII
+SELECT model, round(ai_estimate_cost(provider, model, 'completion', prompt, 0) * 1000000 / prompt, 4),
+       round(ai_estimate_cost(provider, model, 'completion', prompt + 1, 0) * 1000000 / (prompt + 1), 4),
+       round(ai_estimate_cost(provider, model, 'completion', prompt + 1, 1000000, prompt + 1), 4)
+FROM (VALUES ('openai', 'gpt-5.4', 272000), ('openai', 'gpt-5.5', 272000), ('openai', 'gpt-5.4-mini', 272000),
+             ('xai', 'grok-4.7', 199999)) t(provider, model, prompt);
+----
+gpt-5.4	2.5	5.0	22.636
+gpt-5.5	5.0	10.0	45.272
+gpt-5.4-mini	0.75	0.75	4.5204
+grok-4.7	2.0	4.0	12.2
+
 statement error
 SELECT ai_estimate_cost('openai', 'gpt-6-luna', 'completion', 50, 0, 40, 20);
 ----

@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
@@ -2274,7 +2275,9 @@ def assert_smoke_result(output: str):
     if gemini_price_log is None:
         raise AssertionError(f"missing Gemini builtin pricing log: {completion_logs}")
     gemini_estimated_cost = gemini_price_log.get("estimated_cost_usd")
-    if gemini_estimated_cost is None or abs(gemini_estimated_cost - 0.0000165) > 0.000000001:
+    # The introductory price ends with 2026.
+    gemini_expected_cost = 0.0000165 if datetime.now(timezone.utc).year < 2027 else 0.000033
+    if gemini_estimated_cost is None or abs(gemini_estimated_cost - gemini_expected_cost) > 0.000000001:
         raise AssertionError(f"unexpected Gemini builtin pricing cost: {gemini_price_log}")
     deepseek_price_log = next(
         (request for request in completion_logs if request.get("model") == "deepseek-flash"), None
