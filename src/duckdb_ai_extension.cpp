@@ -10156,6 +10156,32 @@ idx_t FindRecursiveChunkEnd(const std::string &input, const TextChunkPlan &plan,
 	return target;
 }
 
+//! Moves a boundary that cuts a Markdown table row to the start of the last line that begins in the chunk. Only a row
+//! that is longer than the chunk is still cut.
+idx_t KeepTableRow(const std::string &input, const TextChunkPlan &plan, idx_t start, idx_t target, idx_t boundary) {
+	auto chunk_start = plan.ByteOffset(start);
+	auto end = plan.ByteOffset(boundary);
+	auto line = end;
+	while (line > 0 && input[line - 1] != '\n' && input[line - 1] != '\f') {
+		if (line == chunk_start) {
+			return boundary; // The line began before this chunk.
+		}
+		line--;
+	}
+	while (line < end && (input[line] == ' ' || input[line] == '\t')) {
+		line++;
+	}
+	if (line == end || input[line] != '|' || input[end] == '\r' || input[end] == '\n') {
+		return boundary;
+	}
+	for (idx_t candidate = target; candidate > start; candidate--) {
+		if (input[plan.ByteOffset(candidate) - 1] == '\n') {
+			return candidate;
+		}
+	}
+	return boundary;
+}
+
 //! Follows the headings up to byte_offset. A "# comment" in a fenced code block is not a heading.
 void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &line_start, std::string &heading,
                             std::string &code_fence) {
@@ -10185,12 +10211,16 @@ void AdvanceMarkdownHeading(const std::string &input, idx_t byte_offset, idx_t &
 		if (!code_fence.empty()) {
 			continue;
 		}
-		size_t marker_end = 0;
-		while (marker_end < line.size() && line[marker_end] == '#' && marker_end < 6) {
-			marker_end++;
+		auto title_start = mark == '#' ? line.find_first_not_of('#', text_start) : std::string::npos;
+		if (title_start == std::string::npos || title_start - text_start > 6 ||
+		    (line[title_start] != ' ' && line[title_start] != '\t')) {
+			continue;
 		}
-		if (marker_end > 0 && marker_end < line.size() && line[marker_end] == ' ') {
-			heading = TrimAscii(line.substr(marker_end + 1));
+		heading = TrimAscii(line.substr(title_start));
+		// "## Title ##" is the same heading, but "# C#" is about C#.
+		auto title_end = heading.find_last_not_of('#') + 1;
+		if (title_end == 0 || heading[title_end - 1] == ' ' || heading[title_end - 1] == '\t') {
+			heading = TrimAscii(heading.substr(0, title_end));
 		}
 	}
 }
@@ -10216,6 +10246,7 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 	plan.stride = size - overlap;
 	bool skipped_duplicate = false;
 	bool windows_paragraphs = false;
+	bool kept_table_row = false;
 	if (settings.strategy == "fixed" || plan.codepoints <= size) {
 		plan.count = plan.codepoints <= size ? 1 : 1 + (plan.codepoints - size + plan.stride - 1) / plan.stride;
 	} else {
@@ -10223,7 +10254,9 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 		for (idx_t start = 0; start < plan.codepoints;) {
 			auto end = MinValue<idx_t>(plan.codepoints, start + size);
 			if (end < plan.codepoints) {
-				end = FindRecursiveChunkEnd(input, plan, start, end);
+				auto boundary = FindRecursiveChunkEnd(input, plan, start, end);
+				end = KeepTableRow(input, plan, start, end, boundary);
+				kept_table_row = kept_table_row || end != boundary;
 				auto byte = plan.ByteOffset(end);
 				windows_paragraphs =
 				    windows_paragraphs || (byte >= 2 && input[byte - 2] == '\r' && EndsParagraph(input, byte));
@@ -10257,9 +10290,12 @@ TextChunkPlan PlanTextChunks(const std::string &input, const AiChunkBindData &se
 	if (skipped_duplicate) {
 		hash = StableTextHash("|distinct-ends", hash);
 	}
+	// Earlier versions split these texts elsewhere, so the same id would name another chunk.
 	if (windows_paragraphs) {
-		// Earlier versions split these texts elsewhere, so the same id would name another chunk.
 		hash = StableTextHash("|windows-paragraphs", hash);
+	}
+	if (kept_table_row) {
+		hash = StableTextHash("|table-rows", hash);
 	}
 	plan.id_prefix = duckdb_fmt::format("{}:{:016x}:", plan.source_id, hash);
 	return plan;
