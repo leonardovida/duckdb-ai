@@ -65,6 +65,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_query_data()` does not cache SQL that does not bind, such as a query with a column that does not exist. Running the statement again returned the same broken query without asking the model. A cached query that no longer binds, for example after a column was renamed, is generated again. [#203](https://github.com/leonardovida/duckdb-ai/pull/203)
 - `ai_query_data(..., on_error := 'null')` returns an empty result when the generated SQL does not bind, as documented. The statement failed. The error now shows the generated SQL. [#203](https://github.com/leonardovida/duckdb-ai/pull/203)
 - `ai_query_data(..., fix_attempts := 2)` accepts SQL that uses a CTE of the surrounding query. [#203](https://github.com/leonardovida/duckdb-ai/pull/203)
+- The secret of a provider is found when the provider comes from `DUCKDB_AI_PROVIDER` or is the default, Ollama. The secret was ignored, and the error asked for `CREATE SECRET` although it existed. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
+- An external model with neither a `credential` nor a `location` uses the secret of its provider. It failed with a missing API key. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
+- `duckdb_ai_response_format` and `duckdb_ai_response_schema` no longer apply to functions with an output format of their own, such as `ai_classify()`, `ai_filter()`, `ai_summarize()` and `ai_sql()`. These asked the model for the JSON of the session, which then failed as a label or came back as the summary. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
 
 ## 0.13.1 - 2026-12-24
 

@@ -384,10 +384,14 @@ std::string ProviderEnv(const std::string &provider, const std::string &suffix) 
 	return GetEnv(name);
 }
 
+std::string RequestedProvider(const std::string &provider) {
+	auto requested = provider.empty() ? GetEnv("DUCKDB_AI_PROVIDER") : provider;
+	return requested.empty() ? "ollama" : requested;
+}
+
 ProviderConfig ProviderDefaults(const std::string &provider_input) {
-	auto requested = provider_input.empty() ? GetEnv("DUCKDB_AI_PROVIDER") : provider_input;
-	auto provider = requested.empty() ? std::string("ollama") : NormalizeProviderName(requested);
-	auto spec = FindProviderSpec(provider);
+	auto requested = RequestedProvider(provider_input);
+	auto spec = FindProviderSpec(NormalizeProviderName(requested));
 	if (spec) {
 		return {spec->provider,        spec->protocol, spec->default_model, "", spec->base_url, spec->api_key_env, "",
 		        spec->requires_api_key};

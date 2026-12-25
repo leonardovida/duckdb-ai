@@ -2706,6 +2706,10 @@ The key is only sent to the scheme, host and port in the `BASE_URL` of its
 secret, or to the built-in endpoint of the provider. A `location` on another
 host fails before a request is sent.
 
+`credential` is optional. Without it, a model uses the secret of its provider, like
+any other call. A model that also has a `location` uses only environment variables,
+so name the secret of that server.
+
 Quote option values. An unquoted value is read up to the next `,` or `)` with
 its whitespace removed, so `model = gpt-4o-mini` works but a value containing
 spaces must be quoted.
@@ -3108,8 +3112,8 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_min_request_interval_ms` | `BIGINT` | Minimum interval between request starts, from 0 to 60000 milliseconds. |
 | `duckdb_ai_token_limit_per_minute` | `BIGINT` | Estimated token cap per rolling minute. `0` disables the limit. |
 | `duckdb_ai_on_error` | `VARCHAR` | Error handling: `fail`, `null`, or `capture`. |
-| `duckdb_ai_response_format` | `VARCHAR` | Default response format: `text`, `json_object`, or `json_schema`. |
-| `duckdb_ai_response_schema` | `VARCHAR` | Default JSON Schema object for structured responses. |
+| `duckdb_ai_response_format` | `VARCHAR` | Default response format: `text`, `json_object`, or `json_schema`. It applies to `ai_complete`, `ai_try_complete`, `ai_complete_json`, `ai_chat`, `ai_chat_stream`, `ai_chat_start`, `ai_agg` and `ai_completion_request_json`. The other functions have an output format of their own. |
+| `duckdb_ai_response_schema` | `VARCHAR` | Default JSON Schema object for the same functions. |
 | `duckdb_ai_cache` | `BOOLEAN` | Cache successful provider responses in the current DuckDB instance. |
 | `duckdb_ai_cache_max_entries` | `BIGINT` | Response-cache entries from 0 to 1000000. `0` disables cache storage. |
 | `duckdb_ai_cache_ttl_seconds` | `BIGINT` | Response-cache entry age from 0 to 31536000 seconds. `0` disables age expiry. |
@@ -3152,6 +3156,9 @@ The first matching value wins.
    provider name in capitals, then `_EMBEDDING_MODEL`) and
    `DUCKDB_AI_EMBEDDING_MODEL`.
 6. Provider default model
+
+If steps 1 to 4 name no provider, it comes from `DUCKDB_AI_PROVIDER`, and
+otherwise is a local Ollama server. The secret of that provider applies too.
 
 `SELECT * FROM ai_config();` shows the result of these rules for each kind of
 call. API keys and base URLs follow the same idea: a value in the call or

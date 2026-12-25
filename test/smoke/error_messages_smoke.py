@@ -170,6 +170,24 @@ def check_behavior(duckdb, url):
     assert rows == [{"n": 2}], rows
     query(duckdb, session + "SELECT ai_classify('ok', ['ok', 'no'], instructions := NULL);")
 
+    # The session's response format is for functions whose prompt decides what the answer looks like.
+    calls = {
+        "ai_complete('ok')": True,
+        "ai_classify('ok', ['ok', 'no'])": False,
+        "ai_summarize('ok')": False,
+        "(SELECT ai_agg(x, 'sum') FROM (VALUES ('a')) t(x))": True,
+        "(SELECT ai_summarize_agg(x) FROM (VALUES ('a')) t(x))": False,
+        "count(*) FROM ai_chat_stream([{'role': 'user', 'content': 'ok'}])": True,
+        "count(*) FROM ai_chat_read(getvariable('chat'))": True,
+    }
+    start = "SET VARIABLE chat = (SELECT chat_id FROM ai_chat_start([{'role': 'user', 'content': 'ok'}]));"
+    for setting in ("response_format = 'json_object'", "response_schema = '{\"type\": \"object\"}'"):
+        for call, expected in calls.items():
+            Handler.requests.clear()
+            before = start if "chat_read" in call else ""
+            query(duckdb, session + f"SET duckdb_ai_{setting}; {before} SELECT {call};")
+            assert ["response_format" in r[2] for r in Handler.requests] == [expected], (call, Handler.requests)
+
 
 def check_config(duckdb, url):
     Handler.requests.clear()
@@ -191,6 +209,23 @@ def check_config(duckdb, url):
         {"family": "completion", "ready": True, "model": "m", "api_key": "secret"},
         {"family": "embedding", "ready": True, "model": "e", "api_key": "secret"},
     ], rows
+    # Without a provider in the call or the session, the secret of the default provider applies.
+    columns = "provider, model, base_url, api_key, problem"
+    for provider, environment in {"openai": {"DUCKDB_AI_PROVIDER": "openai"}, "ollama": {}}.items():
+        secret = f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER '{provider}', API_KEY '{SECRET_KEY}', MODEL 'm', BASE_URL '{url}');"
+        rows = query(duckdb, f"{secret} SELECT {columns} FROM ai_config() LIMIT 1;", environment)
+        assert rows == [
+            {"provider": provider, "model": "m", "base_url": url, "api_key": "secret", "problem": None}
+        ], rows
+    # An external model without a credential does too, unless it names a server of its own.
+    model = "CREATE EXTERNAL MODEL prof WITH (provider = 'openai', model = 'p'"
+    for location, key in ("", "secret"), (f", location = '{url}/other'", "missing"):
+        rows = query(
+            duckdb,
+            f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY '{SECRET_KEY}', MODEL 'm', BASE_URL '{url}');"
+            f"{model}{location}); SELECT model, api_key FROM ai_config(profile := 'prof') LIMIT 1;",
+        )
+        assert rows == [{"model": "p", "api_key": key}], rows
     # A malformed base URL can hold credentials, which must not be shown.
     rows = query(
         duckdb,

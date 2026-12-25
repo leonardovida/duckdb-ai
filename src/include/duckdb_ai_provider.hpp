@@ -327,6 +327,8 @@ const void *QueryIdentity(ClientContext &context);
 void SnapshotEnvironmentOptions(CompletionOptions &options);
 //! Normalize provider aliases such as claude -> anthropic and local -> openai_compatible.
 std::string NormalizeProviderName(const std::string &provider);
+//! The provider of a call: the one it names, else DUCKDB_AI_PROVIDER, else a local Ollama server.
+std::string RequestedProvider(const std::string &provider);
 //! The message a person should read. DuckDB exceptions serialize to JSON in what(), so use this for stored errors.
 std::string ErrorMessage(const std::exception &ex);
 //! False when JSON text nests deeper than the extension parses safely.
