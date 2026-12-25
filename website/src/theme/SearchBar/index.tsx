@@ -20,6 +20,8 @@ function rank(item: SearchItem, term: string, words: string[]) {
   const remaining = words.filter((word) => !title.includes(word));
   if (!remaining.length) return 50;
   const body = normalize([item.section, item.summary, item.text].join(' '));
+  // An error message or a longer name: the section that quotes it comes before those that only have its words.
+  if (words.length > 1 && body.includes(term)) return 40;
   if (!remaining.every((word) => body.includes(word))) return 0;
   return 10 + words.length - remaining.length;
 }

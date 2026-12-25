@@ -5,7 +5,7 @@
 # and deterministic provider smokes. The Jev cookbook is included because its
 # SQL is executed by the mock smoke suite. The function reference is included
 # because docs_coverage_smoke.py checks it against the registered functions.
-# The chaining cookbook is included because chaining_smoke.py runs its SQL.
+# The other cookbooks are included because a smoke suite runs their SQL.
 # The macOS and Windows builds, their smokes and owned-code sanitizers run on
 # every change; the full distribution matrix remains manual. The quickstart
 # smoke runs the README, introductory guides and the homepage SQL against a
@@ -41,6 +41,8 @@ on:
       - 'docs/cookbooks/batch-planning.md'
       - 'docs/cookbooks/automatic-evals.md'
       - 'docs/cookbooks/trace-evaluations.md'
+      - 'docs/cookbooks/resumable-enrichment.md'
+      - 'docs/cookbooks/customer-chat.md'
   push:
     branches:
       - main
@@ -70,6 +72,8 @@ on:
       - 'docs/cookbooks/batch-planning.md'
       - 'docs/cookbooks/automatic-evals.md'
       - 'docs/cookbooks/trace-evaluations.md'
+      - 'docs/cookbooks/resumable-enrichment.md'
+      - 'docs/cookbooks/customer-chat.md'
   schedule:
     - cron: '17 3 * * *'
   workflow_dispatch:
