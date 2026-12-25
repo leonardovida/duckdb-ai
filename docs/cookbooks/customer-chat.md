@@ -179,8 +179,8 @@ SELECT tenant, requests, in_flight, spent_usd, rejected FROM ai_tenants();
 ```
 
 These numbers are in memory. For invoices and monthly limits, [save the usage
-events](usage-cost-observability.md). Calls with a `tenant` have the tag
-`tenant=<name>` in `ai_usage()`, unless you set `log_tags`. Check the saved sum
+events](usage-cost-observability.md). `ai_usage()` has the customer in its `tenant`
+column. Check the saved sum
 before you call the model.
 
 ## Before you go live

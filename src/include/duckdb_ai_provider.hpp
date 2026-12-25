@@ -115,6 +115,8 @@ struct CompletionOptions {
 	std::shared_ptr<ModelIdentity> answered_by;
 	//! The customer this call belongs to. Its budget, request slots and cached responses are its own.
 	std::string tenant;
+	//! The connection cannot change its tenant, and options can only lower the limits of the tenant.
+	bool tenant_locked = false;
 	bool has_tenant_budget_usd = false;
 	double tenant_budget_usd = 0;
 	bool has_tenant_max_concurrent_requests = false;
@@ -233,6 +235,7 @@ struct UsageEvent {
 	double estimated_cost_usd;
 	//! log_tags of the call, to attribute usage to an app, job or customer.
 	std::string tags;
+	std::string tenant;
 };
 
 //! Bounded-buffer statistics exposed through ai_usage_summary().

@@ -1,6 +1,7 @@
 #include "duckdb_ai_function_docs.hpp"
 
 #include "duckdb/parser/parsed_data/create_aggregate_function_info.hpp"
+#include "duckdb/parser/parsed_data/create_pragma_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 
@@ -163,6 +164,23 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
      "SELECT * FROM ai_budget();"},
     {"ai_tenants", "Table function: requests and estimated spend of each tenant since the database was opened.",
      "SELECT tenant, requests, spent_usd FROM ai_tenants() ORDER BY spent_usd DESC;"},
+    {"ai_lock_tenant",
+     "Pragma: gives this connection a tenant that neither duckdb_ai_tenant nor tenant := can change until it is "
+     "closed.",
+     "PRAGMA ai_lock_tenant('acme');"},
+    {"ai_set_tenant_token",
+     "Table function: sets the token that a tenant uses to connect to this Quack server. A NULL token revokes its "
+     "access, and a NULL tenant is the owner, who may use every tenant.",
+     "CALL ai_set_tenant_token('team-a', 'a-long-random-token');"},
+    {"ai_quack_login",
+     "Quack authentication hook: accepts the tokens of ai_set_tenant_token and remembers the tenant of the session.",
+     "SET GLOBAL quack_authentication_function = 'system.main.ai_quack_login';"},
+    {"ai_quack_query",
+     "Quack authorization hook: locks the connection of a session to its tenant before the first query runs.",
+     "SET GLOBAL quack_authorization_function = 'system.main.ai_quack_query';"},
+    {"ai_quack_session",
+     "Used by ai_quack_query: locks this connection to the tenant of its Quack session and returns the tenant.",
+     "SET VARIABLE ai_tenant = ai_quack_session('session id');"},
     {"ai_cache_stats", "Shows response cache size, hits, misses, shared requests and duplicate inputs.",
      "SELECT * FROM ai_cache_stats();"},
     {"ai_query_cache_stats", "Table function: shows size, hits, misses and evictions of the generated SQL cache.",
@@ -252,6 +270,13 @@ void RegisterDocumentedFunction(ExtensionLoader &loader, TableFunction function)
 	TableFunctionSet set(function.GetName());
 	set.AddFunction(std::move(function));
 	RegisterDocumentedFunction(loader, std::move(set));
+}
+
+void RegisterDocumentedFunction(ExtensionLoader &loader, PragmaFunction function) {
+	CreatePragmaFunctionInfo info(std::move(function));
+	info.on_conflict = OnCreateConflict::ALTER_ON_CONFLICT;
+	AttachAiFunctionDocumentation(info);
+	loader.RegisterFunction(std::move(info));
 }
 
 } // namespace duckdb_ai

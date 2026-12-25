@@ -103,6 +103,10 @@ SELECT * FROM ai_usage();
 | [`ai_usage_totals()`](#ai_usage_totals) | Table | Returns lifetime provider counters independent of event-buffer eviction. |
 | [`ai_budget()`](#ai_budget) | Table | Inspect the shared USD limit, outstanding reservations and estimated spend. |
 | [`ai_tenants()`](#ai_tenants) | Table | Inspect requests, cost and rejections per customer. |
+| [`PRAGMA ai_lock_tenant(tenant)`](#pragma-ai_lock_tenant) | Pragma | Give a connection a tenant that its SQL cannot change. |
+| [`ai_set_tenant_token(tenant, token)`](#ai_set_tenant_tokentenant-token) | Table | Set or revoke the token a tenant uses to connect to a Quack server. |
+| [`ai_quack_login(session_id, token, server_token)`](#ai_quack_loginsession_id-token-server_token) | Scalar | Quack authentication hook that knows the tenant of each token. |
+| [`ai_quack_query(session_id, query)`](#ai_quack_querysession_id-query) | Scalar | Quack authorization hook that locks each connection to its tenant. |
 | [`ai_cache_stats()`](#ai_cache_stats) | Table | Inspect response cache reuse, size and evictions. |
 | [`ai_decision_plan(state, questions[, ...])`](#ai_decision_planstate-questions-) | Scalar | Preview decision batch sizes, estimated tokens, prices and rejected rows offline. |
 | [`ai_estimate_cost(provider, model, task, input_tokens, output_tokens[, cache_reads[, cache_writes]])`](#ai_estimate_costprovider-model-task-input_tokens-output_tokens-cache_reads-cache_writes) | Scalar | Estimate the USD cost of a single request using catalog rates. |
@@ -2130,8 +2134,9 @@ ORDER BY event_id DESC;
 Result columns: `event_id`, `created_at`, `event`, `function_name`, `query_id`,
 `operation_id`, `parent_operation_id`, `provider`, `protocol`, `model`, character counts, token counts,
 cached-token counts, elapsed time, retry count, HTTP status, cache hit flag,
-status, error, estimated cost, and `tags`. `tags` holds the `log_tags` of the
-call, or NULL. Counts the provider did not report, and
+status, error, estimated cost, `tags` and `tenant`. `tags` holds the `log_tags` of the
+call, or NULL. `tenant` holds the [customer of the call](#ai_tenants), or NULL.
+Counts the provider did not report, and
 `http_status` for events without an HTTP call, are `NULL`. Character counts
 are Unicode characters. A reply that fails validation still records its token
 counts, with `status = 'error'` and the reason in `error`.
@@ -2251,7 +2256,77 @@ SELECT * FROM ai_tenants();
 
 The tenant budget works like [`ai_budget()`](#ai_budget): it counts in memory,
 starts again when the database closes and needs a model with a built-in price.
-A call without `tenant` has no tenant limits.
+A call without `tenant` has no tenant limits. A connection with a
+[locked tenant](#pragma-ai_lock_tenant) sees only its own row.
+
+#### `PRAGMA ai_lock_tenant`
+
+Description: `PRAGMA ai_lock_tenant(tenant)` gives this connection a tenant until
+it is closed. Use it before you hand the connection to SQL that you do not
+control. Available in the release after 0.13.1.
+
+```sql
+SET GLOBAL duckdb_ai_tenant_budget_usd = 5;
+PRAGMA ai_lock_tenant('acme');
+SELECT ai_complete('Where is my order?');                      -- counts for acme
+SELECT ai_complete('Where is my order?', tenant := 'globex');  -- error
+```
+
+On a connection with a locked tenant:
+
+- `tenant := ...` with another name is an error, and `duckdb_ai_tenant` has no
+  effect.
+- `tenant_budget_usd`, `tenant_max_concurrent_requests` and their settings can
+  lower the limits that `SET GLOBAL` gave the database, and not raise them.
+- `ai_usage()`, `ai_usage_summary()` and `ai_tenants()` show only this tenant.
+  `ai_clear_usage()`, `ai_clear_cache()` and `ai_set_tenant_token()` are errors.
+
+The lock covers what `ai` functions do. SQL on the connection can still run
+`SET GLOBAL` and read every table, so also
+[lock the configuration](https://duckdb.org/docs/current/operations_manual/securing_duckdb/overview)
+and give each tenant only the data it may see.
+
+#### `ai_set_tenant_token(tenant, token)`
+
+Description: Sets the token that a tenant uses to connect to a
+[Quack server with several teams](quack-server.md#give-each-team-its-own-token).
+Available in the release after 0.13.1.
+
+```sql
+CALL ai_set_tenant_token('team-a', getenv('TEAM_A_TOKEN'));
+```
+
+A token has at least 16 characters, and each tenant needs its own. `NULL` as the
+token revokes the access. `NULL` as the tenant is the owner of the server, whose
+connections have no locked tenant. A new token ends the sessions that used the old
+one: their next query fails. Tokens are kept in memory, so set them each time the
+server starts.
+
+Returns one row with `tenant VARCHAR` and `has_access BOOLEAN`.
+
+#### `ai_quack_login(session_id, token, server_token)`
+
+Description: Hook for Quack's `quack_authentication_function` setting. It accepts
+the tokens of [`ai_set_tenant_token()`](#ai_set_tenant_tokentenant-token) and
+remembers the tenant of the session. It does not accept the token of the server.
+See [Give each team its own token](quack-server.md#give-each-team-its-own-token).
+Available in the release after 0.13.1.
+
+```sql
+SET GLOBAL quack_authentication_function = 'system.main.ai_quack_login';
+```
+
+#### `ai_quack_query(session_id, query)`
+
+Description: Hook for Quack's `quack_authorization_function` setting. It returns
+the query, and for the first query of a session it puts a call of
+`ai_quack_session(session_id)` in front, which locks the connection to its tenant.
+The client can read the name with `getvariable('ai_tenant')`. Available in the
+release after 0.13.1.
+
+```sql
+SET GLOBAL quack_authorization_function = 'system.main.ai_quack_query';
+```
 
 #### `ai_cache_stats()`
 
@@ -2620,8 +2695,8 @@ SELECT * FROM ai_batch_submit('nightly');
 Returns one row with `job_key VARCHAR`, `batch_id VARCHAR`, `status VARCHAR`
 and `imported BOOLEAN`. A second submission of a known job returns its
 checkpoint. Submission needs two HTTP attempts. An enabled
-`duckdb_ai_budget_usd` blocks it, since the provider processes and bills the
-job independently. Transport attempts count toward the query limit.
+`duckdb_ai_budget_usd`, or a budget for the tenant of the connection, blocks it,
+since the provider processes and bills the job independently. Transport attempts count toward the query limit.
 Remote tokens and charges are outside the synchronous usage ledger.
 
 #### `ai_batch_status()`
@@ -2868,7 +2943,7 @@ WHERE starts_with(name, 'duckdb_ai_') ORDER BY name;
 | `duckdb_ai_budget_usd` | `DOUBLE` | Shared database spending limit for priced requests. `-1` disables it and `0` blocks new calls. See [ai_budget](#ai_budget). |
 | `duckdb_ai_deadline_ms` | `BIGINT` | Default [`deadline_ms`](runtime-behavior.md#deadlines). `-1` has no deadline. |
 | `duckdb_ai_fallback` | `VARCHAR` | Default [`fallback`](runtime-behavior.md#fallback-models), for example `'backup,local'`. |
-| `duckdb_ai_tenant` | `VARCHAR` | Default `tenant`. Set it per connection with `SET SESSION`, and again when a pooled connection changes customer. |
+| `duckdb_ai_tenant` | `VARCHAR` | Default `tenant`. Set it per connection with `SET SESSION`, and again when a pooled connection changes customer. [`PRAGMA ai_lock_tenant`](#pragma-ai_lock_tenant) sets one that SQL cannot change. |
 | `duckdb_ai_tenant_budget_usd` | `DOUBLE` | Spending limit for each tenant. `-1` disables it and `0` blocks new calls. See [ai_tenants](#ai_tenants). |
 | `duckdb_ai_tenant_max_concurrent_requests` | `BIGINT` | Concurrent requests for each tenant, from 0 to 64. `0` and `-1` remove the limit. |
 | `duckdb_ai_max_requests_per_query` | `BIGINT` | Maximum model HTTP attempts in one query, including retries and splits. `-1` is unlimited. `0` allows only reuse. |

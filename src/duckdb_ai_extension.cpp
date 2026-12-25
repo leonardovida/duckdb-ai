@@ -12,6 +12,7 @@
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_metrics.hpp"
 #include "duckdb_ai_selection.hpp"
+#include "duckdb_ai_tenants.hpp"
 #include "yyjson.hpp"
 #include "fmt/format.h"
 
@@ -1108,6 +1109,14 @@ std::string NormalizeOnErrorValue(const std::string &value, const std::string &f
 	throw BinderException("%s option \"on_error\" must be one of: fail, null, capture", function_name);
 }
 
+//! The stricter of two request limits, of which 0 means no limit.
+int64_t LowerRequestLimit(int64_t left, int64_t right) {
+	if (left <= 0 || right <= 0) {
+		return MaxValue<int64_t>(0, MaxValue(left, right));
+	}
+	return MinValue(left, right);
+}
+
 bool ApplyCompletionValueOption(duckdb_ai::CompletionOptions &options, const std::string &function_name,
                                 const std::string &name, const Value &value, bool allow_response_options,
                                 bool allow_log_payload_options) {
@@ -1330,27 +1339,39 @@ bool ApplyCompletionValueOption(duckdb_ai::CompletionOptions &options, const std
 		return true;
 	}
 	if (name == "tenant") {
-		options.tenant = OptionStringValue(value, function_name, name);
-		if (options.tenant.empty()) {
+		auto tenant = OptionStringValue(value, function_name, name);
+		if (tenant.empty()) {
 			throw BinderException("%s option \"tenant\" must not be empty", function_name);
 		}
+		if (options.tenant_locked && tenant != options.tenant) {
+			throw BinderException(
+			    "%s option \"tenant\" cannot be \"%s\", because this connection belongs to the tenant "
+			    "\"%s\". Remove the option.",
+			    function_name, tenant, options.tenant);
+		}
+		options.tenant = tenant;
 		return true;
 	}
 	if (name == "tenant_budget_usd") {
-		options.tenant_budget_usd = OptionDoubleValue(value, function_name, name);
-		if (!std::isfinite(options.tenant_budget_usd) || options.tenant_budget_usd < 0) {
+		auto budget = OptionDoubleValue(value, function_name, name);
+		if (!std::isfinite(budget) || budget < 0) {
 			throw BinderException("%s option \"tenant_budget_usd\" must be greater than or equal to 0", function_name);
 		}
+		if (options.tenant_locked && options.has_tenant_budget_usd) {
+			budget = MinValue(budget, options.tenant_budget_usd);
+		}
+		options.tenant_budget_usd = budget;
 		options.has_tenant_budget_usd = true;
 		return true;
 	}
 	if (name == "tenant_max_concurrent_requests") {
-		options.tenant_max_concurrent_requests = OptionBigIntValue(value, function_name, name);
-		if (options.tenant_max_concurrent_requests < 0 ||
-		    options.tenant_max_concurrent_requests > static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS)) {
+		auto requests = OptionBigIntValue(value, function_name, name);
+		if (requests < 0 || requests > static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS)) {
 			throw BinderException("%s option \"tenant_max_concurrent_requests\" must be between 0 and %llu",
 			                      function_name, static_cast<unsigned long long>(MAX_PROVIDER_CHUNK_WORKERS));
 		}
+		options.tenant_max_concurrent_requests =
+		    options.tenant_locked ? LowerRequestLimit(requests, options.tenant_max_concurrent_requests) : requests;
 		options.has_tenant_max_concurrent_requests = true;
 		return true;
 	}
@@ -1575,6 +1596,40 @@ void ApplyTimeoutSetting(ClientContext &context, const std::string &name, duckdb
 	}
 }
 
+void ApplyTenantSettings(ClientContext &context, const std::string &prefix, duckdb_ai::CompletionOptions &options) {
+	ApplyStringSetting(context, prefix + "_tenant", options.tenant);
+	ApplyNonNegativeDoubleSetting(context, prefix + "_tenant_budget_usd", options.tenant_budget_usd,
+	                              options.has_tenant_budget_usd);
+	ApplyOptionalBigIntRangeSetting(context, prefix + "_tenant_max_concurrent_requests",
+	                                options.tenant_max_concurrent_requests, options.has_tenant_max_concurrent_requests,
+	                                0, static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS));
+	auto locked_tenant = duckdb_ai::LockedTenant(context);
+	if (locked_tenant.empty()) {
+		return;
+	}
+	options.tenant = locked_tenant;
+	options.tenant_locked = true;
+	// The connection can lower the limits of the database for itself, and not raise them.
+	auto &db = DatabaseInstance::GetDatabase(context);
+	Value value;
+	if (db.TryGetCurrentSetting(Identifier(prefix + "_tenant_budget_usd"), value) && !value.IsNull()) {
+		auto budget = DoubleValue::Get(value.DefaultCastAs(LogicalType::DOUBLE));
+		if (budget >= 0) {
+			options.tenant_budget_usd =
+			    options.has_tenant_budget_usd ? MinValue(options.tenant_budget_usd, budget) : budget;
+			options.has_tenant_budget_usd = true;
+		}
+	}
+	if (db.TryGetCurrentSetting(Identifier(prefix + "_tenant_max_concurrent_requests"), value) && !value.IsNull()) {
+		auto requests = BigIntValue::Get(value.DefaultCastAs(LogicalType::BIGINT));
+		if (requests > 0) {
+			options.tenant_max_concurrent_requests =
+			    LowerRequestLimit(options.tenant_max_concurrent_requests, requests);
+			options.has_tenant_max_concurrent_requests = true;
+		}
+	}
+}
+
 void ApplySettingsWithPrefix(ClientContext &context, const std::string &prefix, duckdb_ai::CompletionOptions &options) {
 	ApplyStringSetting(context, prefix + "_provider", options.provider);
 	ApplyStringSetting(context, prefix + "_model", options.model);
@@ -1617,12 +1672,7 @@ void ApplySettingsWithPrefix(ClientContext &context, const std::string &prefix, 
 	ApplyOptionalBigIntRangeSetting(context, prefix + "_deadline_ms", options.deadline_ms, options.has_deadline_ms, 1,
 	                                MAX_DEADLINE_MS);
 	ApplyStringSetting(context, prefix + "_fallback", options.fallback);
-	ApplyStringSetting(context, prefix + "_tenant", options.tenant);
-	ApplyNonNegativeDoubleSetting(context, prefix + "_tenant_budget_usd", options.tenant_budget_usd,
-	                              options.has_tenant_budget_usd);
-	ApplyOptionalBigIntRangeSetting(context, prefix + "_tenant_max_concurrent_requests",
-	                                options.tenant_max_concurrent_requests, options.has_tenant_max_concurrent_requests,
-	                                0, static_cast<int64_t>(MAX_PROVIDER_CHUNK_WORKERS));
+	ApplyTenantSettings(context, prefix, options);
 	ApplyTimeoutSetting(context, prefix + "_timeout_seconds", options);
 }
 
@@ -10793,8 +10843,9 @@ unique_ptr<FunctionData> AiUsageBind(ClientContext &, TableFunctionBindInput &, 
 	                 {"status", LogicalType::VARCHAR},
 	                 {"error", LogicalType::VARCHAR},
 	                 {"estimated_cost_usd", LogicalType::DOUBLE},
-	                 // Last, so that saved SELECT * snapshots only need one added column.
-	                 {"tags", LogicalType::VARCHAR}});
+	                 // New columns come last, so that saved SELECT * snapshots only need added columns.
+	                 {"tags", LogicalType::VARCHAR},
+	                 {"tenant", LogicalType::VARCHAR}});
 	return nullptr;
 }
 
@@ -10853,6 +10904,7 @@ void AiUsageFunction(ClientContext &, TableFunctionInput &data_p, DataChunk &out
 			output.data[col++].SetValue(count, Value());
 		}
 		output.data[col++].SetValue(count, event.tags.empty() ? Value() : Value(event.tags));
+		output.data[col++].SetValue(count, event.tenant.empty() ? Value() : Value(event.tenant));
 		count++;
 	}
 	output.SetChildCardinality(count);
@@ -12352,6 +12404,7 @@ static void LoadInternal(ExtensionLoader &loader) {
 
 	duckdb_ai::RegisterDocumentedFunction(loader,
 	                                      TableFunction("ai_budget", {}, SpendFunction, SpendBind, AiClearUsageInit));
+	duckdb_ai::RegisterTenantFunctions(loader);
 	duckdb_ai::RegisterDocumentedFunction(loader,
 	                                      TableFunction("ai_tenants", {}, TenantsFunction, TenantsBind, TenantsInit));
 	duckdb_ai::RegisterDocumentedFunction(loader,

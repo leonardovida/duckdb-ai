@@ -1,5 +1,6 @@
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_graders.hpp"
+#include "duckdb_ai_tenants.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -446,7 +447,7 @@ struct EvalLock : public ObjectCacheEntry {
 class Evaluation {
 public:
 	Evaluation(ClientContext &context_p, const string &name_p, const string &pinned_run = "")
-	    : context(context_p), db(DatabaseInstance::GetDatabase(context)), name(name_p), digest(context),
+	    : context(context_p), db(OpenHelperConnection(context_p)), name(name_p), digest(context),
 	      pinned(!pinned_run.empty()) {
 		if (!context.transaction.IsAutoCommit()) {
 			throw InvalidInputException("Run evaluations in autocommit mode after committing the labeled table");
@@ -755,7 +756,7 @@ public:
 				inputs.emplace_back(item.input_hash);
 			}
 		}
-		reader = make_uniq<Connection>(DatabaseInstance::GetDatabase(context));
+		reader = make_uniq<Connection>(OpenHelperConnection(context));
 		statement = reader->Prepare(
 		    "SELECT request_key,prediction,probability,prompt_tokens,completion_tokens,cached_tokens,write_tokens,"
 		    "elapsed_ms FROM " +

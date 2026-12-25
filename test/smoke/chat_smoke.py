@@ -384,6 +384,7 @@ class Client:
         self.db.duckdb_fetch_chunk.argtypes = [self.Result]
         self.db.duckdb_fetch_chunk.restype = ctypes.c_void_p
         self.db.duckdb_result_error.restype = ctypes.c_char_p
+        self.db.duckdb_prepare_error.restype = ctypes.c_char_p
         self.db.duckdb_data_chunk_get_size.argtypes = [ctypes.c_void_p]
         self.db.duckdb_data_chunk_get_size.restype = ctypes.c_uint64
 
@@ -397,7 +398,8 @@ class Client:
         """Runs a query without waiting for its rows."""
         statement, result = ctypes.c_void_p(), self.Result()
         connection = connection or self.connections[0]
-        assert self.db.duckdb_prepare(connection, sql.encode(), ctypes.byref(statement)) == 0, sql
+        state = self.db.duckdb_prepare(connection, sql.encode(), ctypes.byref(statement))
+        assert state == 0, (sql, self.db.duckdb_prepare_error(statement))
         state = self.db.duckdb_execute_prepared_streaming(statement, ctypes.byref(result))
         assert state == 0, self.db.duckdb_result_error(ctypes.byref(result))
         self.db.duckdb_destroy_prepare(ctypes.byref(statement))

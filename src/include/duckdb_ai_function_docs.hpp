@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/pragma_function.hpp"
 #include "duckdb/function/scalar_function.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -16,6 +17,7 @@ void RegisterDocumentedFunction(ExtensionLoader &loader, AggregateFunctionSet se
 void RegisterDocumentedFunction(ExtensionLoader &loader, AggregateFunction function);
 void RegisterDocumentedFunction(ExtensionLoader &loader, TableFunctionSet set);
 void RegisterDocumentedFunction(ExtensionLoader &loader, TableFunction function);
+void RegisterDocumentedFunction(ExtensionLoader &loader, PragmaFunction function);
 
 } // namespace duckdb_ai
 } // namespace duckdb

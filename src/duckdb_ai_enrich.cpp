@@ -12,6 +12,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb_ai_tenants.hpp"
 #include "duckdb_ai_text.hpp"
 
 #include <array>
@@ -316,7 +317,7 @@ string ErrorKindSql() {
 class Enrichment {
 public:
 	Enrichment(ClientContext &context_p, const EnrichBind &request_p, EnrichScan &scan_p)
-	    : context(context_p), request(request_p), scan(scan_p), db(DatabaseInstance::GetDatabase(context_p)),
+	    : context(context_p), request(request_p), scan(scan_p), db(OpenHelperConnection(context_p)),
 	      started(std::chrono::steady_clock::now()) {
 		if (!context.transaction.IsAutoCommit()) {
 			throw InvalidInputException("Run ai_enrich outside a transaction. It saves results as they arrive");
@@ -799,7 +800,7 @@ void Enrichment::SendCalls() {
 	auto lanes = route.concurrency == 1 ? 1 : LANES;
 	vector<unique_ptr<Connection>> connections;
 	for (idx_t i = 0; i < lanes; i++) {
-		connections.push_back(make_uniq<Connection>(DatabaseInstance::GetDatabase(context)));
+		connections.push_back(make_uniq<Connection>(OpenHelperConnection(context)));
 		Prepare(*connections.back());
 		if (UsesEvaluation()) {
 			LimitRequests(*connections.back());

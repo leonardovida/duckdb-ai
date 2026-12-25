@@ -77,6 +77,7 @@ FROM (
 - **Pass user text as a query parameter.** Do not build SQL from it.
 - **Do not let customers run free SQL** on a connection that has your keys.
   `tenant` separates limits, cached answers and usage. It is not an access control.
+  If you must run their SQL, [lock the tenant](functions.md#pragma-ai_lock_tenant) first.
 - **Set the tenant again whenever a pooled connection changes customer**, or pass
   `tenant := $customer` with each call.
 - **Name a second model** with [`fallback`](runtime-behavior.md#fallback-models)
@@ -87,7 +88,7 @@ FROM (
 [`ai_tenants()`](functions.md#ai_tenants) shows it. Both count in memory and start
 again after a restart. For a monthly limit, [save the usage events
 regularly](cookbooks/usage-cost-observability.md): `ai_usage()` keeps 1,024 events,
-with the customer in `tags`.
+with the customer in `tenant`.
 
 For a chat, follow [the chatbot guide](cookbooks/customer-chat.md). It covers
 history, search with sources and text that appears while it is written.
