@@ -55,7 +55,8 @@ def main():
         typed_jev(wrapper)
         transport_retries(wrapper)
         json_escaping(wrapper)
-        schema_references(wrapper)
+        # A function needs several times more stack here.
+        schema_references(wrapper, small_stack=False)
         subprocess.run(
             ["python3", str(Path(__file__).with_name("reliability_smoke.py")), "--duckdb", str(wrapper)], check=True
         )

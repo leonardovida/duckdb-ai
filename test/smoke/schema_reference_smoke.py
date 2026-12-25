@@ -215,7 +215,7 @@ def schema_cases():
     return cases
 
 
-def run(duckdb_path):
+def run(duckdb_path, small_stack=True):
     responses = {}
     calls = []
 
@@ -390,8 +390,8 @@ def run(duckdb_path):
             definitions[f"n{i}"] = field
         responses["deep_record"] = [{"x": {"x": {}}}]
         call = expression("ai_extract_record", "deep_record", {"$defs": definitions, "$ref": "#/$defs/n0"})
-        small_stack = ("sh", "-c", 'ulimit -s 512 && exec "$0" "$@"') if os.name == "posix" else ()
-        levels = execute(f"SELECT len(string_split(typeof({call}), 'STRUCT(')) - 1 AS levels", prefix=small_stack)
+        prefix = ("sh", "-c", 'ulimit -s 512 && exec "$0" "$@"') if small_stack and os.name == "posix" else ()
+        levels = execute(f"SELECT len(string_split(typeof({call}), 'STRUCT(')) - 1 AS levels", prefix=prefix)
         assert levels == [{"levels": 256}], levels
 
         for function in ("ai_extract_record", "ai_complete_record"):
