@@ -2,6 +2,7 @@
 """Queries of one database share the provider workers and the request slots: a long job does not hold up a short one."""
 
 import argparse
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -131,6 +132,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--library", type=Path, required=True)
     args = parser.parse_args()
+    # The database reads its defaults from the environment of this process.
+    for name in [name for name in os.environ if name.startswith("DUCKDB_AI_")]:
+        del os.environ[name]
     for check in (next_to_a_long_job, with_request_slots, with_tenants, failures):
         check(args.library)
         print("ok", check.__name__)
