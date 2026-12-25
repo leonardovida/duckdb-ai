@@ -45,7 +45,7 @@ WHERE family = 'completion';
 | `did not return JSON`, `returned an empty reply` or `It redirects to` | The URL leads to a web page or another address, not to the API | Check `base_url`: the scheme (`https`), the host and the path (often `/v1`). |
 | `HTTP 401` or `HTTP 403` | The provider rejected the key | Check that the key belongs to this provider and account. |
 | `HTTP 404` | The model name or the URL path is wrong | Look up the model in the provider's console. For Ollama, run `ollama pull` with that model. |
-| `HTTP 429` | Rate limit or exhausted credit | The call was already retried twice. Lower `max_concurrent_requests`, or raise `retry_count`. See [retries](runtime-behavior.md#cancellation-and-retries). |
+| `HTTP 429` | Rate limit or exhausted credit | After a brief rate limit the call was already retried twice: lower `max_concurrent_requests`, or raise `retry_count`. For credit or the limit of a day, check your account at the provider. See [retries](runtime-behavior.md#cancellation-and-retries). |
 | `Timeout was reached` | The model took longer than 120 seconds | Raise `timeout_seconds`, or send shorter input. |
 | `reached deadline_ms` | Waiting, retries and fallback models took longer than `deadline_ms` | Raise `deadline_ms`, lower `max_tokens`, or use a faster model. |
 | `No model answered` | The model and every `fallback` failed | Each line of the message names one model and its error. Fix the first one. |

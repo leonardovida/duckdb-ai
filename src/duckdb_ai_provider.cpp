@@ -69,6 +69,8 @@ struct HttpResponse {
 	long status;
 	int64_t elapsed_ms;
 	long retry_after_ms;
+	//! False if the provider says that another attempt would fail, too
+	bool should_retry = true;
 	int64_t retries;
 	bool cache_hit;
 	//! Where a redirect points
@@ -1125,6 +1127,7 @@ struct CurlHeaderCapture {
 	long retry_after_ms = -1;
 	//! Set by retry-after-ms, which wins over Retry-After in any order
 	bool precise = false;
+	bool should_retry = true;
 	std::string location;
 };
 
@@ -1158,6 +1161,9 @@ size_t HeaderCallback(char *buffer, size_t size, size_t nitems, void *userdata) 
 				capture->retry_after_ms = static_cast<long>(std::min(std::ceil(value), 3600000.0));
 				capture->precise = true;
 			}
+		} else if (StartsWith(lower_header, "x-should-retry:")) {
+			// OpenAI and Claude
+			capture->should_retry = TrimAscii(lower_header.substr(std::strlen("x-should-retry:"))) != "false";
 		} else if (StartsWith(lower_header, "location:")) {
 			capture->location = TrimAscii(header.substr(std::strlen("location:")));
 		}
@@ -1608,8 +1614,9 @@ private:
 	bool acquired = false;
 };
 
+//! Groq answers 498 while its flex tier is at capacity.
 bool IsRetryableHttpStatus(long status) {
-	return status == 408 || status == 429 || status >= 500;
+	return status == 408 || status == 429 || status == 498 || status >= 500;
 }
 
 bool ContainsAnyOf(const std::string &text, std::initializer_list<const char *> phrases) {
@@ -1640,20 +1647,45 @@ bool IsDroppedConnection(CURLcode code) {
 	       code == CURLE_PARTIAL_FILE || code == CURLE_HTTP2 || code == CURLE_HTTP2_STREAM;
 }
 
-bool ShouldRetryResponse(const RetryPolicy &policy, long attempt, const HttpResponse &response) {
+//! True if an error stands for an empty account or a limit that lasts for a day or longer. Providers report both as
+//! 429, like a brief rate limit, and only the name or the text tells them apart.
+bool SaysAccountIsExhausted(const ProviderConfig &config, const std::string &error) {
+	// Alibaba Cloud also uses OpenAI's name for its limits per second and per minute.
+	return (config.provider != "dashscope" && error.find("insufficient_quota") != std::string::npos) ||
+	       ContainsAnyOf(error, {// OpenAI and Claude
+	                             "credit_balance_exhausted", "billing_not_active", "spend_limit_exceeded",
+	                             "organization_usage_limit_exceeded", "enforced_spend_limit_reached",
+	                             // Gemini: the quota of a day, such as GenerateRequestsPerDayPerProjectPerModel
+	                             "PerDay",
+	                             // Cloudflare, Kimi and Z.ai
+	                             "daily free allocation", "exceeded_current_quota_error", "\"1113\"",
+	                             // Alibaba Cloud
+	                             "Free allocated quota exceeded", "BillOverdue", "CommodityNotPurchased",
+	                             "BudgetLimitExceeded"});
+}
+
+//! The longest wait before a retry, so that a retry never parks the query.
+constexpr long MAX_RETRY_DELAY_MS = 60000;
+
+bool ShouldRetryResponse(const ProviderConfig &config, const RetryPolicy &policy, long attempt,
+                         const HttpResponse &response) {
 	if (attempt >= policy.count || !IsRetryableHttpStatus(response.status)) {
 		return false;
 	}
-	// OpenAI reports an exhausted balance as 429, and llama.cpp and Ollama a text without a vector as 500. Neither
-	// recovers within a retry.
-	return !policy.automatic || !(response.body.find("insufficient_quota") != std::string::npos ||
-	                              (response.status == 500 && HasNoVectorForText(response.body)));
+	if (!policy.automatic) {
+		return true;
+	}
+	// Another attempt fails, too, if the provider asks for a longer wait than all retries together, if the account is
+	// empty, or if the text has no vector, which llama.cpp and Ollama report as 500.
+	return response.should_retry && response.retry_after_ms <= (policy.count - attempt) * MAX_RETRY_DELAY_MS &&
+	       !SaysAccountIsExhausted(config, response.body) &&
+	       !(response.status == 500 && HasNoVectorForText(response.body));
 }
 
 long RetryDelayMs(long base_backoff_ms, long attempt, long retry_after_ms) {
-	// A provider may ask for a wait of up to an hour; cap it like computed backoff so a retry never parks the query.
+	// A provider may ask for a wait of up to an hour.
 	if (retry_after_ms >= 0) {
-		return std::min<long>(retry_after_ms, 60000);
+		return std::min(retry_after_ms, MAX_RETRY_DELAY_MS);
 	}
 	if (base_backoff_ms <= 0) {
 		return 0;
@@ -1661,16 +1693,16 @@ long RetryDelayMs(long base_backoff_ms, long attempt, long retry_after_ms) {
 	auto capped_attempt = std::min<long>(attempt, 10);
 	auto exponential = base_backoff_ms;
 	for (long i = 0; i < capped_attempt; i++) {
-		if (exponential >= 60000) {
-			exponential = 60000;
+		if (exponential >= MAX_RETRY_DELAY_MS) {
+			exponential = MAX_RETRY_DELAY_MS;
 			break;
 		}
 		exponential *= 2;
 	}
-	exponential = std::min<long>(exponential, 60000);
+	exponential = std::min(exponential, MAX_RETRY_DELAY_MS);
 	static thread_local std::mt19937 generator(std::random_device {}());
 	std::uniform_int_distribution<long> jitter(0, std::max<long>(1, exponential / 4));
-	return std::min<long>(60000, exponential + jitter(generator));
+	return std::min(MAX_RETRY_DELAY_MS, exponential + jitter(generator));
 }
 
 void SleepBeforeRetry(long retry_delay_ms, ClientContext *client_context) {
@@ -1865,6 +1897,7 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		auto http_response =
 		    HttpResponse(std::move(response.body), status, total_elapsed_ms, header_capture.retry_after_ms);
 		http_response.retries = attempt;
+		http_response.should_retry = header_capture.should_retry;
 		http_response.location = std::move(header_capture.location);
 		return http_response;
 	}
@@ -2123,46 +2156,112 @@ constexpr ReasoningTag REASONING_TAGS[] = {{"<think>", "</think>"},
 
 std::string StripReasoning(const std::string &text, const std::string &prompt, bool &unfinished);
 
-//! The HTTP status that an error inside a reply stands for, or 0. OpenRouter answers with status 200 once a model
-//! started, and puts the status of a later error in "code". An error event in a stream only has a type.
-long ReportedErrorStatus(duckdb_yyjson::yyjson_val *root) {
+//! Whether the reply holds an error object instead of an answer.
+bool HasErrorObject(duckdb_yyjson::yyjson_val *root) {
 	auto failure = YyjsonObjectGet(root, "error");
-	if (!duckdb_yyjson::yyjson_is_obj(failure)) {
-		failure = YyjsonObjectGet(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "error");
+	return failure && !duckdb_yyjson::yyjson_is_null(failure);
+}
+
+//! The error in a reply, or null. Gemini's OpenAI-compatible API puts it in a list, Mistral sends it without a wrapper,
+//! and OpenRouter has it in the choice when a model fails after it started.
+duckdb_yyjson::yyjson_val *ReportedError(duckdb_yyjson::yyjson_val *root) {
+	if (duckdb_yyjson::yyjson_is_arr(root)) {
+		root = YyjsonArrayGet(root, 0);
 	}
+	std::string object;
+	if (YyjsonDirectString(root, "object", object) && object == "error") {
+		return root;
+	}
+	if (HasErrorObject(root)) {
+		return YyjsonObjectGet(root, "error");
+	}
+	auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
+	return HasErrorObject(choice) ? YyjsonObjectGet(choice, "error") : nullptr;
+}
+
+//! The HTTP status that an error inside a reply stands for, or 0. OpenRouter answers with status 200 once a model
+//! started, and puts the status of a later error in "code". LiteLLM writes it as a text. An error event in a stream
+//! often only has a name, such as "rate_limit_error", "RateLimitError" or "server_is_overloaded".
+long ReportedErrorStatus(duckdb_yyjson::yyjson_val *failure) {
 	int64_t status = 0;
-	if (YyjsonDirectInteger(failure, "code", status) && status >= 400 && status < 600) {
+	std::string code;
+	if (YyjsonDirectString(failure, "code", code) && code.size() == 3 &&
+	    std::all_of(code.begin(), code.end(), StringUtil::CharacterIsDigit)) {
+		status = std::stoi(code);
+	} else {
+		YyjsonDirectInteger(failure, "code", status);
+	}
+	if (status >= 400 && status < 600) {
 		return NumericCast<long>(status);
 	}
 	for (auto field : {"type", "code"}) {
 		std::string name;
 		YyjsonDirectString(failure, field, name);
-		if (name == "rate_limit_error" || name == "rate_limit_exceeded") {
+		name = StringUtil::Replace(LowerAscii(name), "_", "");
+		if (ContainsAnyOf(name, {"ratelimit", "toomanyrequests", "throttling"})) {
 			return 429;
 		}
-		if (name == "api_error" || name == "server_error") {
-			return 500;
+		if (name == "overloadederror") {
+			// Claude has its own status for this.
+			return 529;
 		}
-		if (name == "timeout_error") {
+		if (ContainsAnyOf(name, {"overloaded", "unavailable", "capacity"})) {
+			return 503;
+		}
+		if (name.find("timeout") != std::string::npos) {
 			return 504;
 		}
-		if (name == "overloaded_error") {
-			return 529;
+		if (name == "apierror" || ContainsAnyOf(name, {"servererror", "internalserver"})) {
+			return 500;
 		}
 	}
 	return 0;
 }
 
-//! Gives a failed reply with HTTP 200 the status of its error, so retries, fallbacks and the cache treat it as failed.
+//! How long an error asks to wait, in milliseconds, or -1. Gemini and OpenRouter say it here and send no Retry-After.
+long ReportedWaitMs(duckdb_yyjson::yyjson_val *failure) {
+	std::string value;
+	double wait_ms = -1;
+	auto headers = YyjsonObjectGet(YyjsonObjectGet(failure, "metadata"), "headers");
+	if (YyjsonDirectString(headers, "X-RateLimit-Reset", value)) {
+		// OpenRouter: milliseconds since 1970.
+		auto now = std::chrono::system_clock::now().time_since_epoch();
+		wait_ms = std::strtod(value.c_str(), nullptr) -
+		          static_cast<double>(std::chrono::duration_cast<std::chrono::milliseconds>(now).count());
+	}
+	auto details = YyjsonObjectGet(failure, "details");
+	if (duckdb_yyjson::yyjson_is_arr(details)) {
+		duckdb_yyjson::yyjson_val *detail;
+		size_t index;
+		size_t max;
+		yyjson_arr_foreach(details, index, max, detail) {
+			// Gemini: seconds, such as "14s". It leaves out the fraction, so the limit can last up to a second longer.
+			if (YyjsonDirectString(detail, "retryDelay", value)) {
+				char *end = nullptr;
+				auto seconds = std::strtod(value.c_str(), &end);
+				wait_ms = std::strcmp(end, "s") == 0 ? (seconds + 1) * 1000 : -1;
+			}
+		}
+	}
+	return wait_ms > 0 ? static_cast<long>(std::min(wait_ms, 3600000.0)) : -1;
+}
+
+//! Reads what a failed reply says in its body. With HTTP 200 it gets the status of its error, so that retries,
+//! fallbacks and the cache treat it as failed.
 void ApplyReportedError(HttpResponse &response) {
-	if (response.status != 200 || response.body.find("\"error\"") == std::string::npos) {
+	if (response.status == 200 ? response.body.find("\"error\"") == std::string::npos
+	                           : !IsRetryableHttpStatus(response.status)) {
 		return;
 	}
 	std::string parse_error;
 	auto doc = ReadYyjsonDocument(response.body, parse_error);
-	auto status = doc ? ReportedErrorStatus(duckdb_yyjson::yyjson_doc_get_root(doc.get())) : 0;
+	auto failure = ReportedError(doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr);
+	auto status = response.status == 200 ? ReportedErrorStatus(failure) : 0;
 	if (status) {
 		response.status = status;
+	}
+	if (response.retry_after_ms < 0 && IsRetryableHttpStatus(response.status)) {
+		response.retry_after_ms = ReportedWaitMs(failure);
 	}
 }
 
@@ -2237,19 +2336,19 @@ private:
 		std::string parse_error;
 		auto doc = ReadYyjsonDocument(data, parse_error);
 		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
-		if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
+		auto failure = ReportedError(root);
+		if (!failure && !duckdb_yyjson::yyjson_is_obj(root)) {
 			return;
 		}
 		events++;
-		auto failure = YyjsonObjectGet(root, "error");
-		if (failure && !duckdb_yyjson::yyjson_is_null(failure)) {
+		if (failure) {
 			error = "no reason was given";
 			if (duckdb_yyjson::yyjson_is_str(failure)) {
 				error = YyjsonString(failure);
 			} else {
 				YyjsonDirectString(failure, "message", error);
 			}
-			error_status = ReportedErrorStatus(root);
+			error_status = ReportedErrorStatus(failure);
 			error_event = data;
 			return;
 		}
@@ -2453,7 +2552,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 				ApplyReportedError(response);
 				spend.Complete(config, response);
 				retry_delay_ms = RetryDelayMs(retry_backoff_ms, attempt, response.retry_after_ms);
-				retry = ShouldRetryResponse(retry_policy, attempt, response) && in_time(retry_delay_ms);
+				retry = ShouldRetryResponse(config, retry_policy, attempt, response) && in_time(retry_delay_ms);
 				if (limits) {
 					if (retry) {
 						limits->Check();
@@ -2579,8 +2678,8 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 	std::string parse_error;
 	auto doc = ReadYyjsonDocument(body, parse_error);
 	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
-	// Claude also has a "type" next to the error. Gemini's OpenAI-compatible API puts the error in a list.
-	auto failure = YyjsonObjectGet(duckdb_yyjson::yyjson_is_arr(root) ? YyjsonArrayGet(root, 0) : root, "error");
+	// Claude also has a "type" next to the error.
+	auto failure = ReportedError(root);
 	auto find = [&](const char *field, std::string &value) {
 		return (duckdb_yyjson::yyjson_is_obj(failure) && FindYyjsonStringField(failure, field, value)) ||
 		       FindYyjsonStringField(root, field, value);
@@ -2632,6 +2731,15 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 		auto location = ErrorBodySnippet(config, DisplayUrl(response.location));
 		return detail + (location.empty() ? "" : "\nIt redirects to " + location + ".") +
 		       "\nSet base_url to the address that answers without a redirect.";
+	}
+	if (response.retry_after_ms > MAX_RETRY_DELAY_MS) {
+		// Longer than a retry waits. A wait of more than an hour is not read exactly.
+		auto minutes = (response.retry_after_ms + 59999) / 60000;
+		detail += "\nThe provider asks to wait " +
+		          (minutes < 60 ? std::to_string(minutes) + " minutes." : std::string("an hour or longer."));
+	} else if (response.status == 429 && body.find("PerDay") != std::string::npos) {
+		// Gemini's own message asks to retry in a few seconds.
+		detail += "\nThe quota for this day is used up. It resets at midnight Pacific time.";
 	}
 	return detail + HttpErrorHint(config, response.status, message);
 }
@@ -3652,6 +3760,9 @@ std::vector<EmbeddingResult> ParseEmbeddingResults(const ProviderConfig &config,
 		ThrowUnreadableReply(config, response, error);
 	}
 	auto root = duckdb_yyjson::yyjson_doc_get_root(doc.get());
+	if (HasErrorObject(root)) {
+		throw IOException("%s", ProviderErrorDetail(config, response));
+	}
 	// Standard responses must match the request even for one input. Only use the permissive
 	// single-vector lookup for providers without a standard batch envelope.
 	std::vector<std::vector<double>> values;
@@ -4012,12 +4123,6 @@ std::string IncompleteAnswerError(const std::string &reason, bool has_text = tru
 		return "AI provider stopped before the answer was complete (" + reason + "); try again or use another model";
 	}
 	return "";
-}
-
-//! Whether the reply holds an error object instead of an answer.
-bool HasErrorObject(duckdb_yyjson::yyjson_val *root) {
-	auto failure = YyjsonObjectGet(root, "error");
-	return failure && !duckdb_yyjson::yyjson_is_null(failure);
 }
 
 //! Where a gateway with another reply shape can have the answer, or null. A reply with the usual fields has no answer

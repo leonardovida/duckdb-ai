@@ -250,17 +250,19 @@ passes quickly:
 
 | Failure | Default | With `retry_count := n` |
 | --- | --- | --- |
-| HTTP 408, 429 or 5xx | 2 retries | `n` retries |
+| HTTP 408, 429 or 5xx, or 498 from Groq's flex tier | 2 retries | `n` retries |
 | Connection dropped during the request | 2 retries | `n` retries |
-| HTTP 429 for an exhausted OpenAI balance (`insufficient_quota`) | No retry | `n` retries |
+| HTTP 429 for an empty account, a spend limit or the limit of a day | No retry | `n` retries |
+| The provider asks to wait for more than 2 minutes or sends `x-should-retry: false` | No retry | `n` retries |
 | Server refused the connection or was not found | No retry | `n` retries |
 | Timeout | No retry | `n` retries |
 | Other 4xx | No retry | No retry |
 
 Some providers send an error with HTTP status 200. OpenRouter does so when a
 model fails after it started, and Claude when a stream fails. Such a reply
-counts as the HTTP status that its error object names. In `ai_chat_stream` this
-applies until the first piece of text.
+counts as the HTTP status that its error names, as a number or with a name such
+as `rate_limit_error`. In `ai_chat_stream` this applies until the first piece of
+text.
 
 `ai_provider_call`, endpoint provisioning and usage logs are never retried by
 default, because repeating them can repeat a side effect. Set `retry_count`,
@@ -271,8 +273,9 @@ a retry can cost more than one call. `ai_usage()` reports `retries` per call.
 Retries use exponential backoff that starts at about one second, with
 jitter. HTTP `Retry-After` and `retry-after-ms` headers on provider responses
 take precedence over the configured backoff, unless they ask for no wait at all.
-Every retry wait, including one requested by `Retry-After`, is capped at 60
-seconds.
+Gemini and OpenRouter write the wait into the error instead, which counts the
+same. Every retry wait, including one that the provider asks for, is capped at
+60 seconds.
 
 Usage events keep one `operation_id` for all input events produced by a packed
 request. Hierarchical aggregate children additionally carry a

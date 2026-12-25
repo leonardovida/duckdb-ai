@@ -12,6 +12,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 QUOTA = {"error": {"message": "You exceeded your current quota", "code": "insufficient_quota"}}
+# What providers send with HTTP 429 when waiting for a few seconds does not help.
+EXHAUSTED = [
+    QUOTA,
+    {"error": {"message": "m", "type": "rate_limit_error", "code": "project_spend_limit_exceeded"}},
+    {"error": {"type": "rate_limit_error", "details": {"error_code": "enforced_spend_limit_reached"}}},
+    {"error": {"message": "m", "type": "exceeded_current_quota_error"}},
+    {"error": {"message": "Insufficient balance", "code": "1113"}},
+    {"errors": [{"message": "you have used up your daily free allocation of 10,000 neurons", "code": 4006}]},
+    [{"error": {"code": 429, "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProject"}]}]}}],
+]
+# Errors that providers send with HTTP 200, in a reply or as the first event of a stream.
+BRIEF = [
+    {"error": {"message": "m", "type": None, "code": "500"}},
+    {"error": {"message": "m", "type": "service_unavailable_error", "code": "server_is_overloaded"}},
+    {"error": {"message": "m", "type": "RateLimitError"}},
+    {"error": {"message": "m", "type": "internal_server_proxy_error", "code": 3000}},
+    {"object": "error", "message": "m", "type": "internal_server_error", "code": "1000"},
+    [{"error": {"code": 503, "message": "m", "status": "UNAVAILABLE"}}],
+]
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -34,7 +53,8 @@ class Handler(BaseHTTPRequestHandler):
         if fail and Handler.delay:
             time.sleep(Handler.delay)
         body = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}}
-        encoded = json.dumps(Handler.body if fail else body).encode()
+        encoded = Handler.body.encode() if fail and isinstance(Handler.body, str) else b""
+        encoded = encoded or json.dumps(Handler.body if fail else body).encode()
         try:
             self.send_response(Handler.status if fail else 200)
             self.send_header("Content-Length", str(len(encoded)))
@@ -104,10 +124,60 @@ def run(duckdb):
             assert retried == (2, None) and time.monotonic() - started >= 0.7, (delay, retried)
         Handler.headers_sent = ()
 
+        # Gemini and OpenRouter say how long to wait in the error. Gemini leaves out the fraction of the last second.
+        for provider in ("gemini", "openrouter"):
+            started = time.monotonic()
+            reset = {"X-RateLimit-Reset": str(int(time.time() * 1000) + 1500)}
+            gemini = {"details": [{}, {"retryDelay": "0.5s"}]}
+            error = {"code": 429, **(gemini if provider == "gemini" else {"metadata": {"headers": reset}})}
+            assert attempts(failures=1, status=429, body={"error": error}) == (2, None), provider
+            assert time.monotonic() - started >= 1.4, provider
+        # A proxy such as LiteLLM can report a wait that is not a time.
+        odd = {"error": {"details": [{"retryDelay": "soon"}], "metadata": {"headers": {"X-RateLimit-Reset": "0"}}}}
+        assert attempts(failures=1, status=429, body=odd) == (2, None)
+
+        # An error inside a reply with HTTP 200 counts as the status that its code or name stands for.
+        for body in BRIEF:
+            assert attempts(
+                failures=1, status=200, body={"choices": [], **body} if isinstance(body, dict) else body
+            ) == (
+                2,
+                None,
+            ), body
+            stream = "SELECT NULL AS error FROM ai_chat_stream([{role: 'user', content: 'x'}]);"
+            result = attempts(stream, failures=1, status=200, body=f"data: {json.dumps(body)}\n\n")
+            assert result == (2, None), (body, result)
+        for error in ({"type": "invalid_request_error", "code": "context_length_exceeded"}, {"code": "400"}, {}):
+            count, reason = attempts(status=200, body={"error": {"message": "the reason", **error}})
+            assert count == 1 and reason.endswith(": the reason"), (error, count, reason)
+        vector = "SELECT ai_embed('x', model := 'm', return_result := true).error AS error;"
+        count, error = attempts(vector, status=200, body={"error": {"message": "the reason"}})
+        assert count == 1 and error.endswith("returned an error: the reason"), (count, error)
+
         # These do not recover by waiting, or would multiply the time limit and possibly the bill.
         for status in (400, 401, 404):
             assert attempts(status=status)[0] == 1, status
-        assert attempts(status=429, body=QUOTA)[0] == 1
+        for body in EXHAUSTED:
+            assert attempts(status=429, body=body)[0] == 1, body
+        assert "It resets at midnight Pacific time" in attempts(status=429, body=EXHAUSTED[-1])[1]
+        # Alibaba Cloud has the same name for its limits per minute.
+        dashscope = {"DASHSCOPE_API_KEY": "mock-key", "DASHSCOPE_BASE_URL": f"{url}/v1"}
+        other = "SET duckdb_ai_provider='dashscope';" + call
+        assert attempts(other, failures=1, status=429, body=QUOTA, env=dashscope) == (2, None)
+        free = {"error": {"message": "Free allocated quota exceeded.", "code": "insufficient_quota"}}
+        assert attempts(other, status=429, body=free, env=dashscope)[0] == 1
+        # The provider rules out a retry, or asks for a longer wait than all retries together.
+        for name, value, hint in (
+            ("x-should-retry", "false", ""),
+            ("Retry-After", "900", "asks to wait 15 minutes."),
+            ("Retry-After", "7200", "asks to wait an hour or longer."),
+        ):
+            Handler.headers_sent = [(name, value)]
+            count, error = attempts(status=429)
+            assert count == 1 and error.endswith(hint), (name, value, count, error)
+        Handler.headers_sent = [("x-should-retry", "true")]
+        assert attempts(status=429)[0] == 3
+        Handler.headers_sent = ()
         timed_out = "SELECT ai_try_complete('x', timeout_seconds := 1).error AS error;"
         count, error = attempts(timed_out, delay=2)
         assert count == 1 and "time limit" in error, (count, error)
