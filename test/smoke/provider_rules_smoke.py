@@ -287,6 +287,19 @@ def main(duckdb):
 
     check_schemas(mock, run)
 
+    # A value from a file or a Kubernetes secret often ends with a line break.
+    variables = {"OPENAI_API_KEY": "mock-key-1234\n", "OPENAI_BASE_URL": f" {mock.url}\r\n", "OPENAI_MODEL": "m\n"}
+    secret = f"""CREATE SECRET s (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY E'other-key\n', MODEL 'n ',
+        BASE_URL E'{mock.url}\n');"""
+    mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    for sql, env, key, model in (
+        ("SELECT ai_complete('hi');", variables, "mock-key-1234", "m"),
+        (secret + "SELECT ai_complete('hi', secret := 's');", {}, "other-key", "n"),
+    ):
+        run(sql, "openai", **env)
+        body, headers = mock.requests[-1]
+        assert headers["Authorization"] == f"Bearer {key}" and body["model"] == model, (body, headers)
+
     # A port in an allowlist entry counts.
     port = urlsplit(mock.url).port
     allowed = ["127.0.0.1", "http://127.0.0.1", mock.url, f"example.com, 127.0.0.1:{port}/v1", "127.0.0.1:*"]

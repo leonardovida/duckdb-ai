@@ -96,6 +96,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - An entry with a port in `duckdb_ai_allowed_hosts`, `allowed_hosts` or `DUCKDB_AI_ALLOWED_HOSTS` allows only that port. The port was ignored, so `localhost:11434` allowed every service on the machine. The error now names the port, too. [#215](https://github.com/leonardovida/duckdb-ai/pull/215)
 - A proxy that refuses a connection is reported as such, with its HTTP status. The error was "Failure when receiving data from the peer", after 2 retries that could not help. Errors about certificates now say what is wrong with the certificate and which variable to set. [#217](https://github.com/leonardovida/duckdb-ai/pull/217)
 - The documentation listed `HTTP_PROXY`, which libcurl ignores. For `http://` endpoints, set `http_proxy`. [#217](https://github.com/leonardovida/duckdb-ai/pull/217)
+- Spaces and line breaks around an API key, a base URL or a model name are ignored in environment variables and secrets. A key from a file or a Kubernetes secret often ends with a line break, and then every call failed with an error that did not name the key. [#218](https://github.com/leonardovida/duckdb-ai/pull/218)
 
 ## 0.13.1 - 2026-12-24
 
