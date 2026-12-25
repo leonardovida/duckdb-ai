@@ -4820,8 +4820,12 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 			return false;
 		}
 	}
+	// "billing: no" is an answer, also when "no" is one of the labels.
 	const std::set<std::string> answers = {"yes", "no", "true", "false", "1", "0", "none", "n/a"};
-	bool after_colon = false;
+	const std::set<std::string> answer_separators = {
+	    ":", "-", "(", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"};
+	bool after_label = false;
+	bool before_answer = false;
 	for (size_t position = 0; position < text.size();) {
 		// The longest label wins, as "terms" is also the start of "terms and conditions".
 		size_t length = 0;
@@ -4835,13 +4839,13 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 			}
 		}
 		if (length > 0) {
-			// "billing: no" is an answer, also when "no" is one of the labels.
-			if (after_colon && answers.count(text.substr(position, length)) > 0) {
+			if (before_answer && answers.count(text.substr(position, length)) > 0) {
 				return false;
 			}
 			outputs.push_back(std::move(canonical));
 			position += length;
-			after_colon = false;
+			after_label = true;
+			before_answer = false;
 			continue;
 		}
 		// Labels can be in another language, and then this word often is too.
@@ -4853,9 +4857,9 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 		}
 		if (length == 0) {
 			length = PunctuationLength(text, position);
-			auto punctuation = text.substr(position, length);
-			after_colon = punctuation != "\n" &&
-			              (after_colon || (!outputs.empty() && (punctuation == ":" || punctuation == "\xEF\xBC\x9A")));
+			after_label = after_label && text[position] != '\n';
+			before_answer =
+			    after_label && (before_answer || answer_separators.count(text.substr(position, length)) > 0);
 		}
 		if (length == 0) {
 			auto rest = text.substr(position);
@@ -5136,9 +5140,7 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		outputs.clear();
 		return true;
 	}
-	// With the labels "yes" and "no", a label that comes twice can also be the answer for another one.
-	if (is_array || (ReadLabelSequence(labels, answer, outputs) &&
-	                 std::set<std::string>(outputs.begin(), outputs.end()).size() == outputs.size())) {
+	if (is_array || ReadLabelSequence(labels, answer, outputs)) {
 		return true;
 	}
 	// A list with a remark after some labels: "billing: the invoice is wrong", or "billing: no".

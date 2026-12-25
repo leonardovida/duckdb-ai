@@ -185,6 +185,7 @@ def run(duckdb_path):
             # Other separators, an introduction, and an explanation below the labels.
             ("billing; technical", "[billing, technical]"),
             ("Billing and technical.", "[billing, technical]"),
+            ("billing and technical and billing", "[billing, technical]"),
             ("billing | technical", "[billing, technical]"),
             ("1. Billing 2. Technical", "[billing, technical]"),
             ("Labels: billing & technical", "[billing, technical]"),
@@ -236,9 +237,13 @@ def run(duckdb_path):
             ("billing: no; not mentioned~NL~technical: yes; it crashed", "[technical]"),
         ):
             assert value(f"ai_classify_labels({reply(text)}, ['billing', 'technical'])::VARCHAR") == expected, text
-        text = "billing: no~NL~technical: yes"
         four_labels = "['billing', 'technical', 'yes', 'no']"
-        assert value(f"ai_classify_labels({reply(text)}, {four_labels})::VARCHAR") == "[technical]"
+        for text, expected in (
+            ("billing: no~NL~technical: yes", "[technical]"),
+            ("- billing - no~NL~- technical - yes", "[technical]"),
+            ("- yes~NL~- no", "[yes, no]"),
+        ):
+            assert value(f"ai_classify_labels({reply(text)}, {four_labels})::VARCHAR") == expected, text
         text = "yes: no~NL~no: no~NL~maybe: yes"
         assert value(f"ai_classify_labels({reply(text)}, ['yes', 'no', 'maybe'])::VARCHAR") == "[maybe]"
         text = "billing: overdue (30 days), technical"
