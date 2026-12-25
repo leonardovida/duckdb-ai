@@ -5825,7 +5825,10 @@ void ReadBatchAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *bo
 	}
 	HttpResponse response(std::string(json, length), 200, 0, -1);
 	free(json);
-	auto result = ParseCompletionResult(config, response);
+	// OpenAI never puts reasoning in the answer, so a tag such as </think> is part of the text.
+	CompletionResult result;
+	result.finish_reason = ResponseStopReason(config, body);
+	result.text = ExtractCompletionText(config, body, response);
 	RequireCompleteAnswer(result, false);
 	if (result.text.empty()) {
 		throw IOException("Missing or incomplete batch completion");

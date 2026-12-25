@@ -131,6 +131,8 @@ class OpenAIBatchMock:
                     choice["message"] = {"role": "assistant", "content": None, "refusal": "I cannot help"}
                 elif line["custom_id"] == "no-body":
                     del line["response"]["body"]
+                elif line["custom_id"] == "tag":
+                    choice["message"]["content"] = "The closing tag is </think>."
 
         output_file_id = "file-output-" + batch_id
         error_file_id = "file-error-" + batch_id
@@ -403,7 +405,7 @@ def run(duckdb_path):
                 database,
                 "INSERT INTO main.ai_batch_jobs(job_key,model,task,inputs) VALUES "
                 "('reasons', 'gpt-6-luna', 'completion', [{custom_id:'cut', input:'1'}, {custom_id:'declined', input:'2'}, "
-                "{custom_id:'fine', input:'3'}, {custom_id:'no-body', input:'4'}]), "
+                "{custom_id:'fine', input:'3'}, {custom_id:'no-body', input:'4'}, {custom_id:'tag', input:'5'}]), "
                 "('refused', 'gpt-6-luna', 'completion', [{custom_id:'rejected', input:'1'}]); "
                 "SELECT * FROM ai_batch_submit('reasons'); SELECT * FROM ai_batch_submit('refused');",
             )
@@ -418,6 +420,7 @@ def run(duckdb_path):
                 ("declined", None, "refusal instead of completion text: I cannot help"),
                 ("fine", "answer:fine", None),
                 ("no-body", None, "no response body"),
+                ("tag", "The closing tag is </think>.", None),
                 ("rejected", None, "Missing batch result: The model has no batch support."),
             ]
             assert len(reasons) == len(expected), reasons
