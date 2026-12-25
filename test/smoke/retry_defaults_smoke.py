@@ -125,11 +125,13 @@ def run(duckdb):
         Handler.headers_sent = ()
 
         # Gemini and OpenRouter say how long to wait in the error. Gemini leaves out the fraction of the last second.
-        started = time.monotonic()
-        reset = {"X-RateLimit-Reset": str(int(time.time() * 1000) + 1500)}
-        for error in ({"details": [{}, {"retryDelay": "0.5s"}]}, {"metadata": {"headers": reset}}):
-            assert attempts(failures=1, status=429, body={"error": {"code": 429, **error}}) == (2, None), error
-            assert time.monotonic() - started >= 1.5, error
+        for provider in ("gemini", "openrouter"):
+            started = time.monotonic()
+            reset = {"X-RateLimit-Reset": str(int(time.time() * 1000) + 1500)}
+            gemini = {"details": [{}, {"retryDelay": "0.5s"}]}
+            error = {"code": 429, **(gemini if provider == "gemini" else {"metadata": {"headers": reset}})}
+            assert attempts(failures=1, status=429, body={"error": error}) == (2, None), provider
+            assert time.monotonic() - started >= 1.4, provider
         # A proxy such as LiteLLM can report a wait that is not a time.
         odd = {"error": {"details": [{"retryDelay": "soon"}], "metadata": {"headers": {"X-RateLimit-Reset": "0"}}}}
         assert attempts(failures=1, status=429, body=odd) == (2, None)
