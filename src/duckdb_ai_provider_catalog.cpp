@@ -413,12 +413,39 @@ bool HasHttpScheme(const std::string &value) {
 	return StartsWith(lower_value, "https://") || StartsWith(lower_value, "http://");
 }
 
+//! Removes the first of the suffixes that the URL ends with, such as the path of an endpoint.
+std::string StripUrlSuffix(const std::string &url, const std::vector<std::string> &suffixes) {
+	for (auto &suffix : suffixes) {
+		if (EndsWith(url, suffix)) {
+			return url.substr(0, url.size() - suffix.size());
+		}
+	}
+	return url;
+}
+
+//! The endpoint of a deployment, ".../openai/deployments/NAME/chat/completions?api-version=...", is used as it is.
 std::string AzureOpenAIBaseUrl(std::string value) {
 	value = TrimTrailingSlash(std::move(value));
-	if (value.empty() || EndsWith(value, "/openai/v1")) {
+	if (value.empty()) {
 		return value;
 	}
-	return value + "/openai/v1";
+	if (!HasHttpScheme(value)) {
+		value = "https://" + value;
+	}
+	if (EndsWith(value, "/openai/v1") || EndsWith(value, "/chat/completions") || EndsWith(value, "/embeddings")) {
+		return value;
+	}
+	return StripUrlSuffix(value, {"/openai"}) + "/openai/v1";
+}
+
+//! ANTHROPIC_BASE_URL has no "/v1" for the Anthropic SDKs and Claude Code, which add "/v1/messages" to it. An endpoint
+//! that ends with "/messages" is used as it is.
+std::string AnthropicBaseUrl(std::string value) {
+	value = TrimTrailingSlash(std::move(value));
+	if (value.empty() || EndsWith(value, "/v1")) {
+		return value;
+	}
+	return EndsWith(value, "/messages") ? StripUrlSuffix(value, {"/messages"}) : value + "/v1";
 }
 
 std::string DatabricksBaseUrl(std::string value) {
@@ -539,18 +566,25 @@ std::string VertexProjectBaseUrl(const std::string &project, const std::string &
 }
 
 //! OLLAMA_HOST uses Ollama's own format, where the scheme and port are optional. A server bound to every interface
-//! is reached through loopback.
+//! is reached through loopback. Ollama documents its base URLs with "/api" and "/v1", and both have the same server.
 std::string OllamaBaseUrl(std::string value) {
-	value = TrimTrailingSlash(TrimAscii(value));
+	value = StripUrlSuffix(TrimTrailingSlash(TrimAscii(value)),
+	                       {"/api/chat", "/api/embed", "/v1/chat/completions", "/v1/embeddings", "/api", "/v1"});
 	if (value.empty() || HasHttpScheme(value) || value.find("://") != std::string::npos) {
 		return value;
-	}
-	if (value.front() == ':') {
-		value = "127.0.0.1" + value;
 	}
 	auto path = value.find('/');
 	auto authority = value.substr(0, path);
 	auto rest = path == std::string::npos ? std::string() : value.substr(path);
+	if (authority.find('[') == std::string::npos && std::count(authority.begin(), authority.end(), ':') > 1) {
+		authority = "[" + (authority == "::" ? "::1" : authority) + "]";
+	}
+	if (StartsWith(authority, "[::]")) {
+		authority = "[::1]" + authority.substr(4);
+	}
+	if (StartsWith(authority, ":")) {
+		authority = "127.0.0.1" + authority;
+	}
 	auto bracket = authority.rfind(']');
 	if (authority.find(':', bracket == std::string::npos ? 0 : bracket) == std::string::npos) {
 		authority += ":11434";
@@ -561,11 +595,13 @@ std::string OllamaBaseUrl(std::string value) {
 	return "http://" + authority + rest;
 }
 
-} // namespace
-
-std::string NormalizeBaseUrlForProvider(const std::string &provider, const std::string &base_url) {
+//! The base URL without its query.
+std::string NormalizeBaseUrlPath(const std::string &provider, const std::string &base_url) {
 	if (provider == "azure") {
 		return AzureOpenAIBaseUrl(base_url);
+	}
+	if (provider == "anthropic") {
+		return AnthropicBaseUrl(base_url);
 	}
 	if (provider == "bedrock") {
 		return BedrockBaseUrl(base_url);
@@ -588,7 +624,17 @@ std::string NormalizeBaseUrlForProvider(const std::string &provider, const std::
 	if (provider == "ollama") {
 		return OllamaBaseUrl(base_url);
 	}
-	return TrimTrailingSlash(base_url);
+	auto url = TrimTrailingSlash(base_url);
+	auto spec = FindProviderSpec(provider);
+	// Some SDKs add the path themselves, so for the Groq SDK the base URL is "https://api.groq.com".
+	return spec && url.find("://") != std::string::npos && StartsWith(spec->base_url, url + "/") ? spec->base_url : url;
+}
+
+} // namespace
+
+std::string NormalizeBaseUrlForProvider(const std::string &provider, const std::string &base_url) {
+	auto path_end = UrlPathEnd(base_url);
+	return NormalizeBaseUrlPath(provider, base_url.substr(0, path_end)) + base_url.substr(path_end);
 }
 
 namespace {

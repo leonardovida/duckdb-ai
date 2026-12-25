@@ -19,6 +19,7 @@ class Mock:
         self.reply = None
         self.batch_limit = None
         self.requests = []
+        self.paths = []
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -30,6 +31,7 @@ class Mock:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 owner.requests.append((body, dict(self.headers)))
+                owner.paths.append(self.path)
                 status, payload = 200, owner.reply
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
@@ -57,11 +59,12 @@ class Mock:
 def main(duckdb):
     mock = Mock()
 
-    def run(sql, provider):
+    def run(sql, provider, base_url=mock.url):
         mock.requests.clear()
+        mock.paths.clear()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", provider.upper()))}
         env.update(DUCKDB_AGENT_MODE="0")
-        env.update({f"{provider.upper()}_API_KEY": "mock-key-1234", f"{provider.upper()}_BASE_URL": mock.url})
+        env.update({f"{provider.upper()}_API_KEY": "mock-key-1234", f"{provider.upper()}_BASE_URL": base_url})
         setup = f"SET duckdb_ai_provider = '{provider}'; SET duckdb_ai_retry_count = 0; SET duckdb_ai_use_builtin_model_prices = true;"
         result = subprocess.run(
             [str(duckdb), "-init", os.devnull, "-batch", "-bail", "-jsonlines"],
@@ -162,6 +165,54 @@ def main(duckdb):
         query = "CREATE TABLE t AS SELECT ai_complete('hi', return_result := true) AS r;"
         row = run(query + "SELECT r.error AS shown, error AS logged FROM t, ai_usage();", "openai")[0]
         assert "?" in row["shown"] and row["shown"] == row["logged"], row
+
+    # Base URLs in the forms that the provider's own tools and documentation use. A query stays at the end.
+    root = mock.url[: -len("/v1")]
+    mock.reply = {
+        "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+        "content": [{"type": "text", "text": "ok"}],
+        "stop_reason": "end_turn",
+        "message": {"content": "ok"},
+        "done_reason": "stop",
+        "data": [{"index": 0, "embedding": [2.0]}],
+        "embeddings": [[2.0]],
+    }
+    deployment = "/openai/deployments/d"
+    for provider, base_url, chat_path, embedding_path in [
+        ("anthropic", "", "/v1/messages", None),
+        ("anthropic", "/v1/", "/v1/messages", None),
+        ("anthropic", "/anthropic", "/anthropic/v1/messages", None),
+        ("anthropic", "/custom/messages", "/custom/messages", None),
+        ("ollama", "", "/api/chat", "/api/embed"),
+        ("ollama", "/api", "/api/chat", "/api/embed"),
+        ("ollama", "/v1/", "/api/chat", "/api/embed"),
+        ("ollama", "/proxy/api/chat", "/proxy/api/chat", "/proxy/api/embed"),
+        ("azure", "", "/openai/v1/chat/completions", "/openai/v1/embeddings"),
+        ("azure", "/openai/", "/openai/v1/chat/completions", "/openai/v1/embeddings"),
+        ("azure", f"{deployment}/chat/completions?api-version=1", f"{deployment}/chat/completions?api-version=1", None),
+        ("azure", f"{deployment}/embeddings?api-version=1", None, f"{deployment}/embeddings?api-version=1"),
+        ("openai", "/v1?key=a/", "/v1/chat/completions?key=a/", "/v1/embeddings?key=a/"),
+        ("openai", "/v1/chat/completions", "/v1/chat/completions", "/v1/embeddings"),
+        ("openai", "/v1/embeddings/", "/v1/chat/completions", "/v1/embeddings"),
+    ]:
+        for query, path in (("ai_complete('hi')", chat_path), ("ai_embed('2')[1]::VARCHAR", embedding_path)):
+            if path:
+                rows = run(f"SELECT {query} AS r;", provider, root + base_url)
+                assert rows[0]["r"] in ("ok", "2.0") and mock.paths == [path], (provider, base_url, rows, mock.paths)
+    for provider, base_url, expected in [
+        ("groq", "https://api.groq.com", "https://api.groq.com/openai/v1"),
+        ("cerebras", "https://api.cerebras.ai/", "https://api.cerebras.ai/v1"),
+        ("gemini", "https://generativelanguage.googleapis.com/v1beta", None),
+        ("openai", "https://gateway.example.com", "https://gateway.example.com"),
+        ("azure", "name.openai.azure.com", "https://name.openai.azure.com/openai/v1"),
+        ("ollama", "192.168.1.5", "http://192.168.1.5:11434"),
+        ("ollama", ":8000", "http://127.0.0.1:8000"),
+        ("ollama", "0.0.0.0", "http://127.0.0.1:11434"),
+        ("ollama", "::1", "http://[::1]:11434"),
+        ("ollama", "[::]:8000", "http://[::1]:8000"),
+    ]:
+        row = run(f"SELECT ai_provider_base_url('{provider}') AS r;", provider, base_url)[0]
+        assert row["r"] == (expected or base_url + "/openai"), (provider, base_url, row)
 
     # A large body is sent at once, instead of after a second of waiting for permission.
     mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}

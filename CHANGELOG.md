@@ -27,6 +27,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - The `metadata` of `ai_classify_result()` and `ai_classify_optimized()` names the model that answered. After a `fallback` it named the model that failed. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
 - `ai_complete_json()`, `ai_complete_record()` and `ai_extract_record()` check the `dependencies` keyword of older JSON Schemas. It had no effect. [#187](https://github.com/leonardovida/duckdb-ai/pull/187)
 - A `pattern` that RE2 does not support is an error everywhere in a JSON Schema. Inside `anyOf`, `oneOf`, `not`, `if` and `contains` it only counted as "does not match", so a wrong reply could pass. [#187](https://github.com/leonardovida/duckdb-ai/pull/187)
+- `ANTHROPIC_BASE_URL` and `BASE_URL` for Claude can leave out `/v1`, as for Claude Code and the Anthropic SDKs. Requests to such a URL, for example `https://api.anthropic.com`, failed with HTTP 404. If a gateway serves `/messages` without `/v1`, use its full URL, which ends with `/messages`. [#188](https://github.com/leonardovida/duckdb-ai/pull/188)
+- A base URL for Ollama can end with `/api` or `/v1`, as in Ollama's documentation, and `OLLAMA_HOST` can be an IPv6 address such as `::1`. A base URL for Azure can be the full endpoint of a deployment, end with `/openai` or leave out `https://`. All of these failed. [#188](https://github.com/leonardovida/duckdb-ai/pull/188)
+- A query in a base URL, such as `?api-version=...`, stays at the end of the request URL. The path was added behind it, so the request failed. [#188](https://github.com/leonardovida/duckdb-ai/pull/188)
 
 ## 0.13.1 - 2026-12-24
 

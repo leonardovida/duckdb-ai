@@ -2421,8 +2421,10 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 			throw InvalidInputException(
 			    "Clairic uses fields. Use ai_provider_call with api := 'decisions' and a full base_url");
 		}
-		config.base_url =
-		    CloudflareDecisionEndpoint(config.base_url, StartsWith(model, "@cf/") ? model : prefix + model);
+		auto path_end = UrlPathEnd(config.base_url);
+		config.base_url = CloudflareDecisionEndpoint(config.base_url.substr(0, path_end),
+		                                             StartsWith(model, "@cf/") ? model : prefix + model) +
+		                  config.base_url.substr(path_end);
 		return;
 	}
 	if (config.provider == "openai" || config.provider == "gemini") {
@@ -2483,13 +2485,23 @@ ProviderConfig ResolveProviderConfig(const CompletionOptions &options, bool requ
 	return config;
 }
 
-std::string RequestEndpoint(const ProviderConfig &config) {
+//! The base URL can also be the full chat or embedding endpoint.
+std::string OpenAIBaseUrl(const std::string &url) {
+	for (std::string route : {"/chat/completions", "/embeddings"}) {
+		if (EndsWith(url, route)) {
+			return url.substr(0, url.size() - route.size());
+		}
+	}
+	return url;
+}
+
+std::string RequestEndpointPath(const ProviderConfig &config, const std::string &base_url) {
 	if (config.protocol == "cloudflare_decision") {
-		return config.base_url;
+		return base_url;
 	}
 	if (config.protocol == "gemini_decisions") {
 		// Gemini chat uses the OpenAI compatibility path. Decisions is a sibling API.
-		auto base = config.base_url;
+		auto base = base_url;
 		if (EndsWith(base, "/decisions")) {
 			return base;
 		}
@@ -2499,39 +2511,42 @@ std::string RequestEndpoint(const ProviderConfig &config) {
 		return base + (EndsWith(base, "/v1beta") ? "/decisions" : "/v1beta/decisions");
 	}
 	if (config.protocol == "perplexity_decisions" || config.protocol == "openai_decisions") {
-		if (EndsWith(config.base_url, "/decisions")) {
-			return config.base_url;
+		if (EndsWith(base_url, "/decisions")) {
+			return base_url;
 		}
-		if (EndsWith(config.base_url, "/v1")) {
-			return config.base_url + "/decisions";
+		if (EndsWith(base_url, "/v1")) {
+			return base_url + "/decisions";
 		}
-		return config.base_url + "/v1/decisions";
+		return base_url + "/v1/decisions";
 	}
 	if (config.protocol == "typesafe_jev" || config.protocol == "systemone") {
-		if (EndsWith(config.base_url, "/systemone")) {
-			return config.base_url;
+		if (EndsWith(base_url, "/systemone")) {
+			return base_url;
 		}
-		if (EndsWith(config.base_url, "/v1")) {
-			return config.base_url + "/systemone";
+		if (EndsWith(base_url, "/v1")) {
+			return base_url + "/systemone";
 		}
-		return config.base_url + "/v1/systemone";
+		return base_url + "/v1/systemone";
 	}
 	if (config.protocol == "privacy_filter") {
-		if (EndsWith(config.base_url, "/redact")) {
-			return config.base_url;
+		if (EndsWith(base_url, "/redact")) {
+			return base_url;
 		}
-		return config.base_url + "/redact";
+		return base_url + "/redact";
 	}
 	if (config.protocol == "ollama_chat") {
-		return config.base_url + "/api/chat";
+		return base_url + "/api/chat";
 	}
 	if (config.protocol == "anthropic_messages") {
-		return config.base_url + "/messages";
+		return base_url + "/messages";
 	}
-	if (EndsWith(config.base_url, "/chat/completions")) {
-		return config.base_url;
-	}
-	return config.base_url + "/chat/completions";
+	return OpenAIBaseUrl(base_url) + "/chat/completions";
+}
+
+//! Where to send a request. A query in the base URL, such as "?api-version=...", stays at the end.
+std::string RequestEndpoint(const ProviderConfig &config) {
+	auto path_end = UrlPathEnd(config.base_url);
+	return RequestEndpointPath(config, config.base_url.substr(0, path_end)) + config.base_url.substr(path_end);
 }
 
 //! The turns after the system prompt: a conversation, or the prompt as a single user turn.
@@ -3032,13 +3047,11 @@ ProviderConfig ResolveEmbeddingProviderConfig(const CompletionOptions &options, 
 }
 
 std::string EmbeddingEndpoint(const ProviderConfig &config) {
-	if (config.protocol == "ollama_embed") {
-		return config.base_url + "/api/embed";
-	}
-	if (EndsWith(config.base_url, "/embeddings")) {
-		return config.base_url;
-	}
-	return config.base_url + "/embeddings";
+	auto path_end = UrlPathEnd(config.base_url);
+	auto base_url = config.base_url.substr(0, path_end);
+	auto endpoint =
+	    config.protocol == "ollama_embed" ? base_url + "/api/embed" : OpenAIBaseUrl(base_url) + "/embeddings";
+	return endpoint + config.base_url.substr(path_end);
 }
 
 std::string EmbeddingPayloadPrefix(const ProviderConfig &config) {
