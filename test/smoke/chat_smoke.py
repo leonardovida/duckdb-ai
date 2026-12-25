@@ -88,8 +88,11 @@ class ChatServer:
                     "think": ["<thi", "nk>secret plan", "</think>\n", *WORDS],
                     "closing": ["plan</think>" + WORDS[0], *WORDS[1:]],
                     "refuse": [],
+                    "call": [],
+                    "rejected": [],
                 }.get(mode, WORDS)
-                reason = {"refuse": "refusal", "length": "length"}.get(mode)
+                rejected = "function_call_filter: MALFORMED_FUNCTION_CALL"
+                reason = {"refuse": "refusal", "length": "length", "rejected": rejected}.get(mode)
                 if not body.get("stream") or mode == "nostream":
                     return self.send(200, self.whole("".join(words), reason))
                 self.send_response(200)
@@ -102,6 +105,15 @@ class ChatServer:
                     self.event({"type": "error", "error": failure})
                     self.wfile.write(b"0\r\n\r\n")
                     return
+                if mode in ("call", "connector"):
+                    call = {"content": "", "tool_calls": [{"function": {"name": "search", "arguments": "{}"}}]}
+                    result = {"role": "tool", "tool_call_id": "a", "content": '{"hits": 3}'}
+                    if self.path.endswith("/api/chat"):
+                        self.event({"message": call, "done": False})
+                    else:
+                        self.event({"choices": [{"delta": call, "finish_reason": "tool_calls"}]})
+                    if mode == "connector":
+                        self.event({"choices": [{"delta": result, "finish_reason": None}]})
                 for index, word in enumerate(words):
                     self.piece(word)
                     if mode == "cut":
@@ -356,6 +368,11 @@ def stream(duckdb):
             assert len(server.calls) == count + 1, (mode, len(server.calls) - count)
         assert "HTTP 401" in shell(duckdb, server, STREAM.format(""), mode="401", fails=True)
         assert "max_tokens" in shell(duckdb, server, STREAM.format(""), mode="length", fails=True)
+        assert "(function_call_filter: MAL" in shell(duckdb, server, STREAM.format(""), mode="rejected", fails=True)
+        for options in ("", ", provider := 'ollama'"):
+            assert "stopped for a tool" in shell(duckdb, server, STREAM.format(options), mode="call", fails=True)
+        # Mistral runs connectors itself. The result of the tool is not part of the answer.
+        assert [row[1] for row in shell(duckdb, server, STREAM.format(""), mode="connector")[0]] == WORDS
         rows = shell(duckdb, server, STREAM.format(", provider := 'anthropic', on_error := 'null'"), mode="refuse")[0]
         assert len(rows) == 1 and "declined" in rows[0][2], rows
 

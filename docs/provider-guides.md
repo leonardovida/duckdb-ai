@@ -716,6 +716,17 @@ SELECT ai_embed(
 )[1] AS first_embedding_value;
 ```
 
+Mistral runs [connectors](https://docs.mistral.ai/resources/cookbooks/mistral-connectors-05-connectors-in-completions)
+itself. A call with one returns the text that the model writes, without the result of the tool:
+
+```sql
+SELECT ai_complete(
+    'Use deepwiki to describe the structure of the sqlite/sqlite repository.',
+    secret := 'mistral_ai',
+    request_options := '{"tools": [{"type": "connector", "connector_id": "my_deepwiki"}]}'
+) AS answer;
+```
+
 ## Z.ai
 
 ```sh

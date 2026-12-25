@@ -19,6 +19,10 @@ inline std::string TrimAscii(std::string value) {
 	return value;
 }
 
+inline bool IsBlank(const std::string &value) {
+	return value.find_first_not_of(" \t\r\n") == std::string::npos;
+}
+
 inline std::string TrimTrailingSlash(std::string value) {
 	while (value.size() > 1 && value.back() == '/') {
 		value.pop_back();
