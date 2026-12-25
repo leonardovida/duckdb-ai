@@ -136,6 +136,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - On Windows, provider calls work behind a company proxy that inspects traffic. They failed with `The revocation function was unable to check revocation for the certificate`, because the certificates of such proxies often do not say where to look that up. [#247](https://github.com/leonardovida/duckdb-ai/pull/247)
 - `SSL_CERT_FILE` and `CURL_CA_BUNDLE` also apply to a proxy that uses TLS itself, such as `HTTPS_PROXY=https://proxy.internal`. The error said to set them, but they had no effect. [#247](https://github.com/leonardovida/duckdb-ai/pull/247)
 - Environment variables with letters such as `ü` work on Windows, for example in `DUCKDB_AI_LOG_TAGS`. With such a tag, `ai_usage()` failed with `Invalid unicode`. [#247](https://github.com/leonardovida/duckdb-ai/pull/247)
+- The search on the documentation website finds error messages, settings and names anywhere in the text and in the examples. It only knew the first 480 characters of each section. [#248](https://github.com/leonardovida/duckdb-ai/pull/248)
 
 ## 0.13.1 - 2026-12-24
 

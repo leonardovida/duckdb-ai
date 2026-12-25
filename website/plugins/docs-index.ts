@@ -53,19 +53,24 @@ function sections(page: Page): SearchItem[] {
     },
   ];
   const slugger = createSlugger();
-  const prose = page.body.replace(/^```[^\n]*\n[\s\S]*?^```/gm, '');
+  // Keep the code, but a comment in it is not a heading.
+  const prose = page.body.replace(/^```[^\n]*\n([\s\S]*?)^```/gm, (_, code: string) =>
+    code.replace(/^#/gm, ' '),
+  );
   const headings = [...prose.matchAll(/^#{1,4} (.+)$/gm)];
   for (const [i, match] of headings.entries()) {
     const title = match[1].replace(/`/g, '');
     const hash = slugger.slug(title);
-    if (!i || !hash) continue;
     const body = prose.slice(match.index! + match[0].length, headings[i + 1]?.index);
     const text = body
       .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
       .replace(/[`*|\s]+/g, ' ')
-      .trim()
-      .slice(0, 480);
-    entries.push({title, section: page.title, url: `${page.url}#${hash}`, text});
+      .trim();
+    if (!i) {
+      entries[0].text += ' ' + text;
+    } else if (hash) {
+      entries.push({title, section: page.title, url: `${page.url}#${hash}`, text});
+    }
   }
   // Some functions share a reference section. Index each signature and
   // its synopsis using the same links readers see in the overview table.
