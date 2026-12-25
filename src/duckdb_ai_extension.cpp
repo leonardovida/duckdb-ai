@@ -5013,6 +5013,24 @@ bool ValidateMultiClassificationLabels(const std::string &parameter, std::vector
 	return true;
 }
 
+//! Replaces the semicolons between labels with commas. The remark in "billing: invoice; unpaid" keeps its semicolon.
+std::string SemicolonsToCommas(const std::vector<std::string> &labels, const std::string &line) {
+	auto segments = StringUtil::Split(line, ';');
+	auto result = segments.empty() ? line : segments[0];
+	for (size_t i = 1; i < segments.size(); i++) {
+		auto comma = result.rfind(',');
+		auto item = StripListMarker(comma == std::string::npos ? result : result.substr(comma + 1));
+		auto next = segments[i].substr(0, segments[i].find(','));
+		std::string canonical;
+		std::string remark;
+		const bool in_remark = NamesLabel(labels, CleanLabelReply(item), canonical, &remark) && !remark.empty() &&
+		                       next.find(':') == std::string::npos &&
+		                       !NamesLabel(labels, CleanLabelReply(next), canonical);
+		result += (in_remark ? ";" : ",") + segments[i];
+	}
+	return result;
+}
+
 //! Splits a reply at newlines, commas and semicolons. A label that contains one of these stays in one piece.
 std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &labels, const std::string &reply) {
 	size_t max_commas = 0;
@@ -5021,15 +5039,23 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	}
 	// Chinese, Japanese and Arabic have commas of their own: "，", "、" and "،". Keep one that is part of a label.
 	auto text = reply;
-	for (std::string comma : {"\xEF\xBC\x8C", "\xE3\x80\x81", "\xD8\x8C", ";", "\xEF\xBC\x9B"}) {
-		if (std::none_of(labels.begin(), labels.end(),
-		                 [&](const std::string &label) { return label.find(comma) != std::string::npos; })) {
+	auto in_label = [&](const std::string &separator) {
+		return std::any_of(labels.begin(), labels.end(),
+		                   [&](const std::string &label) { return StringUtil::Contains(label, separator); });
+	};
+	for (std::string comma : {"\xEF\xBC\x8C", "\xE3\x80\x81", "\xD8\x8C"}) {
+		if (!in_label(comma)) {
 			text = StringUtil::Replace(text, comma, ",");
 		}
 	}
+	if (!in_label("\xEF\xBC\x9B")) {
+		text = StringUtil::Replace(text, "\xEF\xBC\x9B", ";");
+	}
+	const bool splits_at_semicolon = !in_label(";");
 	std::vector<std::string> pieces;
 	std::string canonical;
-	for (auto &line : StringUtil::Split(text, '\n')) {
+	for (auto &full_line : StringUtil::Split(text, '\n')) {
+		auto line = splits_at_semicolon ? SemicolonsToCommas(labels, full_line) : full_line;
 		// A line that is a label can itself start like a list item, such as "1. Low".
 		auto item = NamesLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
 		auto parts = StringUtil::Split(item, ',');
@@ -5116,7 +5142,7 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		std::string denial;
 		if (!NamesLabel(labels, item, canonical, &remark)) {
 			others++;
-		} else if (NamesLabel(denials, remark, denial)) {
+		} else if (NamesLabel(denials, remark.substr(0, remark.find(';')), denial)) {
 			denied = true;
 		} else {
 			named.push_back(canonical);

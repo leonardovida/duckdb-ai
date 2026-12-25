@@ -229,6 +229,13 @@ def run(duckdb_path):
             assert (
                 value(f"ai_classify_labels({reply(text)}, ['1. Low', '2. High'])::VARCHAR") == "[1. Low, 2. High]"
             ), text
+        # A semicolon can also be part of the remark on a label.
+        for text, expected in (
+            ("billing: invoice; unpaid~NL~technical: crash", "[billing, technical]"),
+            ("billing (invoice; unpaid); technical", "[billing, technical]"),
+            ("billing: no; not mentioned~NL~technical: yes; it crashed", "[technical]"),
+        ):
+            assert value(f"ai_classify_labels({reply(text)}, ['billing', 'technical'])::VARCHAR") == expected, text
         text = "yes: no~NL~no: no~NL~maybe: yes"
         assert value(f"ai_classify_labels({reply(text)}, ['yes', 'no', 'maybe'])::VARCHAR") == "[maybe]"
         text = "billing: overdue (30 days), technical"
@@ -246,6 +253,7 @@ def run(duckdb_path):
             "billing, technical~NL~- other",
             "- billing~NL~- other",
             "Here are the labels:~NL~billing~NL~other",
+            "billing: 0.9; technical: 0.8; other: 0.1",
             '{"labels": ["other"], "warnings": []}',
             '{"category": "other", "warnings": []}',
             "No label applies: billing, technical",
