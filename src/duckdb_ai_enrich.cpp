@@ -289,39 +289,29 @@ unique_ptr<FunctionData> BindEnrich(ClientContext &, TableFunctionBindInput &inp
 	return std::move(data);
 }
 
-bool ContainsAny(const string &text, std::initializer_list<const char *> parts) {
-	for (auto part : parts) {
-		if (text.find(part) != string::npos) {
-			return true;
-		}
-	}
-	return false;
+//! SQL that reads what the column "error" says about its row, from the words that this extension starts an error with.
+//! Errors also quote replies and providers, and there "HTTP 500" is ordinary text. With fallback models, each line is
+//! the error of one model.
+//!   limit   a limit that the user set. The run ends without an error
+//!   setup   a key, credit, model or setting that is missing or wrong. No retry can fix it
+//!   outage  the provider could not answer
+//!   NULL    the row itself failed
+string ErrorKindSql() {
+	auto starts_with = [](const string &words) {
+		return "regexp_matches(error, '(?s)^(No model answered.*\\n[^ \\n]+: )?(" + words + ")')";
+	};
+	const string http = "AI provider (\"[^\"]*\" \\([^\"]*\"[^\"]*\"\\) )?returned HTTP ";
+	// Gemini and xAI answer a wrong key with status 400.
+	const string wrong_key = "400( \\[[^\\]\\n]*\\])?: (Incorrect |Invalid )?API key";
+	return "CASE WHEN " + starts_with("Reached duckdb_ai_max_requests_per_query|Request exceeds the remaining ") +
+	       " THEN 'limit' WHEN " +
+	       starts_with(http + "(40[1-57]|" + wrong_key +
+	                   ")|AI provider (host )?\"[^\"]*\" (requires|is not allowed) |No model is configured|"
+	                   "Stopped after |(duckdb_ai|tenant)_budget_usd requires ") +
+	       " THEN 'setup' WHEN " +
+	       starts_with(http + "(408|429|5)|AI provider request failed|AI call reached deadline_ms ") +
+	       " THEN 'outage' END";
 }
-
-//! Failures that no retry can fix: credentials, credit and settings.
-bool IsConfigError(const string &error) {
-	return ContainsAny(error, {"HTTP 401", "HTTP 402", "HTTP 403", "requires an API key", "requires a base URL",
-	                           "duckdb_ai_", "tenant_budget_usd"});
-}
-
-//! Failures that say nothing about the row. RETRYABLE_ERROR_SQL is the same test in SQL.
-bool IsRetryableError(const string &error) {
-	return IsConfigError(error) || ContainsAny(error, {"HTTP 408", "HTTP 429", "HTTP 5", "request failed",
-	                                                   "reached deadline_ms", "request was cancelled"});
-}
-
-//! Limits that the user set, such as duckdb_ai_max_requests_per_query, end a run without an error. LIMIT_ERROR_SQL is
-//! the same test in SQL.
-bool IsLimitError(const string &error) {
-	return ContainsAny(
-	    error, {"duckdb_ai_max_requests_per_query", "remaining duckdb_ai_budget_usd", "remaining tenant_budget_usd"});
-}
-
-constexpr const char *LIMIT_ERROR_SQL =
-    "regexp_matches(error, 'duckdb_ai_max_requests_per_query|remaining (duckdb_ai|tenant)_budget_usd')";
-constexpr const char *RETRYABLE_ERROR_SQL =
-    "regexp_matches(error, 'HTTP (401|402|403|408|429|5)|request failed|requires an API key|requires a base URL|"
-    "duckdb_ai_|tenant_budget_usd|reached deadline_ms|request was cancelled')";
 
 class Enrichment {
 public:
@@ -346,10 +336,11 @@ public:
 	vector<Value> Run();
 
 private:
-	//! A separate connection commits while the caller's statement is still running. It sees the same settings and
-	//! search path, but no temporary tables.
+	//! A separate connection commits while the caller's statement is still running. It sees the same settings,
+	//! variables and search path, but no temporary tables.
 	void Prepare(Connection &connection) {
 		connection.context->config.user_settings = context.config.user_settings;
+		connection.context->config.user_variables = context.config.user_variables;
 		auto &paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
 		if (!paths.empty()) {
 			auto copy = paths;
@@ -360,6 +351,16 @@ private:
 			}
 			ClientData::Get(*connection.context)
 			    .catalog_search_path->Set(std::move(copy), CatalogSetPathType::SET_DIRECTLY);
+		}
+	}
+
+	//! A call with an evaluation accepts no other options, so it reads the number of requests from the settings.
+	void LimitRequests(Connection &connection) {
+		ExtensionOption option;
+		if (DBConfig::GetConfig(*connection.context)
+		        .TryGetExtensionOption("duckdb_ai_max_concurrent_requests", option)) {
+			connection.context->config.user_settings.SetUserSetting(
+			    option.setting_index.GetIndex(), Value::BIGINT(NumericCast<int64_t>(route.concurrency)));
 		}
 	}
 
@@ -509,11 +510,12 @@ void Enrichment::BuildCall() {
 		options += ", max_concurrent_requests := " + std::to_string(route.concurrency);
 	}
 	options += ", return_result := true";
-	call_sql = "SELECT s.input_hash AS input_hash, r.value AS value, "
+	call_sql = "SELECT *, " + ErrorKindSql() +
+	           " AS error_kind FROM (SELECT s.input_hash AS input_hash, r.value AS value, "
 	           "CASE WHEN r IS NULL THEN 'The function returned no result' ELSE r.error END AS error, "
 	           "r.provider AS provider, r.model AS model FROM (SELECT s, " +
 	           string(task.function) + "(" + arguments + options +
-	           ") AS r FROM (SELECT unnest($1::STRUCT(input_hash VARCHAR, input VARCHAR)[]) AS s))";
+	           ") AS r FROM (SELECT unnest($1::STRUCT(input_hash VARCHAR, input VARCHAR)[]) AS s)))";
 	auto hash = Query("SELECT md5(" +
 	                  Literal(string(task.function) + "(" + arguments + identity + ")\n" + route.check.provider + "\n" +
 	                          route.check.model + "\n" + route.fingerprint + "\n" + request.version) +
@@ -526,7 +528,8 @@ void Enrichment::BuildCall() {
 	}
 	value_type = statement->GetTypes()[1];
 	Query("CREATE TEMP TABLE ai_enrich_results AS SELECT NULL::VARCHAR AS input_hash, NULL::" + value_type.ToString() +
-	      " AS value, NULL::VARCHAR AS error, NULL::VARCHAR AS provider, NULL::VARCHAR AS model LIMIT 0");
+	      " AS value, NULL::VARCHAR AS error, NULL::VARCHAR AS provider, NULL::VARCHAR AS model, NULL::VARCHAR AS "
+	      "error_kind LIMIT 0");
 }
 
 void Enrichment::OpenTarget() {
@@ -606,7 +609,7 @@ void Enrichment::Plan() {
 	if (target_exists) {
 		// The same text may already have an answer under another key.
 		Query("INSERT INTO ai_enrich_results SELECT input_hash, any_value(value), NULL, any_value(provider), "
-		      "any_value(model) FROM " +
+		      "any_value(model), NULL FROM " +
 		      request.target + " WHERE error IS NULL AND config_hash = " + Literal(config_hash) +
 		      " AND input_hash IN (SELECT input_hash FROM ai_enrich_rows) GROUP BY input_hash");
 	}
@@ -622,13 +625,10 @@ void Enrichment::Plan() {
 
 //! Collected results in the shape of the result table.
 string Enrichment::ResultRows() const {
-	auto attempts = string("CASE WHEN r.error IS NULL THEN 0 WHEN ") +
-	                StringUtil::Replace(RETRYABLE_ERROR_SQL, "error", "r.error") +
-	                " THEN t.failed_attempts ELSE t.failed_attempts + 1 END";
 	return "SELECT " + Keys("t.") + ", r.value, r.error, r.provider, r.model, t.input_hash, " + Literal(config_hash) +
-	       " AS config_hash, (" + attempts +
-	       ")::INTEGER AS failed_attempts, now() AS updated_at FROM ai_enrich_rows t JOIN ai_enrich_results r USING "
-	       "(input_hash)";
+	       " AS config_hash, (CASE WHEN r.error IS NULL THEN 0 WHEN r.error_kind IS NOT NULL THEN t.failed_attempts "
+	       "ELSE t.failed_attempts + 1 END)::INTEGER AS failed_attempts, now() AS updated_at FROM ai_enrich_rows t "
+	       "JOIN ai_enrich_results r USING (input_hash)";
 }
 
 //! Writes collected results in one transaction. A failed row keeps its previous value next to the new error.
@@ -697,17 +697,20 @@ bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 	idx_t errors = 0;
 	bool limited = false;
 	string error;
-	for (auto &chunk : rows.Chunks({2})) {
+	string error_kind;
+	for (auto &chunk : rows.Chunks({2, 5})) {
 		for (idx_t i = 0; i < chunk.size(); i++) {
 			auto value = chunk.GetValue(0, i);
 			if (value.IsNull()) {
 				continue;
 			}
 			errors++;
-			auto message = value.ToString();
-			limited = limited || IsLimitError(message);
+			auto kind = chunk.GetValue(1, i);
+			auto kind_name = kind.IsNull() ? "" : kind.ToString();
+			limited = limited || kind_name == "limit";
 			if (error.empty()) {
-				error = std::move(message);
+				error = value.ToString();
+				error_kind = kind_name;
 			}
 		}
 	}
@@ -715,10 +718,10 @@ bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 	if (first_error.empty()) {
 		first_error = error;
 	}
-	if (!limited && errors == count && (count >= SETUP_FAILURE_CALLS || IsConfigError(error))) {
+	if (!limited && errors == count && (count >= SETUP_FAILURE_CALLS || error_kind == "setup")) {
 		stopped = true;
 		setup_error = error;
-		if (IsRetryableError(error)) {
+		if (!error_kind.empty()) {
 			// An outage or a wrong key is not the fault of these rows. Other errors are saved, so that rows that can
 			// never succeed do not come first in every run.
 			return false;
@@ -733,7 +736,7 @@ bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 	}
 	if (limited) {
 		stopped = true;
-		Query(string("DELETE FROM ai_enrich_results WHERE ") + LIMIT_ERROR_SQL);
+		Query("DELETE FROM ai_enrich_results WHERE error_kind = 'limit'");
 	}
 	finished_calls += NumericCast<int64_t>(count);
 	scan.progress = 100.0 * static_cast<double>(finished_calls) / static_cast<double>(calls);
@@ -798,6 +801,9 @@ void Enrichment::SendCalls() {
 	for (idx_t i = 0; i < lanes; i++) {
 		connections.push_back(make_uniq<Connection>(DatabaseInstance::GetDatabase(context)));
 		Prepare(*connections.back());
+		if (UsesEvaluation()) {
+			LimitRequests(*connections.back());
+		}
 	}
 	vector<std::thread> threads;
 	auto start = [&](const std::function<void(Connection &)> &work, Connection &connection) {

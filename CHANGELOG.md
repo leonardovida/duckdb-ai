@@ -33,6 +33,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_sql()`, `ai_query_data()` and `ai_fix_sql()` reject a reply with a `DELETE`, `UPDATE`, `INSERT` or `CREATE` that is spread over several lines. The last lines could be a valid query, such as `FROM users WHERE id = 1`, and were returned as the answer. [#189](https://github.com/leonardovida/duckdb-ai/pull/189)
 - These functions find the query in more replies: with an explanation behind it and no semicolon, below a sentence that starts with a word such as `With` or `From`, and in the second code block when the first one has no SQL. These replies were errors. [#189](https://github.com/leonardovida/duckdb-ai/pull/189)
 - `ai_fix_sql(..., mode := 'line')` uses the line that DuckDB reports, as in `LINE 3:`. A name such as `"line 1"` or `pipeline 1` in the message was read as the line number. [#189](https://github.com/leonardovida/duckdb-ai/pull/189)
+- `ai_enrich()` sees session variables. `getvariable()` in `input` or in a source view was `NULL`, so rows were skipped without an error. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
+- `ai_enrich()` counts a failed attempt when a model reply or a provider message only quotes words such as "HTTP 500". It sent such a row again in every run, and "HTTP 401" made every run fail. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
+- `ai_enrich()` does not give rows up because of a missing model, or a wrong Gemini or xAI key. After 3 failed runs it skipped them, also once the model or the key was there. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
+- `ai_enrich()` applies `max_concurrent_requests` when `eval` picks the model. It had no effect. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
 
 ## 0.13.1 - 2026-12-24
 
