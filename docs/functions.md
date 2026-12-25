@@ -2741,6 +2741,10 @@ Quote option values. An unquoted value is read up to the next `,` or `)` with
 its whitespace removed, so `model = gpt-5.6-luna` works but a value containing
 spaces must be quoted.
 
+A model stays in memory until DuckDB closes, like a temporary secret, so create it
+again after each start. `CREATE OR REPLACE EXTERNAL MODEL` changes one. To remove
+one, drop its secret: `DROP SECRET __duckdb_ai_model_support_model`.
+
 Embedding profiles can set `max_batch_inputs`, `max_inputs`,
 `max_batch_tokens`, `max_request_bytes`, `context_size`, `max_input_tokens`,
 `token_estimate_multiplier`,
