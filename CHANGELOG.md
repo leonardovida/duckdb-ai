@@ -22,6 +22,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_classify_labels()` leaves out a label that the model answers with "no", as in `billing: yes` and `support: no`. It returned both. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
 - `ai_classify_labels()` fails for a list such as `- billing` and `- other` when `other` is not an allowed label. It returned `billing` and dropped the rest. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
 - `ai_classify()` and `ai_classify_labels()` find the labels in a JSON object, in an array with text around it, and below a line such as `Here are the labels:`. `ai_classify_labels()` reads `None` as no label. These replies were errors. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
+- `ai_usage()` has the token counts of Ollama embeddings, and the cost of embeddings from servers that report only `total_tokens`. Both were `NULL`. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
+- `batch_count` in `ai_usage_summary()` counts the requests of every `ai_agg()` and `ai_summarize_agg()` group. It was 1 for all groups together, because they shared one `operation_id`. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
+- The `metadata` of `ai_classify_result()` and `ai_classify_optimized()` names the model that answered. After a `fallback` it named the model that failed. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
 
 ## 0.13.1 - 2026-12-24
 

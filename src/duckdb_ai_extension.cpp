@@ -2055,6 +2055,12 @@ struct ProviderJobBase {
 	bool completed = false;
 };
 
+//! The model that answered, which is not the one in the options after a fallback.
+duckdb_ai::ModelIdentity AnsweringModel(const duckdb_ai::CompletionOptions &options) {
+	auto answered = options.answered_by && !options.answered_by->provider.empty();
+	return answered ? *options.answered_by : duckdb_ai::DescribeModel(options);
+}
+
 //! Write to the original vector or the wrapped value child in place. In particular, keep the
 //! direct DOUBLE[] writes in ai_embed. NULL input skips the entire result, while a failed
 //! request has a valid outer struct and a NULL value (including every nested child).
@@ -2529,7 +2535,7 @@ std::vector<JOB> PrepareProviderJobs(ClientContext &context, DataChunk &args, co
 			fail(row, job.options, ex);
 			continue;
 		}
-		if (job.options.return_result && job.options.fallbacks) {
+		if (job.options.fallbacks) {
 			job.options.answered_by = std::make_shared<duckdb_ai::ModelIdentity>();
 		}
 		jobs.push_back(std::move(job));
@@ -4267,7 +4273,9 @@ std::vector<std::string> PackAggregateValues(const std::vector<std::string> &val
 }
 
 std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const std::string &values, idx_t row_count) {
-	auto root_operation_id = bind_data.options.query_id + ":aggregate";
+	// Every group has operations of its own, also when a query has several aggregates.
+	static std::atomic<uint64_t> next_aggregate {1};
+	auto root_operation_id = bind_data.options.query_id + ":aggregate:" + std::to_string(next_aggregate++);
 	auto input_chars = CharacterCount(values);
 	if (input_chars <= bind_data.max_context_chars) {
 		auto options = bind_data.options;
@@ -6224,9 +6232,9 @@ void AiClassifyResultFunction(DataChunk &args, ExpressionState &state, Vector &r
 	for (auto &job : jobs) {
 		std::string metadata;
 		try {
-			auto config = duckdb_ai::ResolveProvider(job.options);
-			metadata = "{\"provider\":\"" + JsonEscapeSqlText(config.provider) + "\",\"model\":\"" +
-			           JsonEscapeSqlText(config.model) + "\",\"multi_label\":true";
+			auto model = AnsweringModel(job.options);
+			metadata = "{\"provider\":\"" + JsonEscapeSqlText(model.provider) + "\",\"model\":\"" +
+			           JsonEscapeSqlText(model.model) + "\",\"multi_label\":true";
 		} catch (...) {
 			metadata = R"({"stage":"configuration","multi_label":true)";
 		}
@@ -9850,6 +9858,7 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 			job.input = row.input;
 			job.parameter = JoinClassifierLabels(row.artifact->labels);
 			job.options = std::move(options);
+			job.options.answered_by = std::make_shared<duckdb_ai::ModelIdentity>();
 			job.fail_on_error = false;
 			fallback_row_indexes[job.row] = row_index;
 			fallback_jobs.push_back(std::move(job));
@@ -9874,8 +9883,8 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 	});
 	for (auto &job : fallback_jobs) {
 		auto &row = rows[fallback_row_indexes[job.row]];
-		auto config = duckdb_ai::ResolveProvider(job.options);
-		auto metadata = OptimizedClassifierMetadata(row, "fallback", row.local_error, config.provider, config.model);
+		auto model = AnsweringModel(job.options);
+		auto metadata = OptimizedClassifierMetadata(row, "fallback", row.local_error, model.provider, model.model);
 		if (job.exception) {
 			result.SetValue(job.row, AiOptimizedClassifierResultValue(result_type, "", true, 0, false,
 			                                                          job.error_message, metadata));

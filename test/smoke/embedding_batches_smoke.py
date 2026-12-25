@@ -20,7 +20,11 @@ def run(duckdb):
         def do_POST(self):
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             status = 200
-            if self.path == "/embeddings":
+            if self.path == "/api/embed":
+                texts = request["input"]
+                texts = texts if isinstance(texts, list) else [texts]
+                response = {"embeddings": [[len(text), 3] for text in texts], "prompt_eval_count": 4 * len(texts)}
+            elif self.path == "/embeddings":
                 texts = request["input"]
                 texts = texts if isinstance(texts, list) else [texts]
                 model = request["model"]
@@ -38,6 +42,8 @@ def run(duckdb):
                             for i, text in reversed(list(enumerate(texts)))
                         ]
                     }
+                    if model == "total":
+                        response["usage"] = {"total_tokens": 4 * len(texts)}
             else:
                 requests.append(("fallback", []))
                 response = {"choices": [{"message": {"content": "short"}}]}
@@ -54,6 +60,7 @@ def run(duckdb):
     url = f"http://127.0.0.1:{server.server_port}"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", "OPENAI_"))}
     env.update(DUCKDB_AGENT_MODE="0", DUCKDB_AI_ALLOWED_HOSTS="127.0.0.1", OPENAI_API_KEY="dummy", OPENAI_BASE_URL=url)
+    env["OLLAMA_BASE_URL"] = url
     setup = f"""
         SET threads = 1;
         SET duckdb_ai_provider = 'openai';
@@ -99,6 +106,19 @@ def run(duckdb):
         assert requests == [("first", ["a", "ccc"])], requests
         execute(query.replace(", on_error := 'null'", ""), error="context limit is 3")
         assert not requests, requests
+
+        # Ollama and some gateways report one token count, which is also the input that has a price.
+        for options in ("provider := 'ollama', model := 'mock'", "model := 'total'"):
+            row = execute(
+                f"""
+                CREATE TEMP TABLE results AS
+                SELECT ai_embed(t, {options}, cache := true, input_token_price_per_million := 1) AS v
+                FROM (VALUES ('a'), ('bb'), ('ccc')) s(t);
+                SELECT sum(prompt_tokens)::INT AS input, sum(total_tokens)::INT AS total,
+                       round(sum(estimated_cost_usd) * 1e6)::INT AS cost FROM ai_usage();
+            """
+            )[0]
+            assert row == {"input": 12, "total": 12, "cost": 12}, (options, row)
 
         # Interleaved model arguments must not turn a chunk into one HTTP request per row.
         rows = execute(

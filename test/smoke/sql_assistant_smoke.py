@@ -116,8 +116,10 @@ def main(duckdb):
     groups = "SELECT g, ai_agg('value ' || g, 'x'{}) AS v FROM range(48) t(i), (SELECT 1), LATERAL (SELECT i % 24 AS g) GROUP BY g"
     rows = run(
         f"SET threads = 1; SELECT count(*) AS n FROM ({groups.format('')}) WHERE v LIKE '%value ' || g || '%value ' || g || '%';"
+        "SELECT calls::INT AS calls, batch_count::INT AS batches FROM ai_usage_summary();"
     )
-    assert rows == [{"n": 24}] and len(requests) == 24 and 2 <= state["peak"] <= 8, (rows, state)
+    assert rows == [{"n": 24}, {"calls": 24, "batches": 24}], rows
+    assert len(requests) == 24 and 2 <= state["peak"] <= 8, state
     run(f"SET threads = 4; SELECT count(v) AS n FROM ({groups.format(', max_concurrent_requests := 1')});")
     assert state["peak"] == 1, state
     failing = """SELECT list(ai_v IS NULL ORDER BY g) AS failed FROM (

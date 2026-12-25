@@ -3156,6 +3156,20 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 	return embeddings;
 }
 
+//! Reads the token counts of an embedding response. An embedding only has input tokens, so a server can report one
+//! count: Ollama sends prompt_eval_count, and some gateways send only total_tokens.
+void ReadEmbeddingUsage(duckdb_yyjson::yyjson_val *root, int64_t &prompt_tokens, int64_t &total_tokens) {
+	prompt_tokens = FindYyjsonIntegerValue(root, "prompt_tokens");
+	total_tokens = FindYyjsonIntegerValue(root, "total_tokens");
+	if (prompt_tokens < 0) {
+		auto evaluated = YyjsonIntegerOrMissing(root, "prompt_eval_count");
+		prompt_tokens = evaluated < 0 ? total_tokens : evaluated;
+	}
+	if (total_tokens < 0) {
+		total_tokens = prompt_tokens;
+	}
+}
+
 std::vector<EmbeddingResult> ParseEmbeddingResults(const ProviderConfig &config, const HttpResponse &response,
                                                    idx_t expected_count) {
 	// Keep one document alive for all array and usage lookups, including scalar fallback.
@@ -3196,8 +3210,9 @@ std::vector<EmbeddingResult> ParseEmbeddingResults(const ProviderConfig &config,
 			throw IOException("AI provider embedding response contained an empty embedding");
 		}
 	}
-	auto prompt_tokens = FindYyjsonIntegerValue(root, "prompt_tokens");
-	auto total_tokens = FindYyjsonIntegerValue(root, "total_tokens");
+	int64_t prompt_tokens;
+	int64_t total_tokens;
+	ReadEmbeddingUsage(root, prompt_tokens, total_tokens);
 	std::vector<EmbeddingResult> results;
 	results.reserve(values.size());
 	auto distribute_tokens = [&](int64_t tokens, idx_t index) {
@@ -3939,12 +3954,8 @@ void SpendReservation::Complete(const ProviderConfig &config, const HttpResponse
 			std::string error;
 			auto doc = ReadYyjsonDocument(response.body, error);
 			auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
-			auto usage = YyjsonObjectGet(root, "usage");
 			EmbeddingResult result {};
-			result.prompt_tokens = YyjsonIntegerOrMissing(usage, "prompt_tokens");
-			if (result.prompt_tokens < 0) {
-				result.prompt_tokens = YyjsonIntegerOrMissing(usage, "total_tokens");
-			}
+			ReadEmbeddingUsage(root, result.prompt_tokens, result.total_tokens);
 			Settle(EstimateEmbeddingCostUsd(config, pricing, result));
 		} else {
 			auto result = ParseCompletionResult(config, response, IsDecisionProtocol(config.protocol));
