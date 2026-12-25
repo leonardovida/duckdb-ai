@@ -174,8 +174,22 @@ void AddTableColumns(vector<LogicalType> &return_types, vector<Identifier> &name
 	}
 }
 
+//! The prompt decides what the answers of these functions look like. The others ask for a label, a number, SQL or plain
+//! text themselves.
+bool UsesSessionResponseFormat(const std::string &function_name) {
+	return function_name == "ai_complete" || function_name == "ai_try_complete" ||
+	       function_name == "ai_complete_json" || function_name == "ai_completion_request_json" ||
+	       function_name == "ai_chat" || function_name == "ai_chat_stream" || function_name == "ai_chat_start" ||
+	       function_name == "ai_agg";
+}
+
+//! Names the function of a call whose options hold the settings of the session, before its own options are applied.
 void StampProviderFunction(duckdb_ai::CompletionOptions &options, const std::string &function_name) {
 	options.function_name = function_name;
+	if (!UsesSessionResponseFormat(function_name)) {
+		options.response_format.clear();
+		options.response_schema.clear();
+	}
 	if (options.query_id.empty()) {
 		options.query_id = "duckdb_ai_query_" + std::to_string(NEXT_QUERY_ID.fetch_add(1));
 	}
@@ -1807,12 +1821,17 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 				duckdb_ai::ApplyModelProfileOptions(options);
 			}
 			std::string credential;
-			if (!TryReadSecretString(model_secret, "credential", credential)) {
+			if (!TryReadSecretString(model_secret, "credential", credential) && !options.base_url.empty()) {
+				// A server of its own. The key of the provider's secret belongs to another endpoint.
 				options.secret_name.clear();
 				return;
 			}
 			options.secret_name = credential;
+			explicit_secret = !credential.empty();
 		}
+	}
+	auto provider = duckdb_ai::NormalizeProviderName(duckdb_ai::RequestedProvider(options.provider));
+	if (explicit_secret) {
 		secret_entry = secret_manager.GetSecretByName(transaction, options.secret_name);
 		if (!secret_entry || !secret_entry->secret) {
 			throw InvalidInputException("AI secret \"%s\" was not found", options.secret_name);
@@ -1821,9 +1840,7 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 			throw InvalidInputException("AI secret \"%s\" must have TYPE duckdb_ai", options.secret_name);
 		}
 	} else {
-		auto lookup_path =
-		    options.provider.empty() ? std::string() : duckdb_ai::NormalizeProviderName(options.provider);
-		auto secret_match = secret_manager.LookupSecret(transaction, lookup_path, "duckdb_ai");
+		auto secret_match = secret_manager.LookupSecret(transaction, provider, "duckdb_ai");
 		if (!secret_match.HasMatch()) {
 			return;
 		}
@@ -1834,8 +1851,11 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 	std::string secret_provider;
 	TryReadSecretString(secret, "provider", secret_provider);
 	secret_provider = duckdb_ai::NormalizeProviderName(secret_provider);
-	auto options_provider = duckdb_ai::NormalizeProviderName(options.provider);
-	if (!secret_provider.empty() && !options.provider.empty() && secret_provider != options_provider) {
+	if (explicit_secret && options.provider.empty()) {
+		// A named secret also chooses the provider, unless the call or the session does.
+		provider = secret_provider;
+	}
+	if (!secret_provider.empty() && secret_provider != provider) {
 		if (explicit_secret) {
 			throw InvalidInputException("AI secret \"%s\" is for provider \"%s\" but query uses provider \"%s\"",
 			                            options.secret_name, secret_provider, options.provider);
@@ -1847,11 +1867,10 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 	}
 	// Chat providers switch to a separate decision API for ai_decide, so a chat model stored in their secret
 	// does not apply. TypeSafe and systemone secrets name decision models.
-	auto resolved_provider = duckdb_ai::NormalizeProviderName(options.provider);
 	bool decision_on_chat_provider =
 	    (options.function_name == "ai_decide" || options.function_name == "ai_jev" ||
 	     options.function_name == "ai_decision_request_json" || options.function_name == "ai_decision_plan") &&
-	    resolved_provider != "typesafe" && resolved_provider != "systemone";
+	    provider != "typesafe" && provider != "systemone";
 	if (options.model.empty() && !decision_on_chat_provider) {
 		TryReadSecretString(secret, "model", options.model);
 	}
@@ -11342,8 +11361,11 @@ void RegisterSettingsForPrefix(DBConfig &config, const std::string &prefix) {
 	           "Send provider-side prompt caching hints (OpenAI, Anthropic, xAI) for repeated prompt prefixes",
 	           LogicalType::BOOLEAN, Value(LogicalType::BOOLEAN));
 	AddSetting(config, prefix + "_response_format",
-	           "Default completion response format: text, json_object or json_schema", LogicalType::VARCHAR, Value(""));
-	AddSetting(config, prefix + "_response_schema", "Default JSON Schema for structured completion responses",
+	           "Default response format of ai_complete, ai_complete_json, ai_chat and ai_agg: text, json_object or "
+	           "json_schema",
+	           LogicalType::VARCHAR, Value(""));
+	AddSetting(config, prefix + "_response_schema",
+	           "Default JSON Schema for the answers of ai_complete, ai_complete_json, ai_chat and ai_agg",
 	           LogicalType::VARCHAR, Value(""));
 	AddSetting(config, prefix + "_timeout_seconds",
 	           "Timeout for each provider request in seconds; 0 uses the extension default", LogicalType::BIGINT,
@@ -11994,7 +12016,7 @@ EnrichRoute ResolveEnrichRoute(ClientContext &context, const string &function,
 	}
 	CompletionOptions options;
 	ApplySettings(context, options, kind);
-	options.function_name = function;
+	StampProviderFunction(options, function);
 	options.client_context = &context;
 	if (function == "ai_decide" || function == "ai_jev") {
 		// Decision models ignore the session's chat model and endpoint.
