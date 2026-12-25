@@ -3044,7 +3044,7 @@ Aggregate functions also accept:
 | `max_context_chars` | `BIGINT` | Maximum grouped text sent to the model in one request, in Unicode characters. |
 | `overflow_policy` | `VARCHAR` | `hierarchical` (default) recursively reduces every input, while `error` rejects groups that exceed `max_context_chars`. |
 
-Classification functions also accept:
+`ai_classify()`, `ai_classify_labels()` and `ai_classify_result()` also accept:
 
 | Option | Type | Description |
 | --- | --- | --- |
@@ -3052,7 +3052,7 @@ Classification functions also accept:
 | `instructions` | `VARCHAR` | Constant global classification rules. |
 | `examples` | `VARCHAR` | Constant few-shot examples, commonly encoded as JSON. |
 
-`ai_build_classifier()` additionally accepts `optimization := 'minimize_cost'`,
+`ai_build_classifier()` accepts `optimization := 'minimize_cost'`,
 `sample_size`, `quality_threshold`, `confidence_margin`, `embedding_model`,
 `embedding_provider`, and `embedding_profile`. `ai_classify_optimized()` accepts
 `fallback_profile` plus completion options for the uncertain-row fallback. In both

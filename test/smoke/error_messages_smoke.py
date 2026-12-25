@@ -84,6 +84,12 @@ def check_errors(duckdb, url):
     expect(text, 'Unsupported AI provider "opnai"', '"openai"')
     text = query(duckdb, "SELECT ai_classify('hi', ['a', 'b'], instruction := 'x');", ok=False)
     expect(text, 'Unsupported AI option "instruction" for ai_classify', 'Did you mean: "instructions"')
+    text = query(duckdb, "SELECT ai_build_classifier('hi', ['a', 'b'], quality_treshold := 0.5);", ok=False)
+    expect(
+        text, 'Unsupported AI option "quality_treshold" for ai_build_classifier.', 'Did you mean: "quality_threshold"'
+    )
+    text = query(duckdb, "SELECT ai_classify_optimized('hi', '{}', fallback_profil := 'x');", ok=False)
+    expect(text, 'option "fallback_profil" for ai_classify_optimized.', 'Did you mean: "fallback_profile"')
     text = query(duckdb, "SELECT ai_embed('hi', temperature := 0);", ok=False)
     expect(text, 'Unsupported AI option "temperature" for ai_embed')
     assert "system_prompt" not in text, text

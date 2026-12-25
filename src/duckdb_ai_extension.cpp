@@ -931,6 +931,13 @@ std::vector<std::string> FunctionOnlyOptions(const std::string &function_name) {
 	if (function_name == "ai_complete") {
 		return {"eval", "eval_run"};
 	}
+	if (function_name == "ai_build_classifier") {
+		return {"optimization",    "sample_size",        "quality_threshold", "confidence_margin",
+		        "embedding_model", "embedding_provider", "embedding_profile"};
+	}
+	if (function_name == "ai_classify_optimized") {
+		return {"fallback_profile"};
+	}
 	return {};
 }
 
@@ -7421,7 +7428,7 @@ unique_ptr<FunctionData> ClassifierBuildBind(ClientContext &context, BoundAggreg
 	auto bind_data = make_uniq<ClassifierBuildBindData>();
 	ApplySettings(context, bind_data->label_options, AiModelSettingKind::TASK);
 	ApplySettings(context, bind_data->embedding_options, AiModelSettingKind::EMBEDDING);
-	StampProviderFunction(bind_data->label_options, "ai_build_classifier_label");
+	StampProviderFunction(bind_data->label_options, FunctionName(function));
 	StampProviderFunction(bind_data->embedding_options, "ai_build_classifier_embed");
 	duckdb_ai::AttachProviderRuntimeState(bind_data->label_options, context);
 	duckdb_ai::AttachProviderRuntimeState(bind_data->embedding_options, context);
@@ -7472,6 +7479,8 @@ unique_ptr<FunctionData> ClassifierBuildBind(ClientContext &context, BoundAggreg
 			}
 		}
 	}
+	// ai_usage() tells the 2 kinds of requests apart.
+	bind_data->label_options.function_name = "ai_build_classifier_label";
 	ApplyAiProviderSecret(context, bind_data->label_options);
 	ApplyAiProviderSecret(context, bind_data->embedding_options);
 	function.SetReturnType(LogicalType::VARCHAR);
@@ -10957,7 +10966,7 @@ unique_ptr<FunctionData> AiOptimizedClassifierBind(ClientContext &context, Bound
 	auto bind_data = make_uniq<OptimizedClassifierBindData>();
 	ApplySettings(context, bind_data->fallback_options, AiModelSettingKind::TASK);
 	ApplySettings(context, bind_data->embedding_options, AiModelSettingKind::EMBEDDING);
-	StampProviderFunction(bind_data->fallback_options, "ai_classify_optimized_fallback");
+	StampProviderFunction(bind_data->fallback_options, FunctionName(bound_function));
 	bind_data->embedding_options.query_id = bind_data->fallback_options.query_id + ":embed";
 	StampProviderFunction(bind_data->embedding_options, "ai_classify_optimized_embed");
 	duckdb_ai::AttachProviderRuntimeState(bind_data->fallback_options, context);
@@ -10971,15 +10980,12 @@ unique_ptr<FunctionData> AiOptimizedClassifierBind(ClientContext &context, Bound
 			bind_data->fallback_options.secret_name = EvaluateConstantString(context, *arguments[i], alias);
 			continue;
 		}
-		LogicalType option_type;
-		if (!TryGetOptionType(alias, option_type)) {
-			throw BinderException("Unsupported ai_classify_optimized option \"%s\"", alias);
-		}
 		ApplyNamedOption(context, bind_data->fallback_options, *arguments[i], alias);
 		if (AppliesToClassifierEmbeddings(alias)) {
 			ApplyNamedOption(context, bind_data->embedding_options, *arguments[i], alias);
 		}
 	}
+	bind_data->fallback_options.function_name = "ai_classify_optimized_fallback";
 	bind_data->fallback_options.on_error = "capture";
 	bind_data->fallback_options.fail_on_error = false;
 	ApplyAiProviderSecret(context, bind_data->fallback_options);
@@ -12681,14 +12687,14 @@ public:
 		return true;
 	}
 
-	std::string Identifier() {
+	std::string Identifier(const char *expected = "identifier") {
 		if (AtEnd()) {
-			throw ParserException("Expected an external model identifier");
+			throw ParserException("Expected an external model %s", expected);
 		}
 		auto &token = tokens[position];
 		if (token.type == TokenType::STRING_LITERAL || token.type == TokenType::NUMBER_LITERAL ||
 		    token.type == TokenType::OPERATOR) {
-			throw ParserException("Expected an external model identifier");
+			throw ParserException("Expected an external model %s", expected);
 		}
 		position++;
 		return IsQuotedIdentifier(token.text) ? Unquote(token.text) : token.text;
@@ -12816,7 +12822,7 @@ public:
 				return ParseError("CREATE EXTERNAL MODEL requires WITH (...)");
 			}
 			while (true) {
-				auto key = LowerAscii(scanner.Identifier());
+				auto key = LowerAscii(scanner.Identifier("option"));
 				if (!scanner.Consume("=")) {
 					return ParseError("Expected '=' after external model option " + key);
 				}
@@ -12837,6 +12843,10 @@ public:
 				}
 				if (!scanner.Consume(",")) {
 					return ParseError("Expected ',' or ')' in external model options");
+				}
+				// DuckDB allows a comma behind the last entry of a list.
+				if (scanner.Consume(")")) {
+					break;
 				}
 			}
 			auto consumed = scanner.Finish();
