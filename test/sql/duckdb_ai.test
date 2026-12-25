@@ -1061,6 +1061,17 @@ SELECT sql IS NULL FROM ai_fix_sql('SEELECT 42', mode := 'query', error := 'Pars
 ----
 true
 
+# Only query mode has fix_attempts, so it selects this mode. The error can also be the second argument.
+query I
+SELECT sql IS NULL FROM ai_fix_sql('SEELECT 42', error := 'Parser Error', fix_attempts := 1, provider := 'not-a-provider', fail_on_error := false);
+----
+true
+
+query I
+SELECT sql IS NULL FROM ai_fix_sql('SEELECT 42', 'Parser Error', mode := 'query', provider := 'not-a-provider', fail_on_error := false);
+----
+true
+
 statement error
 SELECT * FROM ai_fix_sql('SEELECT 42', mode := 'line', error := 'some error', fix_attempts := 1, provider := 'not-a-provider', fail_on_error := false);
 ----

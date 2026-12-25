@@ -1524,7 +1524,7 @@ without an explicit `mode` selects line mode for backward compatibility, so
 combine it with `mode := 'query'` for full-query rewrites. Query mode also
 accepts `fix_attempts := N` (0 to 5, default 0) to verify the corrected SQL
 binds against the current catalog and re-correct with the bind error for up to
-`N` rounds.
+`N` rounds. `fix_attempts` without an explicit `mode` selects query mode.
 
 Example:
 
@@ -2449,7 +2449,8 @@ Example:
 CREATE OR REPLACE SECRET azure_ai (
     TYPE duckdb_ai,
     AI_PROVIDER 'azure',
-    API_KEY '...'
+    API_KEY '...',
+    BASE_URL 'https://my-resource.openai.azure.com/openai/v1'
 );
 
 CREATE OR REPLACE EXTERNAL MODEL support_model
@@ -2466,6 +2467,10 @@ WITH (
 SELECT ai_complete('Summarize this ticket.', profile := 'support_model');
 SELECT * FROM ai_models();
 ```
+
+The key is only sent to the scheme, host and port in the `BASE_URL` of its
+secret, or to the built-in endpoint of the provider. A `location` on another
+host fails before a request is sent.
 
 Quote option values. An unquoted value is read up to the next `,` or `)` with
 its whitespace removed, so `model = gpt-4o-mini` works but a value containing
@@ -2741,7 +2746,7 @@ SQL assistant table functions also accept:
 | `sample_rows` | `BIGINT` | Include up to 100 sample rows per local table. |
 | `dbt_manifest` | `ANY` | dbt `semantic_manifest.json` content, supplied as JSON text or a nested DuckDB value. Requires `include_tables`; only matching semantic models and their metrics are rendered. `dbt_manifest_json` is an alias. |
 | `mode` | `VARCHAR` | `ai_fix_sql` only. `query` or `full` rewrites the full query; `line` rewrites one error line. |
-| `error` | `VARCHAR` | `ai_fix_sql` only. Error text included in the correction prompt; in line mode it also identifies the target line. Without an explicit `mode`, passing `error` selects line mode. |
+| `error` | `VARCHAR` | `ai_fix_sql` only. Error text included in the correction prompt; in line mode it also identifies the target line. Without an explicit `mode`, passing `error` without `fix_attempts` selects line mode. |
 | `fix_attempts` | `BIGINT` | `ai_sql`, `ai_query_data`, and `ai_fix_sql` query mode. Number of bind-verified self-correction rounds from 0 to 5. Default 0 keeps single-shot behavior. |
 
 Aggregate functions also accept:

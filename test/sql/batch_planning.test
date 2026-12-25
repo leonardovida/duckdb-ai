@@ -91,6 +91,21 @@ FROM (SELECT ai_evaluate_binary(label, p, 0.8) m FROM (VALUES (true, 0.8), (fals
 ----
 1.0	1.0	1.0
 
+# The threshold can be a parameter of a prepared statement.
+statement ok
+PREPARE evaluate AS SELECT m.accuracy
+FROM (SELECT ai_evaluate_binary(label, p, $1) m FROM (VALUES (true, 0.8), (false, 0.6)) t(label,p));
+
+query I
+EXECUTE evaluate(0.8);
+----
+1.0
+
+query I
+EXECUTE evaluate(0.5);
+----
+0.5
+
 query IIII
 SELECT m.labelled, m.answered, m.coverage, m.brier_score
 FROM (SELECT ai_evaluate_binary(true, NULL) m FROM range(3));
