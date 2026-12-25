@@ -211,6 +211,9 @@ def run(duckdb_path):
         macros = (
             "CREATE MACRO band(score) AS CASE WHEN score > 8 THEN 'high' WHEN score > 5 THEN 'medium' ELSE 'low' END; "
             "CREATE MACRO ask(prompt) AS trim(ai_complete(prompt)); "
+            "CREATE MACRO twice(answer) AS answer::VARCHAR || answer::VARCHAR; "
+            "CREATE MACRO laugh() AS ask('a joke'); "
+            "CREATE MACRO laughs() AS laugh()::VARCHAR || laugh()::VARCHAR; "
         )
         record = """ai_extract_record('new ' || body, '{"type": "object", "properties":
             {"first": {"type": "integer"}, "second": {"type": "integer"}}, "required": ["first", "second"]}')"""
@@ -230,10 +233,12 @@ def run(duckdb_path):
             ("SELECT band(length(ai_complete(body))), count(*) FROM tickets GROUP BY 1", 40),
             ("SELECT team, max(band(length(ask(body)))) AS best FROM tickets GROUP BY team HAVING best <> 'low'", 40),
             ("SELECT id FROM tickets WHERE ai_complete(body) > 'a' AND ai_complete(body) < 'z'", 40),
+            ("SELECT twice(ask(body)) FROM tickets", 40),
             # These have several calls.
             ("SELECT NULLIF(ai_complete(body), 'none'), NULLIF(ai_complete(body), 'none') FROM tickets", 80),
             ("SELECT ask(body), ask(body) FROM tickets", 80),
             ("SELECT ask('a joke') || ask('a joke')", 2),
+            ("SELECT laughs()", 2),
         ):
             calls.clear()
             rows = query(f"{tickets}{macros}{select};")
@@ -251,6 +256,13 @@ def run(duckdb_path):
             calls.clear()
             assert len(query("FROM bands; SELECT NULLIF(ask(body), 'none') FROM tickets;", database)) == 40
             assert len(calls) == 80, len(calls)
+            # Another macro can have a function at the position of each call.
+            other = "CREATE MACRO pairs(a) AS trim(a) || trim(a);"
+            query(other, database)
+            select = "SELECT 1,".ljust(other.index("trim")) + "laugh(),".ljust(len("trim(a) || ")) + "laugh();"
+            calls.clear()
+            query(select, database)
+            assert len(calls) == 2, (select, len(calls))
 
         # The cookbook runs as published; reruns only retry what is missing.
         cookbook = (ROOT / "docs/cookbooks/chain-ai-steps.md").read_text()

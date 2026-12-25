@@ -16,6 +16,8 @@
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
+#include "duckdb/parser/expression/cast_expression.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -544,61 +546,57 @@ public:
 	}
 
 private:
-	//! An expression around a call.
-	struct Parent {
+	//! An expression, and which of its children comes next in a path.
+	struct Step {
 		reference<const Expression> expression;
-		//! Which of its children has the call.
 		idx_t child_index;
 	};
-
-	struct Call {
-		reference<const Expression> expression;
-		//! From the outside in.
-		vector<Parent> parents;
-	};
+	//! A call and the expressions around it, from the outside in.
+	using Path = vector<Step>;
 
 	void Replace(unique_ptr<Expression> &expression) {
-		if (IsModelCall(*expression)) {
-			for (auto &call : calls) {
-				if (IsCopy(*expression, call)) {
-					expression = call.expression.get().Copy();
-					return;
-				}
-			}
-			calls.push_back({*expression, parents});
+		path.push_back({*expression, 0});
+		auto call = IsModelCall(*expression) ? FindOriginal() : nullptr;
+		if (call) {
+			expression = call->Copy();
+		} else {
+			ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
+				Replace(child);
+				path.back().child_index++;
+			});
 		}
-		parents.push_back({*expression, 0});
-		ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
-			Replace(child);
-			parents.back().child_index++;
-		});
-		parents.pop_back();
+		path.pop_back();
+	}
+
+	//! Returns the earlier call that the current one is a copy of.
+	optional_ptr<const Expression> FindOriginal() {
+		for (auto &call : calls) {
+			if (IsCopy(call)) {
+				return call.back().expression.get();
+			}
+		}
+		calls.push_back(path);
+		return nullptr;
 	}
 
 	//! Returns whether the current call and an earlier one come from one call. All their parts then have the same
-	//! position in the query, except where a macro has the call.
-	bool IsCopy(const Expression &expression, const Call &call) const {
-		auto &other = call.expression.get();
+	//! position in the query, except where a macro uses its argument twice.
+	bool IsCopy(const Path &call) {
+		auto &expression = path.back().expression.get();
+		auto &other = call.back().expression.get();
 		if (!expression.HasQueryLocation() || !expression.Equals(other) || !HaveSameParts(expression, other)) {
 			return false;
 		}
-		if (!HaveSameLocation(expression, other)) {
-			// A cast that changes nothing leaves its position, as in array_to_string().
-			return AreInOneMacro(expression, other, "");
-		}
-		for (idx_t i = 1; i <= MinValue(call.parents.size(), parents.size()); i++) {
-			auto &left = parents[parents.size() - i];
-			auto &right = call.parents[call.parents.size() - i];
-			auto name = FunctionName(left.expression);
+		for (idx_t i = 1; i <= MinValue(call.size(), path.size()); i++) {
+			auto &left = path[path.size() - i];
+			auto &right = call[call.size() - i];
 			if (RefersToSameObject(left.expression, right.expression) || left.child_index != right.child_index ||
 			    left.expression.get().GetExpressionType() != right.expression.get().GetExpressionType() ||
-			    name != FunctionName(right.expression)) {
+			    FunctionName(left.expression) != FunctionName(right.expression)) {
 				return true;
 			}
 			if (!HaveSameLocation(left.expression, right.expression)) {
-				// The outermost function of a macro has the position of the macro's call: joke() || joke() has two
-				// calls.
-				return AreInOneMacro(left.expression, right.expression, name);
+				return AreInOneMacro(path, path.size() - i, call, call.size() - i);
 			}
 		}
 		return true;
@@ -623,25 +621,28 @@ private:
 	}
 
 	static string FunctionName(const Expression &expression) {
-		return expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION
-		           ? expression.Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName()
-		           : "";
+		switch (expression.GetExpressionClass()) {
+		case ExpressionClass::BOUND_AGGREGATE:
+			return expression.Cast<BoundAggregateExpression>().Function().GetName().GetIdentifierName();
+		case ExpressionClass::BOUND_FUNCTION:
+			return expression.Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName();
+		default:
+			return "";
+		}
 	}
 
-	//! Returns whether a macro has the positions of both expressions, and no calls of other functions there. It then
-	//! uses an argument twice, such as CASE WHEN x > 0.8 THEN 'high' WHEN x > 0.5 THEN 'medium' END.
-	bool AreInOneMacro(const Expression &left, const Expression &right, const string &function_name) const {
-		bool has_left = false;
-		bool has_right = false;
-		std::function<void(const ParsedExpression &)> visit = [&](const ParsedExpression &part) {
-			if (part.GetExpressionClass() != ExpressionClass::FUNCTION ||
-			    part.Cast<FunctionExpression>().FunctionName() == function_name) {
-				has_left = has_left || part.GetQueryLocation() == left.GetQueryLocation();
-				has_right = has_right || part.GetQueryLocation() == right.GetQueryLocation();
-			}
-			ParsedExpressionIterator::EnumerateChildren(part, visit);
-		};
-		bool result = false;
+	//! Returns whether a macro has parts with the positions of both expressions. It then uses an argument twice, such
+	//! as CASE WHEN x > 0.8 THEN 'high' WHEN x > 0.5 THEN 'medium' END.
+	bool AreInOneMacro(const Path &left, idx_t left_index, const Path &right, idx_t right_index) {
+		if (macros.empty()) {
+			FindMacros();
+		}
+		return std::any_of(macros.begin(), macros.end(), [&](const ParsedExpression &body) {
+			return HasPart(body, left, left_index) && HasPart(body, right, right_index);
+		});
+	}
+
+	void FindMacros() {
 		for (auto &database : DatabaseManager::Get(context).GetDatabases(context)) {
 			auto &catalog = database->GetCatalog();
 			if (!catalog.IsDuckCatalog()) {
@@ -653,22 +654,72 @@ private:
 						return;
 					}
 					for (auto &macro : entry.Cast<ScalarMacroCatalogEntry>().macros) {
-						has_left = false;
-						has_right = false;
-						visit(*macro->Cast<ScalarMacroFunction>().expression);
-						result = result || (has_left && has_right);
+						macros.push_back(*macro->Cast<ScalarMacroFunction>().expression);
 					}
 				});
 			});
 		}
+	}
+
+	//! Returns whether the body of a macro has the expression at this index of a path. The outermost part of the body
+	//! has the position of the macro's call instead of its own, and is in another operator if it has aggregates.
+	static bool HasPart(const ParsedExpression &body, const Path &path, idx_t index) {
+		bool has_body = path[0].expression.get().GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE;
+		for (idx_t i = 0; i < index; i++) {
+			auto &around = path[i].expression.get();
+			has_body = has_body || (CanBe(body, around, false) && body.GetQueryLocation() != around.GetQueryLocation());
+		}
+		return has_body && HasPartBelow(body, path, index);
+	}
+
+	//! Looks for the expression in the parts below one. The parts on the way there are around the expression too.
+	static bool HasPartBelow(const ParsedExpression &part, const Path &path, idx_t index) {
+		bool result = false;
+		ParsedExpressionIterator::EnumerateChildren(part, [&](const ParsedExpression &child) {
+			auto &expression = path[index].expression.get();
+			result = result || (child.GetQueryLocation() == expression.GetQueryLocation() &&
+			                    CanBe(child, expression, index + 1 == path.size()));
+			for (idx_t i = 0; i < index && !result; i++) {
+				auto &around = path[i].expression.get();
+				// Aggregates have no position.
+				if (around.HasQueryLocation() ? child.GetQueryLocation() == around.GetQueryLocation()
+				                              : CanBe(child, around, false)) {
+					result = HasPartBelow(child, path, index);
+				}
+			}
+		});
 		return result;
+	}
+
+	//! Returns whether DuckDB can have bound the expression from this part of a macro.
+	static bool CanBe(const ParsedExpression &part, const Expression &expression, bool is_model_call) {
+		switch (part.GetExpressionClass()) {
+		case ExpressionClass::FUNCTION:
+			// A macro with two model calls gets two answers.
+			return !is_model_call && part.Cast<FunctionExpression>().FunctionName() == FunctionName(expression);
+		case ExpressionClass::CASE:
+		case ExpressionClass::COMPARISON:
+			return part.GetExpressionType() == expression.GetExpressionType();
+		case ExpressionClass::CAST: {
+			// A cast that changes nothing leaves its position on the expression below, as in array_to_string().
+			auto &child = part.Cast<CastExpression>().Child();
+			return child.GetExpressionClass() == ExpressionClass::COLUMN_REF || CanBe(child, expression, is_model_call);
+		}
+		case ExpressionClass::COLUMN_REF:
+			// A field of a record, such as person.name.
+			return part.Cast<ColumnRefExpression>().IsQualified();
+		default:
+			return part.GetExpressionClass() != ExpressionClass::CONSTANT;
+		}
 	}
 
 	ClientContext &context;
 	//! The calls of an operator, without copies.
-	vector<Call> calls;
-	//! The expressions around the current one.
-	vector<Parent> parents;
+	vector<Path> calls;
+	//! The current expression and the ones around it.
+	Path path;
+	//! The bodies of all scalar macros, once they are needed.
+	vector<reference<const ParsedExpression>> macros;
 };
 
 //! Lets the copies of a model call share one answer. NULLIF(ai_complete(body), 'x') has two, and
