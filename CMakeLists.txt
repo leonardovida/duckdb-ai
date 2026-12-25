@@ -25,6 +25,7 @@ set(EXTENSION_SOURCES
     src/duckdb_ai_provider_catalog.cpp
     src/duckdb_ai_model_prices.cpp
     src/duckdb_ai_json.cpp
+    src/duckdb_ai_response_schema.cpp
     src/duckdb_ai_evals.cpp
     src/duckdb_ai_enrich.cpp
     src/duckdb_ai_background.cpp

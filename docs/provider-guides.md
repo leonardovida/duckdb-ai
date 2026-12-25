@@ -162,6 +162,29 @@ SELECT ai_complete('Explain columnar storage.', provider := 'mimo',
   request_options := '{"thinking":{"type":"disabled"}}', max_tokens := 256);
 ```
 
+## Response schemas
+
+Providers support different parts of JSON Schema and answer the rest with HTTP
+400. The extension adapts `response_schema` to the provider:
+
+- An object that lists `properties` gets `"additionalProperties": false` where
+  the provider requires it, for example OpenAI, Azure and Claude.
+- OpenAI and compatible APIs guarantee the format of a reply (`"strict": true`)
+  only when `required` lists every property. With an optional property, the
+  extension sends `"strict": false`, and the model follows the schema without a
+  guarantee. To get the guarantee, require the property and allow `null`:
+  `{"type": ["string", "null"]}`.
+- A limit that the provider does not support, such as `minimum` and `maxItems`
+  for Claude, moves to the `description`, where the model still reads it.
+- DeepSeek, MiMo, SiliconFlow and Z.ai have no parameter for a schema, and
+  MiniMax has one for `MiniMax-Text-01` only. They get the schema in the system
+  prompt.
+
+`ai_complete_json`, `ai_complete_record` and `ai_extract_record` check every
+reply against the schema as you wrote it.
+[`ai_completion_request_json`](functions.md#ai_completion_request_jsonprompt-model-provider)
+shows what a provider receives.
+
 ## Decision models
 
 Decision models answer typed questions about an input with probabilities
@@ -505,6 +528,11 @@ If your Azure deployment names differ from the model names above, use the
 deployment name in `MODEL` or `model := ...`.
 The default deployment name is `gpt-5.6-luna`, because Azure no longer offers
 `gpt-4o` to new deployments.
+
+`max_tokens` goes out as `max_completion_tokens`, which reasoning models require.
+A `BASE_URL` with an `api-version` from before September 2024 gets the older
+`max_tokens`. For a deployment with the name of a GPT-6 model, the extension omits
+`temperature`, as it does for OpenAI.
 
 ## Claude / Anthropic
 
@@ -1708,8 +1736,8 @@ Set `LLAMACPP_BASE_URL` for a non-default host or port, and `LLAMACPP_API_KEY`
 when the server runs with `--api-key`. Embedding calls require starting
 `llama-server` with `--embeddings`.
 
-`response_schema := ...` uses llama.cpp's direct `response_format.schema`
-request shape so `llama-server` can enforce the supplied JSON Schema.
+`llama-server` enforces `response_schema := ...`: it turns the JSON Schema into a
+grammar for the reply.
 
 For throughput, start `llama-server` with parallel slots (for example
 `--parallel 4`) and match `max_concurrent_requests` so DuckDB keeps every slot
