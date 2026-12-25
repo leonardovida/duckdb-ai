@@ -419,7 +419,7 @@ def run(duckdb_path):
             )
             expected = [
                 ("cut", None, "max_tokens was reached"),
-                ("declined", None, "refusal instead of completion text: I cannot help"),
+                ("declined", None, "declined to answer (refusal: I cannot help)"),
                 ("fine", "answer:fine", None),
                 ("no-body", None, "no response body"),
                 ("tag", "The closing tag is </think>.", None),

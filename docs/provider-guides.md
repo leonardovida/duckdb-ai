@@ -496,6 +496,10 @@ to GPT-6 and GPT-5.6 requests above 272,000 input tokens. Regional,
 Batch/Flex/Fast, and hosted-tool charges require separate accounting. See
 [`ai_model_prices()`](functions.md#ai_model_prices) for the catalog rates.
 
+A model can decline a request in its own words. The call then fails with
+`AI provider declined to answer (refusal: ...)`, and the tokens still appear in
+`ai_usage()`.
+
 ## Azure OpenAI
 
 Use your Azure OpenAI resource URL and deployment name. The extension appends

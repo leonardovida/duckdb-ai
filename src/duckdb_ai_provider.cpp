@@ -3742,6 +3742,13 @@ std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjs
 		auto message = YyjsonObjectGet(choice, "message");
 		auto content = YyjsonObjectGet(message, "content");
 		YyjsonDirectString(choice, "finish_reason", reason);
+		// OpenAI's models decline in their own words, in place of the content.
+		std::string refusal;
+		std::string text;
+		if (YyjsonDirectString(message, "refusal", refusal) && !refusal.empty() &&
+		    (!ExtractMessageContentText(message, text) || text.empty())) {
+			return "refusal: " + TruncateErrorBody(refusal);
+		}
 		// vLLM sends null content when the model never ended its reasoning.
 		std::string reasoning;
 		if (reason == "stop" && content && duckdb_yyjson::yyjson_is_null(content) &&
@@ -3801,8 +3808,8 @@ std::string IncompleteAnswerError(const std::string &reason) {
 		return "AI provider response stopped for a tool (" + reason +
 		       ") before the answer was complete; use ai_provider_call to run tools and continue the conversation";
 	}
-	// Gemini adds a detail, as in "content_filter: SAFETY". Z.AI reports "sensitive".
-	if (reason == "refusal" || reason == "sensitive" || StartsWith(reason, "content_filter")) {
+	// Gemini and OpenAI add a detail, as in "content_filter: SAFETY". Z.AI reports "sensitive".
+	if (StartsWith(reason, "refusal") || reason == "sensitive" || StartsWith(reason, "content_filter")) {
 		return "AI provider declined to answer (" + reason + "); change the prompt or use another model";
 	}
 	if (reason == "schema_enforcement_failed") {
@@ -3865,9 +3872,6 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 		auto message = YyjsonObjectGet(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "message");
 		if (ExtractMessageContentText(message, value)) {
 			return value;
-		}
-		if (YyjsonDirectString(message, "refusal", value)) {
-			throw IOException("AI provider response contained a refusal instead of completion text: %s", value);
 		}
 		if (FindYyjsonStringField(UnusualAnswer(config, root), "content", value)) {
 			return value;
