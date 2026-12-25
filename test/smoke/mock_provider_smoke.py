@@ -291,7 +291,7 @@ class MockProviderHandler(BaseHTTPRequestHandler):
             self._send_json(payload)
             return
 
-        if self.path == "/messages":
+        if self.path == "/v1/messages":
             self.claude_api_keys.append(self.headers.get("x-api-key"))
             self.claude_versions.append(self.headers.get("anthropic-version"))
             self.claude_requests.append(json.loads(body))

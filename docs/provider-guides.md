@@ -59,10 +59,10 @@ particular region. NULL prices mean the extension has no applicable rate.
 
 | Provider | Protocol | Default model | Credentials | Base URL behavior |
 | --- | --- | --- | --- | --- |
-| [`ollama`](#ollama) | Ollama chat and embeddings | `llama3.2`; embeddings use `nomic-embed-text` | Optional `OLLAMA_API_KEY` | Defaults to `http://localhost:11434`; `OLLAMA_HOST` overrides it. |
+| [`ollama`](#ollama) | Ollama chat and embeddings | `llama3.2`; embeddings use `nomic-embed-text` | Optional `OLLAMA_API_KEY` | Defaults to `http://localhost:11434`; `OLLAMA_HOST` overrides it. An ending of `/api` or `/v1` is accepted. |
 | [`openai`](#openai) | Chat, embeddings and Decisions | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `OPENAI_API_KEY` | Defaults to `https://api.openai.com/v1`. |
-| [`azure`](#azure-openai) | OpenAI-compatible chat and embeddings | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `AZURE_OPENAI_API_KEY` | Appends `/openai/v1` to `AZURE_OPENAI_BASE_URL`, `AZURE_OPENAI_ENDPOINT`, or secret `BASE_URL` when needed. |
-| [`anthropic`](#claude--anthropic) / `claude` | Anthropic Messages | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY` | Defaults to `https://api.anthropic.com/v1`. |
+| [`azure`](#azure-openai) | OpenAI-compatible chat and embeddings | `gpt-5.6-luna`; embeddings use `text-embedding-3-small` | `AZURE_OPENAI_API_KEY` | Appends `/openai/v1` to `AZURE_OPENAI_BASE_URL`, `AZURE_OPENAI_ENDPOINT`, or secret `BASE_URL` when needed. The full endpoint of a deployment is used as it is. |
+| [`anthropic`](#claude--anthropic) / `claude` | Anthropic Messages | `claude-haiku-5-5` | `ANTHROPIC_API_KEY` or `CLAUDE_API_KEY` | Defaults to `https://api.anthropic.com/v1`. Appends `/v1` when needed, as the Anthropic SDKs do. |
 | [`bedrock`](#amazon-bedrock) | OpenAI-compatible chat | `openai.gpt-oss-120b` | `AWS_BEDROCK_API_KEY`, `AWS_BEARER_TOKEN_BEDROCK`, or `BEDROCK_API_KEY` | Set `AWS_REGION`, `AWS_BEDROCK_REGION`, `AWS_BEDROCK_BASE_URL`, or secret `BASE_URL`. |
 | [`cerebras`](#cerebras) | OpenAI-compatible chat | `gpt-oss-120b` | `CEREBRAS_API_KEY` | Defaults to `https://api.cerebras.ai/v1`. |
 | [`cloudflare`](#cloudflare-workers-ai) / `workers_ai` | OpenAI-compatible chat and embeddings | `@cf/zai-org/glm-4.7-flash`; embeddings use `@cf/baai/bge-base-en-v1.5` | `CLOUDFLARE_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `CLOUDFLARE_AUTH_TOKEN` | Derives the endpoint from `CLOUDFLARE_ACCOUNT_ID`, or accepts `CLOUDFLARE_WORKERS_AI_BASE_URL`, `CLOUDFLARE_AI_BASE_URL`, or secret `BASE_URL`. |
@@ -394,7 +394,8 @@ SELECT ai_embed(
 If Ollama runs on a non-default host, set `OLLAMA_HOST` before starting DuckDB or
 add `BASE_URL 'http://host:11434'` to the secret. `OLLAMA_HOST` accepts the
 same forms as Ollama itself, such as `192.168.1.5`, `localhost:11500` or
-`0.0.0.0`. A missing port means 11434.
+`0.0.0.0`. A missing port means 11434. The base URLs in Ollama's documentation,
+`http://localhost:11434/api` and `http://localhost:11434/v1`, work too.
 
 Ollama has a limited context, often 4,096 tokens on small machines. A longer
 prompt fails with a clear error instead of losing its beginning. Raise the limit
@@ -469,7 +470,9 @@ Batch/Flex/Fast, and hosted-tool charges require separate accounting. See
 ## Azure OpenAI
 
 Use your Azure OpenAI resource URL and deployment name. The extension appends
-`/openai/v1` to the base URL when needed.
+`/openai/v1` to the base URL when needed. The full endpoint of a deployment,
+`https://my-resource.openai.azure.com/openai/deployments/NAME/chat/completions?api-version=...`,
+also works as `BASE_URL`.
 
 ```sh
 export AZURE_OPENAI_API_KEY='...'
@@ -542,6 +545,12 @@ SELECT ai_complete_json(
     }'
 ) AS profile;
 ```
+
+For a gateway, set `ANTHROPIC_BASE_URL` or the secret `BASE_URL` to the same URL
+as for Claude Code and the Anthropic SDKs, such as
+`https://gateway.example.com/anthropic`. The extension adds `/v1/messages`. A URL
+that already ends with `/v1` works too, and a URL that ends with `/messages` is
+used as it is.
 
 For `response_schema := ...`, the extension sends Anthropic's
 `output_config.format` JSON Schema request shape. Claude is configured for

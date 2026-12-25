@@ -38,6 +38,12 @@ inline bool StartsWith(const std::string &value, const std::string &prefix) {
 	return value.size() >= prefix.size() && value.compare(0, prefix.size(), prefix) == 0;
 }
 
+//! Where the path of a URL ends and its query or fragment starts. "?api-version=..." stays at the end of a request URL.
+inline size_t UrlPathEnd(const std::string &url) {
+	auto position = url.find_first_of("?#");
+	return position == std::string::npos ? url.size() : position;
+}
+
 inline bool EndsWith(const std::string &value, const std::string &suffix) {
 	return value.size() >= suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
