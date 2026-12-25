@@ -2172,10 +2172,15 @@ def assert_smoke_result(output: str):
     log_record = resource_log["scopeLogs"][0]["logRecords"][0]
     if log_record.get("body", {}).get("stringValue") != "ai_completion":
         raise AssertionError(f"unexpected OTLP body: {otlp_log}")
+    # Some collectors drop a record without a time.
+    for field in ("timeUnixNano", "observedTimeUnixNano"):
+        if not 0 <= time.time() - int(log_record.get(field, "0")) / 1e9 < 600:
+            raise AssertionError(f"unexpected OTLP {field}: {otlp_log}")
+    if log_record.get("severityNumber") != 9:
+        raise AssertionError(f"unexpected OTLP severity: {otlp_log}")
     otlp_attrs = {}
     for attribute in log_record.get("attributes", []):
-        value = attribute["value"]
-        otlp_attrs[attribute["key"]] = value.get("stringValue", value.get("intValue"))
+        (otlp_attrs[attribute["key"]],) = attribute["value"].values()
     expected_otlp_attrs = {
         "ai.event": "ai_completion",
         "ai.function_name": "ai_complete",
@@ -2185,6 +2190,7 @@ def assert_smoke_result(output: str):
         "ai.tags": "otlp-smoke",
         "ai.prompt_chars": "14",
         "ai.response_chars": "15",
+        "ai.cache_hit": False,
         "http.status_code": "200",
     }
     for key, expected in expected_otlp_attrs.items():

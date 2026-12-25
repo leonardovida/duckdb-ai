@@ -125,9 +125,10 @@ query binding, and first inference never provision resources.
 
 Outbound usage logs are disabled unless a log endpoint is configured. Default
 payloads contain function name, query id, provider, protocol, model, character
-counts, token counts, elapsed time, HTTP status, optional tags, and optional
-estimated cost. Text fields are included only when `duckdb_ai_log_include_text` or
-`DUCKDB_AI_LOG_INCLUDE_TEXT=1` is enabled.
+counts, token counts, elapsed time, HTTP status, whether the answer came from the
+cache, optional tags, and optional estimated cost. The `otlp_json` format also has
+the time of the call. Text fields are included only when
+`duckdb_ai_log_include_text` or `DUCKDB_AI_LOG_INCLUDE_TEXT=1` is enabled.
 
 When strict logging is disabled, outbound usage logs are queued in memory and
 sent asynchronously on a best-effort basis. Enabling `duckdb_ai_log_strict` or
