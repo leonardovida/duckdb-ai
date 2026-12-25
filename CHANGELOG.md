@@ -30,6 +30,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ANTHROPIC_BASE_URL` and `BASE_URL` for Claude can leave out `/v1`, as for Claude Code and the Anthropic SDKs. Requests to such a URL, for example `https://api.anthropic.com`, failed with HTTP 404. If a gateway serves `/messages` without `/v1`, use its full URL, which ends with `/messages`. [#188](https://github.com/leonardovida/duckdb-ai/pull/188)
 - A base URL for Ollama can end with `/api` or `/v1`, as in Ollama's documentation, and `OLLAMA_HOST` can be an IPv6 address such as `::1`. A base URL for Azure can be the full endpoint of a deployment, end with `/openai` or leave out `https://`. All of these failed. [#188](https://github.com/leonardovida/duckdb-ai/pull/188)
 - A query in a base URL, such as `?api-version=...`, stays at the end of the request URL. The path was added behind it, so the request failed. [#188](https://github.com/leonardovida/duckdb-ai/pull/188)
+- `ai_sql()`, `ai_query_data()` and `ai_fix_sql()` reject a reply with a `DELETE`, `UPDATE`, `INSERT` or `CREATE` that is spread over several lines. The last lines could be a valid query, such as `FROM users WHERE id = 1`, and were returned as the answer. [#189](https://github.com/leonardovida/duckdb-ai/pull/189)
+- These functions find the query in more replies: with an explanation behind it and no semicolon, below a sentence that starts with a word such as `With` or `From`, and in the second code block when the first one has no SQL. These replies were errors. [#189](https://github.com/leonardovida/duckdb-ai/pull/189)
+- `ai_fix_sql(..., mode := 'line')` uses the line that DuckDB reports, as in `LINE 3:`. A name such as `"line 1"` or `pipeline 1` in the message was read as the line number. [#189](https://github.com/leonardovida/duckdb-ai/pull/189)
 
 ## 0.13.1 - 2026-12-24
 

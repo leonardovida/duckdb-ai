@@ -5247,6 +5247,9 @@ std::string StripMarkdownSqlFence(const std::string &input) {
 	return TrimAscii(output.substr(first_newline + 1, close_fence - first_newline - 1));
 }
 
+//! Returns the type of the only statement in the text, or INVALID_STATEMENT when it does not parse as one.
+StatementType ParseStatementType(const std::string &sql, size_t *error_position = nullptr);
+
 bool StartsWithSqlKeyword(const std::string &text) {
 	auto lowered = LowerAscii(text.substr(0, 12));
 	for (auto keyword :
@@ -5283,14 +5286,20 @@ size_t FirstStatementEnd(const std::string &sql) {
 	for (size_t i = 0; i < sql.size(); i++) {
 		auto c = sql[i];
 		if (c == '\'' || c == '"') {
-			auto close = sql.find(c, i + 1);
-			while (close != std::string::npos && close + 1 < sql.size() && sql[close + 1] == c) {
-				close = sql.find(c, close + 2);
+			// In E'it\'s', a backslash escapes the quote.
+			const bool escapes =
+			    c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') &&
+			    (i == 1 || !(std::isalnum(static_cast<unsigned char>(sql[i - 2])) || sql[i - 2] == '_'));
+			for (i++; i < sql.size(); i++) {
+				if (escapes && sql[i] == '\\') {
+					i++;
+				} else if (sql[i] == c) {
+					if (i + 1 >= sql.size() || sql[i + 1] != c) {
+						break;
+					}
+					i++;
+				}
 			}
-			if (close == std::string::npos) {
-				return std::string::npos;
-			}
-			i = close;
 		} else if (c == '$') {
 			auto tag = DollarQuoteTag(sql, i);
 			if (tag.empty()) {
@@ -5307,11 +5316,19 @@ size_t FirstStatementEnd(const std::string &sql) {
 				return std::string::npos;
 			}
 		} else if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
-			i = sql.find("*/", i + 2);
-			if (i == std::string::npos) {
-				return std::string::npos;
+			// Comments nest.
+			idx_t depth = 1;
+			for (i += 2; i < sql.size(); i++) {
+				if (sql.compare(i, 2, "/*") == 0) {
+					depth++;
+					i++;
+				} else if (sql.compare(i, 2, "*/") == 0) {
+					i++;
+					if (--depth == 0) {
+						break;
+					}
+				}
 			}
-			i++;
 		} else if (c == ';') {
 			return i;
 		}
@@ -5319,10 +5336,115 @@ size_t FirstStatementEnd(const std::string &sql) {
 	return std::string::npos;
 }
 
-//! Finds the query in a model reply: the first fenced block, otherwise the text after a "SQL:" label or a line of
-//! prose. Text after the first statement, such as an explanation, is dropped.
+std::string FirstStatement(const std::string &sql) {
+	return TrimAscii(sql.substr(0, FirstStatementEnd(sql)));
+}
+
+//! Returns the text of a line in a model reply without the marks of italics, a quote or parentheses around it.
+std::string WithoutMarks(const std::string &line) {
+	auto text = TrimAscii(line);
+	text.erase(0, text.find_first_not_of("*_> "));
+	text.erase(text.find_last_not_of("*_ ") + 1);
+	return StartsWith(text, "(") && StringUtil::EndsWith(text, ")") ? TrimAscii(text.substr(1, text.size() - 2)) : text;
+}
+
+//! Returns whether a line starts with a keyword such as "Where" or "And", which can continue a query.
+bool StartsWithClause(const std::string &line) {
+	auto text = WithoutMarks(line);
+	auto end = std::find_if(text.begin(), text.end(), [](unsigned char c) { return !std::isalpha(c); });
+	auto category = Parser::IsKeyword(std::string(text.begin(), end));
+	return category == KeywordCategory::KEYWORD_RESERVED || category == KeywordCategory::KEYWORD_TYPE_FUNC;
+}
+
+//! Returns whether a line looks like prose around the query in a model reply, such as "This returns one row." or
+//! "Explanation:". SQL rarely has a line with one of these endings that starts with a capitalized word.
+bool IsSentence(const std::string &line) {
+	auto mark = TrimAscii(line);
+	if (StartsWith(mark, "**") || StartsWith(mark, "# ") || StartsWith(mark, "##")) {
+		return true;
+	}
+	auto text = WithoutMarks(line);
+	if (text.empty()) {
+		return false;
+	}
+	auto first = static_cast<unsigned char>(text[0]);
+	auto second = text.size() > 1 ? static_cast<unsigned char>(text[1]) : ' ';
+	if (first < 0x80 && (!std::isupper(first) || std::isupper(second) || std::isdigit(second))) {
+		return false;
+	}
+	// "Id::" starts a cast.
+	if ((StringUtil::EndsWith(text, ":") && !StringUtil::EndsWith(text, "::")) || StringUtil::EndsWith(text, "：")) {
+		return true;
+	}
+	// "Where id = 1." is a clause in mixed case.
+	if (StartsWithClause(line)) {
+		return false;
+	}
+	for (auto ending : {".", "!", "。", "！"}) {
+		if (StringUtil::EndsWith(text, ending)) {
+			return true;
+		}
+	}
+	return StringUtil::EndsWith(text.substr(0, text.find(' ')), ":");
+}
+
+//! Returns the first fenced block that is SQL, as a model can show a table before the query. Without one, returns the
+//! first block or the whole reply.
+std::string FindSqlBlock(const std::string &input) {
+	auto rest = input;
+	for (auto open = rest.find("```"); open != std::string::npos; open = rest.find("```")) {
+		auto close = rest.find("```", open + 3);
+		auto block = rest.substr(open, close == std::string::npos ? close : close + 3 - open);
+		auto tag = LowerAscii(block.substr(3, MinValue(block.find_first_of(" \r\n", 3), block.size()) - 3));
+		auto body = StripMarkdownSqlFence(block);
+		if (tag == "sql" || tag == "duckdb" || StartsWithSqlKeyword(body) ||
+		    ParseStatementType(FirstStatement(body)) != StatementType::INVALID_STATEMENT) {
+			return body;
+		}
+		if (close == std::string::npos) {
+			break;
+		}
+		rest = rest.substr(close + 3);
+	}
+	return StripMarkdownSqlFence(input);
+}
+
+//! Returns whether a line of a model reply is the first line of a query, or of a statement that has to be rejected.
+bool StartsStatement(const std::string &line) {
+	static const std::set<std::string> other_statements = {"ALTER",  "COPY",    "CREATE", "DELETE",   "DROP",  "EXPORT",
+	                                                       "INSERT", "EXPLAIN", "MERGE",  "TRUNCATE", "UPDATE"};
+	return StartsWithSqlKeyword(line) || other_statements.count(line.substr(0, line.find(' '))) > 0;
+}
+
+//! Returns the statement at the start of the text without the prose that follows it. For a syntax error, returns an
+//! empty string and the position where the parser stopped.
+std::string StatementBeforeProse(std::string text, size_t &error_position) {
+	text = TrimAscii(text);
+	while (true) {
+		auto statement = FirstStatement(text);
+		error_position = std::string::npos;
+		if (ParseStatementType(statement, &error_position) != StatementType::INVALID_STATEMENT) {
+			return statement;
+		}
+		// The query ends above a line of prose only when the parser stops in that line. Comments and strings can look
+		// like prose too, and a cut at another line could drop a filter.
+		auto line_start = error_position == std::string::npos ? error_position : text.rfind('\n', error_position);
+		if (line_start == std::string::npos) {
+			return "";
+		}
+		auto line = text.substr(line_start + 1, text.find('\n', line_start + 1) - line_start - 1);
+		if (!IsSentence(line) || StartsWithClause(line)) {
+			return "";
+		}
+		text.resize(line_start);
+	}
+}
+
+//! Finds the query in a model reply: a fenced block, otherwise the text after a "SQL:" label or a line of prose. Text
+//! after the first statement, such as an explanation, is dropped. A statement that is not a query is returned whole, so
+//! that the caller rejects it: the last lines of a DELETE can also be a valid query.
 std::string ExtractGeneratedSql(const std::string &input) {
-	auto output = StripMarkdownSqlFence(input);
+	auto output = FindSqlBlock(input);
 	auto colon = output.find(':');
 	if (colon != std::string::npos && colon <= 12) {
 		auto label = LowerAscii(TrimAscii(output.substr(0, colon)));
@@ -5330,22 +5452,42 @@ std::string ExtractGeneratedSql(const std::string &input) {
 			output = StripMarkdownSqlFence(output.substr(colon + 1));
 		}
 	}
-	if (!StartsWithSqlKeyword(output)) {
-		size_t line_start = 0;
-		while ((line_start = output.find('\n', line_start)) != std::string::npos) {
-			line_start++;
-			auto rest = TrimAscii(output.substr(line_start));
-			if (StartsWithSqlKeyword(rest)) {
-				output = rest;
-				break;
+	while (true) {
+		auto statement = FirstStatement(output);
+		auto type = ParseStatementType(statement);
+		auto end = FirstStatementEnd(output);
+		// "LOAD spatial; SELECT ..." has its query in the second statement.
+		if (end != std::string::npos &&
+		    (type == StatementType::LOAD_STATEMENT || type == StatementType::SET_STATEMENT)) {
+			output = TrimAscii(output.substr(end + 1));
+			continue;
+		}
+		if (type != StatementType::INVALID_STATEMENT) {
+			return statement;
+		}
+		break;
+	}
+	// The query is below a line of prose.
+	for (size_t start = 0; start < output.size(); start++) {
+		auto line = TrimAscii(output.substr(start, output.find('\n', start) - start));
+		if (StartsStatement(line)) {
+			size_t error_position;
+			auto statement = StatementBeforeProse(output.substr(start), error_position);
+			if (!statement.empty()) {
+				return statement;
+			}
+			// Prose can start with a keyword: "With this schema, the query is:". Any other line starts a statement with
+			// a syntax error, and its last lines can be a valid query that does something else.
+			if (!IsSentence(line) || error_position > line.size()) {
+				return FirstStatement(output.substr(start));
 			}
 		}
+		start = output.find('\n', start);
+		if (start == std::string::npos) {
+			break;
+		}
 	}
-	auto statement_end = FirstStatementEnd(output);
-	if (statement_end != std::string::npos) {
-		output = TrimAscii(output.substr(0, statement_end));
-	}
-	return output;
+	return FirstStatement(output);
 }
 
 std::string BuildPromptSqlSystemPrompt(const std::string &schema_context) {
@@ -6907,6 +7049,21 @@ void RequireReadOnlyNode(QueryNode &node) {
 	    });
 }
 
+StatementType ParseStatementType(const std::string &sql, size_t *error_position) {
+	auto parser = Parser::GetBuiltinParser();
+	try {
+		parser.ParseQuery(sql);
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto position = error.ExtraInfo().find("position");
+		if (error_position && position != error.ExtraInfo().end()) {
+			*error_position = std::stoull(position->second);
+		}
+		return StatementType::INVALID_STATEMENT;
+	}
+	return parser.statements.size() == 1 ? parser.statements[0]->type : StatementType::INVALID_STATEMENT;
+}
+
 bool ValidateReadOnlySql(const std::string &sql, std::string &error) {
 	auto parser = Parser::GetBuiltinParser();
 	try {
@@ -7032,25 +7189,59 @@ std::string BuildPromptFixupPrompt(const std::string &sql, const std::string &er
 	return prompt;
 }
 
+//! Reads the number in "line 2", "line: 2" or "lines 2-3", from the position behind "line". Returns where it ends, or
+//! npos without a number. More digits than any real line count would overflow.
+size_t ReadLineNumber(const std::string &text, size_t position, idx_t &line) {
+	position += text.compare(position, 1, "s") == 0 ? 1 : 0;
+	auto start = text.find_first_not_of(" \t\r\n:#", position);
+	if (start == std::string::npos || start == position) {
+		return std::string::npos;
+	}
+	auto end = MinValue(text.find_first_not_of("0123456789", start), text.size());
+	if (end == start || end - start > 18) {
+		return std::string::npos;
+	}
+	line = static_cast<idx_t>(std::stoull(text.substr(start, end - start)));
+	return end;
+}
+
+//! Finds the line that an error message points at. DuckDB writes "LINE 2: ...", and the message can also have a column
+//! named "line 5" or a word such as "pipeline 5".
 idx_t ExtractLineNumber(const std::string &error_message) {
+	idx_t line = 1;
+	for (auto position = error_message.find("LINE "); position != std::string::npos;
+	     position = error_message.find("LINE ", position + 1)) {
+		auto end = ReadLineNumber(error_message, position + 4, line);
+		if (end != std::string::npos && error_message.compare(end, 1, ":") == 0) {
+			return line;
+		}
+	}
 	auto lower = LowerAscii(error_message);
-	auto pos = lower.find("line ");
-	while (pos != std::string::npos) {
-		pos += 5;
-		while (pos < lower.size() && std::isspace(static_cast<unsigned char>(lower[pos]))) {
-			pos++;
+	for (auto position = lower.find("line"); position != std::string::npos;
+	     position = lower.find("line", position + 1)) {
+		const bool starts_word = position == 0 || !std::isalnum(static_cast<unsigned char>(lower[position - 1]));
+		if (starts_word && ReadLineNumber(lower, position + 4, line) != std::string::npos) {
+			return line;
 		}
-		auto start = pos;
-		while (pos < lower.size() && std::isdigit(static_cast<unsigned char>(lower[pos]))) {
-			pos++;
-		}
-		// More digits than any real line count would overflow std::stoull; treat them like a missing number.
-		if (pos > start && pos - start <= 18) {
-			return static_cast<idx_t>(std::stoull(lower.substr(start, pos - start)));
-		}
-		pos = lower.find("line ", pos);
 	}
 	return 1;
+}
+
+//! Returns the SQL in the reply for one line, without sentences around it and without the "Line 2:" of the prompt.
+std::string StripLineReply(const std::string &reply) {
+	std::string output;
+	for (auto &line : StringUtil::Split(reply, '\n')) {
+		if (!IsSentence(line)) {
+			output += line + "\n";
+		} else if (!TrimAscii(output).empty()) {
+			break;
+		}
+	}
+	output = TrimAscii(output);
+	idx_t line_number;
+	auto end =
+	    StringUtil::StartsWith(LowerAscii(output), "line") ? ReadLineNumber(output, 4, line_number) : std::string::npos;
+	return end != std::string::npos && output.compare(end, 1, ":") == 0 ? TrimAscii(output.substr(end + 1)) : output;
 }
 
 std::string BuildPromptFixLineSystemPrompt(const std::string &schema_context) {
@@ -7748,7 +7939,17 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 			duckdb_ai::Complete(prompt, options, [&](const duckdb_ai::CompletionResult &response) {
 				replacement = TrimAscii(StripMarkdownSqlFence(response.text));
 				std::string error;
-				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), error)) {
+				if (!replacement.empty() &&
+				    ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), error)) {
+					return;
+				}
+				std::string other_error;
+				replacement = StripLineReply(replacement);
+				if (replacement.empty()) {
+					// The query without this line can be valid too, for example without its WHERE clause.
+					throw InvalidInputException("ai_fix_sql expected a corrected SQL line, got: %s", response.text);
+				}
+				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), other_error)) {
 					throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "
 					                            "statement: %s",
 					                            error);
