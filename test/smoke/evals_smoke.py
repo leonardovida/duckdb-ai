@@ -173,6 +173,14 @@ def run(duckdb, library=None):
                     f"SELECT (SELECT count(*) FROM {function}('TRIAGE')) n, count(*) m FROM {function}('triage');"
                 )
                 assert rows[0]["n"] == rows[0]["m"] > 0, (function, rows)
+            # Like DuckDB, they keep the tables "Ä" and "ä" apart.
+            rename = "UPDATE ai_eval_{} SET eval_name = 'Ä';"
+            sql = "BEGIN;" + "".join(rename.format(table) for table in ("runs", "trials", "leaderboard"))
+            for function in ("ai_eval_history", "ai_eval_details", "ai_eval_slices"):
+                rows = query(
+                    f"{sql} SELECT (SELECT count(*) FROM {function}('Ä')) n, count(*) m FROM {function}('ä'); ROLLBACK;"
+                )
+                assert rows[0]["n"] > 0 and rows[0]["m"] == 0, (function, rows)
             rows = query(
                 """
                 INSERT INTO triage VALUES (20,'accept new','yes','dev','normal',false,'verified');

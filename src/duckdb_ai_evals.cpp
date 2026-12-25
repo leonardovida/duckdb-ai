@@ -1200,7 +1200,9 @@ CREATE MACRO ai_eval_judge(p_input, p_actual, p_expected, p_rubric, p_provider, 
 CREATE MACRO ai_eval_history(p_eval) AS TABLE
     SELECT l.*, r.completed_at, r.dataset_hash, r.config_hash, r.policy
     FROM main.ai_eval_runs r JOIN main.ai_eval_leaderboard l USING (eval_name, run_id)
-    WHERE lower(r.eval_name) = lower(p_eval) ORDER BY r.completed_at DESC, l.selected DESC, l.provider ASC, l.model ASC;
+    WHERE translate(r.eval_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+          translate(p_eval, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+    ORDER BY r.completed_at DESC, l.selected DESC, l.provider ASC, l.model ASC;
 
 CREATE MACRO ai_eval_details(p_eval) AS TABLE
     SELECT t.*, CASE WHEN o.probability IS NULL THEN o.prediction
@@ -1208,14 +1210,18 @@ CREATE MACRO ai_eval_details(p_eval) AS TABLE
            o.probability, o.prompt_tokens, o.completion_tokens, o.elapsed_ms, r.completed_at
     FROM main.ai_eval_trials t JOIN main.ai_eval_runs r USING (eval_name,run_id)
     LEFT JOIN main.ai_eval_outputs o ON t.eval_name=o.eval_name AND t.request_key=o.request_key AND t.error IS NULL
-    WHERE lower(t.eval_name) = lower(p_eval);
+    WHERE translate(t.eval_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+          translate(p_eval, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
 
 CREATE MACRO ai_eval_slices(p_eval) AS TABLE
 WITH by_case AS (
     SELECT run_id, provider, model, split, slice, case_id, bool_and(passed) AS stable,
            bool_or(passed) AS ever_passed, count(*) AS attempts, count(error) AS errors,
            sum(passed::INTEGER) AS correct, bool_or(critical AND NOT passed) AS critical_failure
-    FROM main.ai_eval_trials WHERE lower(eval_name)=lower(p_eval) GROUP BY ALL
+    FROM main.ai_eval_trials
+    WHERE translate(eval_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+          translate(p_eval, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+    GROUP BY ALL
 )
 SELECT run_id, provider, model, split, slice, count(*) AS cases,
        sum(correct)/sum(attempts) AS accuracy, 1-sum(errors)/sum(attempts) AS coverage,
