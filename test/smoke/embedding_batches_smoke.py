@@ -29,7 +29,11 @@ def run(duckdb):
                 texts = texts if isinstance(texts, list) else [texts]
                 model = request["model"]
                 requests.append((model, texts))
-                if "split" in texts and len(texts) > 1:
+                too_long = next((text for text in texts if text.startswith("long:")), None)
+                if too_long:
+                    status = int(too_long.split(":")[1])
+                    response = {"error": {"message": too_long.split(":", 2)[2]}}
+                elif "split" in texts and len(texts) > 1:
                     status = 413
                     response = {"error": "payload too large"}
                 elif "fail" in texts:
@@ -165,6 +169,33 @@ def run(duckdb):
         )
         assert rows == [{"vectors": [[1, 1], None, [5, 1]], "errors": 1, "hits": 1}], rows
         assert [r[1] for r in requests] == [["a"], ["fail", "split"], ["fail"], ["split"]], requests
+
+        # A text that is too long for the model fails alone. Each provider words this error differently.
+        for status, message in (
+            (400, "Invalid 'input[3]': maximum input length is 8192 tokens."),
+            (400, "This model's maximum context length is 8192 tokens, however you requested 10001 tokens"),
+            (400, "Input is too long. Max length is 8192 got 8193"),
+            (400, "Range of input length should be [1, 8192]"),
+            (400, "The input (9000 tokens) is longer than the model's context length (8192 tokens)."),
+            (400, "Unable to submit request because the input token count is 9000 but the model supports up to 2048."),
+            (400, "request (10028 tokens) exceeds the available context size (2048 tokens), try increasing it"),
+            (500, "the input length exceeds the context length"),
+            (500, "input (10002 tokens) is too large to process. increase the physical batch size"),
+        ):
+            text = f"long:{status}:{message}".replace("'", "''")
+            rows = execute(
+                f"""
+                RESET duckdb_ai_retry_count;
+                CREATE TEMP TABLE results AS SELECT i, ai_embed(t, on_error := 'null') AS v
+                FROM (VALUES (1,'a'), (2,'bb'), (3,'{text}'), (4,'dddd')) s(i,t);
+                SELECT (SELECT list(v ORDER BY i) FROM results) AS vectors, count(error) AS errors,
+                       max(error) AS reason FROM ai_usage();
+            """
+            )
+            assert rows[0]["vectors"] == [[1, 1], [2, 1], None, [4, 1]] and rows[0]["errors"] == 1, (message, rows)
+            assert message in rows[0]["reason"] and "ai_generate_chunks" in rows[0]["reason"], (message, rows)
+            # The whole request, its halves and the 2 texts of the second half. None is sent again.
+            assert len(requests) == 5, (message, requests)
 
         rows = execute(
             """

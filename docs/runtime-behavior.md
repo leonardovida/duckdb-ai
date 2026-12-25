@@ -139,8 +139,9 @@ model can set its own `max_batch_inputs`.
 
 When a provider rejects a multi-input embedding request with HTTP 413 or a
 recognized payload, batch or context-size error, the extension recursively
-bisects that request. Recoverable splits do not count as terminal failures in usage
-summaries. Input packing measures the encoded JSON payload, so quotes, control
+bisects that request. A text that is too long for the model then fails alone, and
+the other texts keep their vectors. Recoverable splits do not count as terminal
+failures in usage summaries. Input packing measures the encoded JSON payload, so quotes, control
 characters, and other escaped content are included in the byte limit. A single
 input that exceeds an external model's declared context or byte limit fails
 explicitly.

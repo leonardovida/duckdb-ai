@@ -1612,6 +1612,18 @@ bool IsRetryableHttpStatus(long status) {
 	return status == 408 || status == 429 || status >= 500;
 }
 
+bool ContainsAnyOf(const std::string &text, std::initializer_list<const char *> phrases) {
+	return std::any_of(phrases.begin(), phrases.end(),
+	                   [&](const char *phrase) { return text.find(phrase) != std::string::npos; });
+}
+
+//! True if the error of an embedding request says that a text is too long for the model. Each provider words it
+//! differently, such as OpenAI's "maximum input length is 8192 tokens" and Mistral's "Input is too long".
+bool SaysTextIsTooLong(const std::string &error) {
+	return ContainsAnyOf(LowerAscii(error), {"maximum context", "context length", "context size", "input length",
+	                                         "input is too long", "too large to process", "token count"});
+}
+
 //! The server accepted the connection and then dropped it, for example during a restart or on a stale keep-alive.
 //! A refused connection or an elapsed timeout is not included: waiting again rarely helps and delays the error.
 bool IsDroppedConnection(CURLcode code) {
@@ -1623,8 +1635,10 @@ bool ShouldRetryResponse(const RetryPolicy &policy, long attempt, const HttpResp
 	if (attempt >= policy.count || !IsRetryableHttpStatus(response.status)) {
 		return false;
 	}
-	// OpenAI reports an exhausted balance as 429. It does not recover within a retry.
-	return !policy.automatic || response.body.find("insufficient_quota") == std::string::npos;
+	// OpenAI reports an exhausted balance as 429, and llama.cpp and Ollama a text that is too long for an embedding
+	// model as 500. Neither recovers within a retry.
+	return !policy.automatic || !(response.body.find("insufficient_quota") != std::string::npos ||
+	                              (response.status == 500 && SaysTextIsTooLong(response.body)));
 }
 
 long RetryDelayMs(long base_backoff_ms, long attempt, long retry_after_ms) {
@@ -2519,6 +2533,9 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 		            : "the provider rejected the key from the duckdb_ai secret or " + config.api_key_env) +
 		       ".";
 	}
+	if ((config.protocol == "openai_embeddings" || config.protocol == "ollama_embed") && SaysTextIsTooLong(message)) {
+		return "\nThe text is too long for this model. ai_generate_chunks() splits long texts.";
+	}
 	if (config.provider == "ollama" &&
 	    (message.find("context length") != std::string::npos || message.find("context size") != std::string::npos)) {
 		return "\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or pass request_options := "
@@ -2529,6 +2546,9 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 	}
 	if (status == 404) {
 		return "\nCheck the model name and base_url. SELECT * FROM ai_model_catalog() lists known models.";
+	}
+	if (message.find("Pooling type 'none'") != std::string::npos) {
+		return "\nStart llama-server with an embedding model, or add --pooling mean.";
 	}
 	if (message.find("must be 'json_schema' or 'text'") != std::string::npos) {
 		// LM Studio.
@@ -5098,17 +5118,15 @@ bool IsEmbeddingBatchTooLarge(long status, const std::string &error) {
 		return true;
 	}
 	auto message = LowerAscii(error);
-	auto mentions = [&](std::initializer_list<const char *> phrases) {
-		return std::any_of(phrases.begin(), phrases.end(),
-		                   [&](const char *phrase) { return message.find(phrase) != std::string::npos; });
-	};
-	if (mentions({"payload too large", "request too large", "maximum context"})) {
+	if (ContainsAnyOf(message, {"payload too large", "request too large", "maximum context"})) {
 		return true;
 	}
 	// Providers word this limit differently. A 429 can also say "too many tokens", but there splitting does not help.
-	return (status == 400 || status == 422) &&
-	       mentions({"batch size", "in one batch", "split into more batches", "too many inputs", "too many texts",
-	                 "too many tokens", "tokens per request", "number of inputs", "maxitems"});
+	return (status == 400 || status == 422 || status == 500) &&
+	       (SaysTextIsTooLong(message) ||
+	        ContainsAnyOf(message,
+	                      {"batch size", "in one batch", "split into more batches", "too many inputs", "too many texts",
+	                       "too many tokens", "tokens per request", "number of inputs", "maxitems"}));
 }
 
 std::vector<EmbeddingResult> EmbedBatchRequest(const ProviderConfig &config, const std::string &endpoint,
