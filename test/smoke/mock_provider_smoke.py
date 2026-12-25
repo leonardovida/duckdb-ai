@@ -254,6 +254,9 @@ class MockProviderHandler(BaseHTTPRequestHandler):
             if any("unindexed response" in value for value in input_values):
                 for item in embedding_data:
                     item.pop("index")
+            elif any("no zero index response" in value for value in input_values):
+                # Gemini leaves out fields with the value 0.
+                embedding_data[0].pop("index")
             elif any("mixed index response" in value for value in input_values):
                 embedding_data[-1].pop("index")
             elif any("duplicate index response" in value for value in input_values):
@@ -878,6 +881,24 @@ def run_duckdb_embedding_indexes(duckdb_path: Path, base_url: str) -> str:
             ) AS inputs(input)
         )
         ORDER BY input;
+        SELECT input, embedding[1] AS x, embedding[2] AS y
+        FROM (
+            SELECT input, ai_embed(input) AS embedding
+            FROM (VALUES
+                ('alpha no zero index response'),
+                ('beta no zero index response')
+            ) AS inputs(input)
+        )
+        ORDER BY input;
+        SELECT input, embedding[1] AS x, embedding[2] AS y
+        FROM (
+            SELECT input, ai_embed(input) AS embedding
+            FROM (VALUES
+                ('alpha no zero index response, reverse indexed response'),
+                ('beta no zero index response, reverse indexed response')
+            ) AS inputs(input)
+        )
+        ORDER BY input;
     """
     result = subprocess.run(
         [str(duckdb_path), "-c", sql],
@@ -898,15 +919,17 @@ def assert_embedding_indexes(output: str):
         "beta reverse indexed response │ 0.0 │ 1.0",
         "alpha unindexed response│ 1.0 │ 0.0",
         "beta unindexed response │ 0.0 │ 1.0",
+        "alpha no zero index response│ 1.0 │ 0.0",
+        "beta no zero index response │ 0.0 │ 1.0",
+        "alpha no zero index response, reverse indexed response│ 1.0 │ 0.0",
+        "beta no zero index response, reverse indexed response │ 0.0 │ 1.0",
     ]
     normalized = output.replace(" ", "")
     missing = [value.replace(" ", "") for value in expected if value.replace(" ", "") not in normalized]
     if missing:
         raise AssertionError(f"indexed embedding response mapped to the wrong inputs\n{output}")
-    if len(MockProviderHandler.embedding_requests) != 2:
-        raise AssertionError(
-            f"expected indexed and unindexed embedding batches, got {MockProviderHandler.embedding_requests}"
-        )
+    if len(MockProviderHandler.embedding_requests) != 4:
+        raise AssertionError(f"expected one embedding batch per query, got {MockProviderHandler.embedding_requests}")
 
 
 def run_duckdb_embedding_index_error(duckdb_path: Path, base_url: str, marker: str) -> str:
@@ -3023,7 +3046,7 @@ def main():
         embedding_index_output = run_duckdb_embedding_indexes(args.duckdb, f"http://127.0.0.1:{port}")
         assert_embedding_indexes(embedding_index_output)
         embedding_index_errors = [
-            ("mixed index response", "mixed indexed and unindexed entries"),
+            ("mixed index response", "duplicate index 0"),
             ("duplicate index response", "duplicate index 0"),
             ("out of range index response", "outside the expected range [0, 2)"),
             ("non integer index response", "non-integer index"),

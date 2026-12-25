@@ -3342,7 +3342,8 @@ std::vector<double> FindEmbeddingArray(duckdb_yyjson::yyjson_val *root, const st
 struct ParsedEmbeddingArray {
 	std::vector<double> values;
 	bool has_index = false;
-	int64_t index = -1;
+	//! Gemini leaves out the index of the first entry, because its JSON has no fields with the value 0.
+	int64_t index = 0;
 };
 
 std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root,
@@ -3383,15 +3384,8 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 			}
 			parsed_embeddings.push_back(std::move(parsed));
 		}
-		bool has_index = false;
-		bool has_unindexed = false;
-		for (auto &parsed : parsed_embeddings) {
-			has_index = has_index || parsed.has_index;
-			has_unindexed = has_unindexed || !parsed.has_index;
-		}
-		if (has_index && has_unindexed) {
-			throw IOException("AI provider embedding response mixed indexed and unindexed entries");
-		}
+		auto has_index = std::any_of(parsed_embeddings.begin(), parsed_embeddings.end(),
+		                             [](const ParsedEmbeddingArray &parsed) { return parsed.has_index; });
 		if (!has_index) {
 			for (auto &parsed : parsed_embeddings) {
 				embeddings.push_back(std::move(parsed.values));
@@ -5108,6 +5102,8 @@ ProviderCapabilities ProviderLimits(const ProviderConfig &config, const Completi
 			capabilities.max_batch_inputs = 96;
 		} else if (config.provider == "gemini" || config.provider == "cloudflare") {
 			capabilities.max_batch_inputs = 100;
+		} else if (config.provider == "zai") {
+			capabilities.max_batch_inputs = 64;
 		}
 	}
 	if (!options.model_options.empty()) {

@@ -24,7 +24,7 @@ def run(duckdb):
                 texts = request["input"]
                 texts = texts if isinstance(texts, list) else [texts]
                 response = {"embeddings": [[len(text), 3] for text in texts], "prompt_eval_count": 4 * len(texts)}
-            elif self.path == "/embeddings":
+            elif self.path.endswith("/embeddings"):
                 texts = request["input"]
                 texts = texts if isinstance(texts, list) else [texts]
                 model = request["model"]
@@ -61,6 +61,8 @@ def run(duckdb):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", "OPENAI_"))}
     env.update(DUCKDB_AGENT_MODE="0", DUCKDB_AI_ALLOWED_HOSTS="127.0.0.1", OPENAI_API_KEY="dummy", OPENAI_BASE_URL=url)
     env["OLLAMA_BASE_URL"] = url
+    for provider in ("ZAI", "COHERE", "GEMINI", "DASHSCOPE"):
+        env.update({f"{provider}_API_KEY": "dummy", f"{provider}_BASE_URL": url})
     setup = f"""
         SET threads = 1;
         SET duckdb_ai_provider = 'openai';
@@ -119,6 +121,14 @@ def run(duckdb):
             """
             )[0]
             assert row == {"input": 12, "total": 12, "cost": 12}, (options, row)
+
+        # Providers reject a request with more texts than they document.
+        for provider, limit in (("zai", 64), ("cohere", 96), ("gemini", 100), ("dashscope", 10)):
+            execute(
+                f"SELECT count(ai_embed(i::VARCHAR, provider := '{provider}', model := 'first')) FROM range(130) t(i);"
+            )
+            sizes = sorted((len(texts) for _, texts in requests), reverse=True)
+            assert sizes == [limit] * (130 // limit) + [130 % limit] * (130 % limit > 0), (provider, sizes)
 
         # Interleaved model arguments must not turn a chunk into one HTTP request per row.
         rows = execute(
