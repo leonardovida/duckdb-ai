@@ -3272,7 +3272,10 @@ std::string RequestPayload(const ProviderConfig &config, const std::string &prom
 
 std::string EmbeddingDefaultModel(const std::string &provider) {
 	auto spec = FindProviderSpec(provider);
-	if (spec && spec->embedding_model && spec->embedding_model[0] != '\0') {
+	if (spec && !spec->embedding_model) {
+		return "";
+	}
+	if (spec && spec->embedding_model[0] != '\0') {
 		return spec->embedding_model;
 	}
 	throw InvalidInputException("AI provider \"%s\" does not have a configured embedding endpoint. Use provider "
@@ -3288,6 +3291,11 @@ ProviderConfig ResolveEmbeddingProviderConfig(const CompletionOptions &options, 
 	                                           : NormalizeBaseUrlForProvider(config.provider, options.base_url);
 	config.api_key = options.api_key.empty() ? ResolveApiKey(config) : options.api_key;
 	config.model = ResolveEmbeddingModel(config, options.model);
+	if (config.model.empty()) {
+		throw InvalidInputException("AI provider \"%s\" has no embedding model that every account can use. Pass "
+		                            "model := ... with the model of your own endpoint, or use another provider.",
+		                            config.provider);
+	}
 	ValidateResolvedProviderConfig(config, require_api_key);
 	return config;
 }

@@ -435,6 +435,8 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "standard text token pricing", "2026-06-30"},
 	    {"openrouter", "openai/gpt-4o-mini", "completion", 0.15, 0.60, "https://openrouter.ai/api/v1/models",
 	     "live model feed pricing", "2026-06-30"},
+	    {"openrouter", "openai/gpt-5.6-luna", "completion", 0.20, 1.20, "https://openrouter.ai/openai/gpt-5.6-luna",
+	     "published text token rates at review time", "2026-12-25"},
 	    {"openrouter", "openai/gpt-5.4-mini", "completion", 0.75, 4.50, "https://openrouter.ai/api/v1/models",
 	     "live model feed pricing", "2026-06-30"},
 	    {"openrouter", "anthropic/claude-haiku-4.5", "completion", 1.00, 5.00, "https://openrouter.ai/api/v1/models",
@@ -569,7 +571,7 @@ std::vector<CatalogModel> ModelCatalog() {
 		if (provider != "typesafe") {
 			add_default(provider, spec.default_model, provider == "openai_privacy_filter" ? "redaction" : "completion");
 		}
-		add_default(provider, spec.embedding_model, "embedding");
+		add_default(provider, spec.embedding_model ? spec.embedding_model : "", "embedding");
 		add_default(provider, DefaultDecisionModel(provider), "decision");
 	}
 	return models;

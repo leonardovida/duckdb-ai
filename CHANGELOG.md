@@ -78,6 +78,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - GPT-5 and later, Grok and Gemma 4 work on Amazon Bedrock. AWS serves them under `/openai/v1` and rejected the requests, which always went to `/v1`. [#208](https://github.com/leonardovida/duckdb-ai/pull/208)
 - A `BASE_URL` with Bedrock's `bedrock-runtime` endpoint works, as in `https://bedrock-runtime.us-east-1.amazonaws.com`. The path of its OpenAI-compatible API was missing. [#208](https://github.com/leonardovida/duckdb-ai/pull/208)
 - `response_schema` with an optional property works with GPT-5 and later on Bedrock. They follow the rules of OpenAI. [#208](https://github.com/leonardovida/duckdb-ai/pull/208)
+- Fireworks, MiniMax, SambaNova and Together have new default models. The providers removed the old ones, so calls without `model` failed. The defaults are now `accounts/fireworks/models/glm-5p3-flash`, `MiniMax-M3.1-Flash` for MiniMax and SambaNova, and `Qwen/Qwen3.5-9B`. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
+- The default model of OpenRouter and Vercel AI Gateway is `openai/gpt-5.6-luna`. OpenAI shuts down `gpt-4o-mini` on January 14, 2027. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
+- `ai_embed()` with Together asks for a `model`. The default was a model that Together removed in September 2026, and it has no other embedding model for every account. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
 - `response_schema` works on llama.cpp servers from before December 2026, which ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 - `max_tokens` and `temperature` work with GPT-5 and GPT-6 deployments on Azure, which answered them with HTTP 400. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 

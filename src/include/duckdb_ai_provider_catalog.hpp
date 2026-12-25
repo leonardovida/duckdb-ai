@@ -14,6 +14,7 @@ struct ProviderSpec {
 	const char *provider;
 	const char *protocol;
 	const char *default_model;
+	//! Empty without support for embeddings, and nullptr if the user has to pick the model.
 	const char *embedding_model;
 	const char *base_url;
 	//! The variable named in the missing-key error.
