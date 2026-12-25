@@ -1051,8 +1051,9 @@ Result: `DOUBLE`
 
 Description: Uses a completion model to score how relevant `candidate` is for
 `query`. The reply must contain one decimal score from `0` to `1`. A
-`Score:` label, markdown, a trailing explanation or a `{"score": ...}` object
-are accepted; other replies raise an error or follow `on_error`.
+`Score:` label, markdown, a trailing explanation, a `{"score": ...}` object or a
+sentence such as `I would rate the relevance as 0.8.` are accepted; other
+replies raise an error or follow `on_error`.
 Use it when you want LLM-based reranking over a short candidate set; use
 `ai_similarity` for embedding-based semantic comparison at larger scale.
 

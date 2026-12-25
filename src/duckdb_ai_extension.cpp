@@ -3668,13 +3668,60 @@ bool ContinuesAsAnotherNumber(const std::string &rest) {
 	return range || StartsWith(next, "%");
 }
 
-// Reads a 0..1 score from a JSON {"score": ...} object or from a reply that starts with a plain decimal, such as
-// "0.8", "0,8", "**0.85**", "Score: 0.7" or "0.9 - highly relevant". Hex, exponents, infinities and NaN are rejected.
+bool HasNegation(const std::string &text);
+
+//! The part of a sentence such as "I would rate the relevance as 0.8." that starts with the score, or an empty string.
+//! Small models answer like this. The reply must have no other number, except in "out of 1", and the words around the
+//! number must show that it is the score: "Candidate 1 is relevant" and "This is 1 of the best" have none.
+std::string ScoreInSentence(const std::string &text) {
+	const std::string digits = "0123456789";
+	auto start = text.find_first_of(digits);
+	if (start == std::string::npos) {
+		return std::string();
+	}
+	if (start > 0 && text[start - 1] == '.') {
+		start--;
+	}
+	auto before = LowerAscii(text.substr(0, start));
+	if (before.empty() || before.back() != ' ' || HasNegation(before)) {
+		return std::string();
+	}
+	auto word = TrimAscii(before);
+	word = word.substr(word.find_last_of(" \t\r\n") + 1);
+	if (word != "as" && word != "is" && word != "of" && word != "at" && word != "to" && word != "be" &&
+	    word != "score") {
+		return std::string();
+	}
+	auto end = text.find_first_not_of(digits + ".,", start);
+	auto rest = end == std::string::npos ? std::string() : LowerAscii(TrimAscii(text.substr(end)));
+	auto punctuation = end == std::string::npos || text[end - 1] == '.' || text[end - 1] == ',';
+	for (std::string scale : {"out of 1.0", "out of 1", "/1.0", "/1", "/ 1.0", "/ 1"}) {
+		if (StartsWith(rest, scale)) {
+			rest = rest.substr(scale.size());
+			punctuation = true;
+			break;
+		}
+	}
+	if (rest.find_first_of(digits) != std::string::npos ||
+	    (!punctuation && !rest.empty() && StringUtil::CharacterIsAlphaNumeric(rest[0]))) {
+		return std::string();
+	}
+	// "0.8. Both texts" ends the sentence, not the number.
+	auto last = text.find_last_not_of(".,", end == std::string::npos ? end : end - 1);
+	return end != std::string::npos && last + 1 < end ? text.substr(start, last + 1 - start) : text.substr(start);
+}
+
+// Reads a 0..1 score from a JSON {"score": ...} object, from a reply that starts with a plain decimal, such as "0.8",
+// "0,8", "**0.85**", "Score: 0.7" or "0.9 - highly relevant", or from a sentence with one number. Hex, exponents,
+// infinities and NaN are rejected.
 bool ParseRerankScore(const std::string &input, double &score) {
 	if (ParseStructuredScore(input, score)) {
 		return true;
 	}
 	auto text = StripReplyLabel(CleanLabelReply(UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(input)))));
+	if (!text.empty() && StringUtil::CharacterIsAlpha(text[0])) {
+		text = ScoreInSentence(StringUtil::Replace(text, "*", ""));
+	}
 	auto is_digit = [&](size_t position) {
 		return position < text.size() && StringUtil::CharacterIsDigit(text[position]);
 	};
