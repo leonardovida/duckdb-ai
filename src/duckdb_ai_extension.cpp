@@ -2858,6 +2858,8 @@ std::string CorrectJson(const std::string &json) {
 				break;
 			}
 			i = next == '/' ? end - 1 : end + 1;
+			// "1/* one */2" is not 12.
+			result += ' ';
 		} else if (c != '\\' || (next != '{' && next != '}' && next != '[' && next != ']')) {
 			auto last = result.find_last_not_of(" \t\r\n");
 			if ((c == '}' || c == ']') && last != std::string::npos && result[last] == ',') {
@@ -6163,9 +6165,10 @@ size_t FirstStatementEnd(const std::string &sql) {
 
 //! Returns SQL without the backslashes that some models write before punctuation, as in Markdown: "first\_name" or
 //! "COUNT(\*)". Outside strings, DuckDB has no use for a backslash. In a string, a pattern such as '\d' or '\*' can
-//! need it, so only "\_" changes there, unless the query names the backslash as its ESCAPE character.
-std::string UnescapeSql(const std::string &sql) {
-	const bool in_strings = !StringUtil::Contains(LowerAscii(sql), "escape");
+//! need it, so only "\_" changes there, unless the query names the backslash as its ESCAPE character. `sql` can be a
+//! line of the query.
+std::string UnescapeSql(const std::string &sql, const std::string &query) {
+	const bool in_strings = !StringUtil::Contains(LowerAscii(query), "escape");
 	const std::string punctuation = "_*'\"`#~$&<>=!|+-%.,;:()[]{}/";
 	std::string result;
 	for (size_t i = 0; i < sql.size(); i++) {
@@ -6348,7 +6351,7 @@ std::string FindGeneratedSql(const std::string &input) {
 std::string ExtractGeneratedSql(const std::string &input) {
 	auto sql = FindGeneratedSql(input);
 	if (StringUtil::Contains(sql, "\\") && ParseStatementType(sql) == StatementType::INVALID_STATEMENT) {
-		auto unescaped = FindGeneratedSql(UnescapeSql(sql));
+		auto unescaped = FindGeneratedSql(UnescapeSql(sql, sql));
 		if (ParseStatementType(unescaped) != StatementType::INVALID_STATEMENT) {
 			return unescaped;
 		}
@@ -8911,8 +8914,9 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 					// The query without this line can be valid too, for example without its WHERE clause.
 					throw InvalidInputException("ai_fix_sql expected a corrected SQL line, got: %s", response.text);
 				}
-				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), other_error)) {
-					replacement = UnescapeSql(replacement);
+				auto query = ReplaceSqlLine(bind_data.sql, line_number, replacement);
+				if (!ValidateReadOnlySql(query, other_error)) {
+					replacement = UnescapeSql(replacement, query);
 				}
 				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), other_error)) {
 					throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "

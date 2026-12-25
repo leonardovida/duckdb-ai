@@ -454,6 +454,7 @@ def run(duckdb_path):
             "{'a': 1}",
             '{"a": 1 "b": 2}',
             '{"a": 1 /*}',
+            '{"a": 1/* one */2}',
         ):
             query(f"SELECT ai_complete_json({reply(text)});", error="malformed JSON")
         for text in (r'{"score": 0.8, "why": "it\'s good"}', 'Here is the score:~NL~{"score": 0.8}'):
@@ -611,6 +612,11 @@ def run(duckdb_path):
                 f"SELECT line_number::INT AS n, replacement_line AS l FROM ai_fix_sql({sql}, error := '{message}');"
             )
             assert (rows[0]["n"], rows[0]["l"]) == expected, (message, rows)
+        # The next line names the backslash as the escape character of the pattern.
+        answer = r"WHERE a\_b LIKE ''x\_%''"
+        sql = rf"'SELECT 1 FROM t' || chr(10) || 'WHERE' || chr(10) || 'ESCAPE ''\'' -- <<<{answer}>>>'"
+        rows = query(f"SELECT replacement_line AS l FROM ai_fix_sql({sql}, error := 'syntax error LINE 2: WHERE');")
+        assert rows == [{"l": r"WHERE a_b LIKE 'x\_%'"}], rows
         # The query without the line is valid, and it would delete every filter.
         for answer in ["I cannot fix this query.", "```sql~NL~```"]:
             sql = f"'SELECT 1 AS a' || chr(10) || 'WHERE a = = 1 -- <<<{answer}>>>'"
