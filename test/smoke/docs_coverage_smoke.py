@@ -91,4 +91,4 @@ def run(duckdb):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--duckdb", type=Path, default=ROOT / "build/release/duckdb")
-    run(parser.parse_args().duckdb)
+    run(parser.parse_args().duckdb.resolve())
