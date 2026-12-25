@@ -122,6 +122,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_complete()` and chats return the answer when Mistral ran a connector or another tool itself. They returned the tool's result or an empty answer. [#239](https://github.com/leonardovida/duckdb-ai/pull/239)
 - An answer that stops for a tool is also an error with Ollama, and with a tool that the request forces at OpenAI. It was an empty answer. [#239](https://github.com/leonardovida/duckdb-ai/pull/239)
 - A Gemini reply without content is an empty answer, or an error with Gemini's reason such as `MALFORMED_FUNCTION_CALL`, and keeps its token counts and cost. It was reported as an unreadable response. [#239](https://github.com/leonardovida/duckdb-ai/pull/239)
+- Kimi K3 models have built-in prices for `ai_estimate_cost()`, `use_builtin_model_prices` and `tenant_budget_usd`. A tenant budget was an error with these models. [#241](https://github.com/leonardovida/duckdb-ai/pull/241)
+- Cached tokens of Kimi K3 models count at 10% of the input price, and at 5% for `kimi-k3.1-pro-highspeed`, as Moonshot bills them. They counted at 50%. [#241](https://github.com/leonardovida/duckdb-ai/pull/241)
 
 ## 0.13.1 - 2026-12-24
 

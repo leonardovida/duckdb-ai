@@ -117,6 +117,13 @@ SELECT input_token_price_per_million = 2.00 AND output_token_price_per_million =
 ----
 true
 
+query TRR
+SELECT model, input_token_price_per_million, output_token_price_per_million FROM ai_model_prices() WHERE provider = 'moonshot' ORDER BY model;
+----
+kimi-k3	3.0	15.0
+kimi-k3.1-pro	2.0	10.0
+kimi-k3.1-pro-highspeed	4.0	20.0
+
 query I
 SELECT contains(source_url, 'openrouter.ai') FROM ai_model_prices() WHERE provider = 'openrouter' AND model = 'openai/gpt-4o-mini';
 ----

@@ -327,6 +327,12 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "standard text token pricing", "2026-12-23"},
 	    {"gemini", "gemini-4-argon", "completion", 4.00, 20.00, "https://ai.google.dev/gemini-api/docs/pricing",
 	     "deprecated, routes to Carbon from 2026-12-15", "2026-12-12"},
+	    {"moonshot", "kimi-k3", "completion", 3.00, 15.00, "https://platform.kimi.ai/docs/pricing/chat",
+	     "standard text token pricing", "2026-12-25"},
+	    {"moonshot", "kimi-k3.1-pro", "completion", 2.00, 10.00, "https://platform.kimi.ai/docs/pricing/chat",
+	     "standard text token pricing", "2026-12-25"},
+	    {"moonshot", "kimi-k3.1-pro-highspeed", "completion", 4.00, 20.00, "https://platform.kimi.ai/docs/pricing/chat",
+	     "standard text token pricing", "2026-12-25"},
 	    {"minimax", "MiniMax-M4", "completion", 0.80, 3.10, "https://platform.minimax.io/docs/guides/pricing-paygo",
 	     "standard text pricing", "2026-12-12"},
 	    {"minimax", "MiniMax-M3.1-Flash", "completion", 0.15, 0.60,
@@ -527,6 +533,8 @@ const std::vector<std::pair<const char *, PromptCacheRates>> &ListedPromptCacheR
 	    {"minimax-m4", {0.0625, 1.25}},
 	    {"minimax-m3-1-flash", {0.1, 1.25}},
 	    {"minimax-m3", {0.2, 1.25}},
+	    {"kimi-k3-1-pro-highspeed", {0.05, 1}},
+	    {"kimi-k3", {0.1, 1}},
 	    {"kimi-k2-5", {0.1 / 0.6, 1}},
 	    {"kimi-k2-6", {0.16 / 0.95, 1}},
 	    {"kimi-k2-7", {0.2, 1}},
@@ -665,9 +673,6 @@ std::vector<CatalogModel> ModelCatalog() {
 		models.push_back(
 		    {{"cohere", model, "embedding", -1, -1, "https://docs.cohere.com/docs/models", "", "2026-12-12"}, false});
 	}
-	models.push_back({{"moonshot", "kimi-k3.1-pro", "completion", -1, -1, "https://platform.kimi.ai/docs/pricing/chat",
-	                   "", "2026-12-12"},
-	                  false});
 	for (auto &spec : ProviderCatalog()) {
 		std::string provider = spec.provider;
 		if (provider != "typesafe") {
