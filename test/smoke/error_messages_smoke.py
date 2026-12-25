@@ -101,7 +101,7 @@ def check_errors(duckdb, url):
     for name in "abc":
         assert rows[0][name].startswith('AI provider "openai_compatible"'), rows[0][name][:200]
         assert len(rows[0][name]) < 5000, "an error quoted the whole provider reply"
-    assert rows[0]["d"] == 'AI secret "nope" was not found', rows
+    expect(rows[0]["d"], 'AI secret "nope" was not found, and no external model has this name', "ai_models()")
     Handler.status, Handler.body = 401, '{"error":{"message":"no"}}'
     expect(query(duckdb, setup + "SELECT ai_complete('a');", ok=False), "Check the API key", "none was sent")
 

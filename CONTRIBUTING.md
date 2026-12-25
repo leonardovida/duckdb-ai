@@ -84,8 +84,8 @@ request.
   unless the change intentionally updates the SQL API.
 - Add or update SQLLogicTest coverage when function behavior, option parsing, or
   result shape changes.
-- Prefer `ai_request_json` and deterministic mock-provider paths for request
-  shape coverage.
+- Prefer `ai_completion_request_json` and deterministic mock-provider paths for
+  request shape coverage.
 - Keep live Ollama or remote-provider checks optional unless the task explicitly
   requires them.
 - Update `README.md` for high-level user-facing changes.

@@ -129,7 +129,7 @@ SET duckdb_ai_deadline_ms = 'soon';
 statement error
 SELECT ai_complete('Hi', fallback := 'gpt-5.6-luna');
 ----
-<REGEX>:.*"gpt-5.6-luna" was not found.*external models or secrets.*ai_models.*
+<REGEX>:.*"gpt-5.6-luna" was not found.*ai_models.*fallback takes the names of external models or secrets.*
 
 statement error
 SELECT ai_provider_call('{}', fallback := 'backup');

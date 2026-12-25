@@ -1892,6 +1892,13 @@ CREATE OR REPLACE EXTERNAL MODEL "Written ""back""" WITH (
   provider = openai, model = 'it''s, a (model)', options = '{"max_input_tokens":2000}'
 );
 
+# A value can be any string literal or a name in double quotes. NULL is the same as no value.
+statement ok
+CREATE EXTERNAL MODEL quoted_model WITH (
+  provider = "openai", model = "gpt-5.6-luna", location = NULL, credential = null,
+  options = $${"max_input_tokens":1000}$$, capabilities = E'completion\x2Cjson_schema'
+);
+
 statement ok
 RESET debug_verify_statement;
 
@@ -1899,6 +1906,62 @@ query TTT
 SELECT name, model, options FROM ai_models() WHERE name ILIKE 'written%';
 ----
 Written "back"	it's, a (model)	{"max_input_tokens":2000}
+
+query TTTTTT
+SELECT provider, model, location, credential, options, capabilities FROM ai_models() WHERE name = 'quoted_model';
+----
+openai	gpt-5.6-luna	NULL	NULL	{"max_input_tokens":1000}	completion,json_schema
+
+statement error
+CREATE EXTERNAL MODEL quoted_model WITH (provider = 'openai', model = 'other');
+----
+External model "quoted_model" already exists. Use CREATE OR REPLACE EXTERNAL MODEL to change it
+
+statement error
+CREATE EXTERNAL MODEL IF NOT EXISTS quoted_model WITH (provider = 'openai', model = 'other');
+----
+does not support IF NOT EXISTS. Use CREATE OR REPLACE EXTERNAL MODEL
+
+statement error
+DROP EXTERNAL MODEL IF EXISTS quoted_model;
+----
+Use DROP SECRET IF EXISTS "__duckdb_ai_model_quoted_model"
+
+statement ok
+DROP SECRET IF EXISTS "__duckdb_ai_model_quoted_model";
+
+query I
+SELECT count(*) FROM ai_models() WHERE name = 'quoted_model';
+----
+0
+
+statement error
+CREATE EXTERNAL MODEL no_model WITH (provider = 'openai', model = NULL);
+----
+requires a name, provider, and model
+
+statement error
+CREATE EXTERNAL MODEL no_model WITH (provider = 'openai', model = x'41');
+----
+Expected a string and not x'41'
+
+statement error
+CREATE EXTERNAL MODEL no_model WITH (provider = 'openia', model = 'gpt-5.6-luna');
+----
+<REGEX>:.*Unsupported AI provider "openia".*Did you mean.*"openai".*
+
+statement error
+SELECT ai_completion_request_json('hello', profile := 'no_model');
+----
+AI secret "no_model" was not found, and no external model has this name
+
+statement ok
+CREATE EXTERNAL MODEL lost_key WITH (provider = 'openai', model = 'gpt-5.6-luna', credential = 'lost_key');
+
+statement error
+SELECT ai_completion_request_json('hello', profile := 'lost_key');
+----
+AI secret "lost_key" was not found. External model "lost_key" has it as its credential.
 
 query IIIIII
 SELECT max_batch_inputs = 512, context_tokens = 128000,

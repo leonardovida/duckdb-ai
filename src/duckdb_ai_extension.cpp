@@ -1827,10 +1827,12 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 	bool explicit_secret = !options.secret_name.empty();
 	//! The server of an external model that names no credential.
 	std::string location;
+	auto profile_name = options.secret_name;
+	bool external_model = false;
 	if (explicit_secret) {
-		auto profile_name = options.secret_name;
 		auto model_entry = secret_manager.GetSecretByName(transaction, ExternalModelSecretName(profile_name));
 		if (model_entry && model_entry->secret && model_entry->secret->GetType() == "duckdb_ai_model") {
+			external_model = true;
 			const auto &model_secret = dynamic_cast<const KeyValueSecret &>(*model_entry->secret);
 			std::string value;
 			if (!options.explicit_provider && TryReadSecretString(model_secret, "provider", value)) {
@@ -1857,7 +1859,11 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 	if (explicit_secret) {
 		secret_entry = secret_manager.GetSecretByName(transaction, options.secret_name);
 		if (!secret_entry || !secret_entry->secret) {
-			throw InvalidInputException("AI secret \"%s\" was not found", options.secret_name);
+			throw InvalidInputException("AI secret \"%s\" was not found%s", options.secret_name,
+			                            external_model
+			                                ? ". External model \"" + profile_name + "\" has it as its credential."
+			                                : ", and no external model has this name. FROM ai_secrets() and FROM "
+			                                  "ai_models() list the names.");
 		}
 		if (secret_entry->secret->GetType() != "duckdb_ai") {
 			throw InvalidInputException("AI secret \"%s\" must have TYPE duckdb_ai", options.secret_name);
@@ -1935,8 +1941,7 @@ void ApplyAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptions 
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
-			throw InvalidInputException("%s\nfallback takes the names of external models or secrets. SELECT name FROM "
-			                            "ai_models() lists the models.",
+			throw InvalidInputException("%s\nfallback takes the names of external models or secrets.",
 			                            duckdb_ai::ErrorMessage(ex));
 		}
 		// The external model clears its name once it is resolved. Keep it for error messages.
@@ -9391,6 +9396,7 @@ unique_ptr<FunctionData> ExternalModelBind(ClientContext &, TableFunctionBindInp
 	if (bind_data->name.empty() || bind_data->provider.empty() || bind_data->model.empty()) {
 		throw BinderException("CREATE EXTERNAL MODEL requires a name, provider, and model");
 	}
+	duckdb_ai::ProviderDefaults(bind_data->provider);
 	if (!bind_data->model_type.empty() && bind_data->model_type != "completion" &&
 	    bind_data->model_type != "embedding" && bind_data->model_type != "decision") {
 		throw BinderException("CREATE EXTERNAL MODEL model_type must be completion, embedding or decision");
@@ -9412,10 +9418,17 @@ void ExternalModelFunction(ClientContext &context, TableFunctionInput &data_p, D
 		return;
 	}
 	auto &bind_data = data_p.bind_data->Cast<ExternalModelBindData>();
+	auto secret_name = ExternalModelSecretName(bind_data.name);
+	auto transaction = CatalogTransaction::GetSystemCatalogTransaction(context);
+	if (!bind_data.replace && SecretManager::Get(context).GetSecretByName(transaction, secret_name)) {
+		throw InvalidInputException("External model \"%s\" already exists. Use CREATE OR REPLACE EXTERNAL MODEL to "
+		                            "change it",
+		                            bind_data.name);
+	}
 	CreateSecretInput input;
 	input.type = "duckdb_ai_model";
 	input.provider = "config";
-	input.name = Identifier(ExternalModelSecretName(bind_data.name));
+	input.name = Identifier(secret_name);
 	input.on_conflict = bind_data.replace ? OnCreateConflict::REPLACE_ON_CONFLICT : OnCreateConflict::ERROR_ON_CONFLICT;
 	input.persist_type = SecretPersistType::DEFAULT;
 	input.options["ai_provider"] = Value(bind_data.provider);
@@ -12598,24 +12611,22 @@ public:
 			throw ParserException("Expected an external model identifier");
 		}
 		position++;
-		if (token.text.size() >= 2 && token.text.front() == '"' && token.text.back() == '"') {
-			return Unquote(token.text, '"');
-		}
-		return token.text;
+		return IsQuotedIdentifier(token.text) ? Unquote(token.text) : token.text;
 	}
 
-	//! A quoted string, or the unquoted tokens up to the next ',' or ')' joined without spaces, which keeps model names
+	//! A quoted value, or the unquoted tokens up to the next ',' or ')' joined without spaces, which keeps model names
 	//! such as gpt-4o-mini and llama3.2 and URLs intact. The tokens do not say where whitespace was, so a value with
-	//! spaces has to be quoted.
+	//! spaces has to be quoted. NULL is the same as no value.
 	std::string ValueText() {
 		if (AtEnd()) {
 			throw ParserException("Expected an external model option value");
 		}
 		auto &token = tokens[position];
-		if (token.type == TokenType::STRING_LITERAL && token.text.size() >= 2 && token.text.front() == '\'') {
+		if (token.type == TokenType::STRING_LITERAL) {
 			position++;
-			return Unquote(token.text, '\'');
+			return StringText(token.text);
 		}
+		auto start = position;
 		std::string value;
 		while (!AtEnd() && tokens[position].text != "," && tokens[position].text != ")") {
 			value += tokens[position++].text;
@@ -12623,7 +12634,10 @@ public:
 		if (value.empty()) {
 			throw ParserException("Expected an external model option value");
 		}
-		return value;
+		if (position == start + 1 && IsQuotedIdentifier(value)) {
+			return Unquote(value);
+		}
+		return StringUtil::CIEquals(value, "null") ? std::string() : value;
 	}
 
 	//! The statement must end here: returns how many tokens it spans, including a closing ';'.
@@ -12651,15 +12665,25 @@ private:
 		       type == TokenType::END_OF_INPUT_AUTOCOMPLETE;
 	}
 
-	static std::string Unquote(const std::string &text, char quote) {
-		std::string value;
-		for (idx_t i = 1; i + 1 < text.size(); i++) {
-			value.push_back(text[i]);
-			if (text[i] == quote && i + 2 < text.size() && text[i + 1] == quote) {
-				i++;
+	static bool IsQuotedIdentifier(const std::string &text) {
+		return text.size() >= 2 && text.front() == '"' && text.back() == '"';
+	}
+
+	//! The name in a quoted identifier.
+	static std::string Unquote(const std::string &text) {
+		return StringUtil::Replace(text.substr(1, text.size() - 2), "\"\"", "\"");
+	}
+
+	//! The text of a string literal: '...', E'...' or $$...$$.
+	static std::string StringText(const std::string &literal) {
+		auto expressions = Parser::GetBuiltinParser().ParseExpressionList(literal);
+		if (expressions.size() == 1 && expressions[0]->GetExpressionClass() == ExpressionClass::CONSTANT) {
+			auto &constant = expressions[0]->Cast<ConstantExpression>().GetLiteral();
+			if (constant.kind == LiteralKind::STRING) {
+				return constant.text;
 			}
 		}
-		return value;
+		throw ParserException("Expected a string and not %s", literal);
 	}
 
 	const vector<SimpleToken> &tokens;
@@ -12682,6 +12706,13 @@ public:
 	static ParserExtensionParseResult Parse(ParserExtensionInfo *, const vector<SimpleToken> &tokens) {
 		try {
 			ExternalModelTokenScanner scanner(tokens);
+			if (scanner.ConsumeKeyword("drop") && scanner.ConsumeKeyword("external") &&
+			    scanner.ConsumeKeyword("model")) {
+				std::string if_exists =
+				    scanner.ConsumeKeyword("if") && scanner.ConsumeKeyword("exists") ? "IF EXISTS " : "";
+				return ParseError("DROP EXTERNAL MODEL is not supported. Use DROP SECRET " + if_exists +
+				                  SQLQuotedIdentifier(ExternalModelSecretName(scanner.Identifier())));
+			}
 			if (!scanner.ConsumeKeyword("create")) {
 				return ParserExtensionParseResult();
 			}
@@ -12696,6 +12727,11 @@ public:
 				return ParserExtensionParseResult();
 			}
 			data->name = scanner.Identifier();
+			if (StringUtil::CIEquals(data->name, "if") && scanner.ConsumeKeyword("not")) {
+				return ParseError(
+				    "CREATE EXTERNAL MODEL does not support IF NOT EXISTS. Use CREATE OR REPLACE EXTERNAL "
+				    "MODEL");
+			}
 			if (!scanner.ConsumeKeyword("with") || !scanner.Consume("(")) {
 				return ParseError("CREATE EXTERNAL MODEL requires WITH (...)");
 			}

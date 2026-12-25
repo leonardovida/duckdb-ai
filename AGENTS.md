@@ -28,7 +28,10 @@ source-backed, and validated against the local DuckDB extension tooling.
 | JSON parsing and JSON Schema validation | `src/duckdb_ai_json.cpp` |
 | Which parts of a `response_schema` each provider receives | `src/duckdb_ai_response_schema.cpp` |
 | `ai_enrich`: which rows to call, batches, saving | `src/duckdb_ai_enrich.cpp` (a new row function also needs an entry in `EnrichTasks()`) |
-| `ai_chat` messages and `ai_chat_stream` | `src/duckdb_ai_chat.cpp` |
+| `ai_enrich` jobs that run in the background | `src/duckdb_ai_enrich_jobs.cpp` |
+| `ai_chat` messages, `ai_chat_stream` and answers read with `ai_chat_read` | `src/duckdb_ai_chat.cpp` |
+| Work that goes on after its statement, and its connections | `src/duckdb_ai_background.cpp` |
+| Tenants, `ai_lock_tenant` and helper connections | `src/duckdb_ai_tenants.cpp` |
 | `ai_eval`, `ai_auto` and graders | `src/duckdb_ai_evals.cpp` |
 | SQL macros and tables for prompts, traces, jobs and model selection | `src/include/duckdb_ai_{registry,traces,jobs,selection}.hpp` |
 
@@ -81,7 +84,7 @@ npm run build
 - Keep provider credentials out of SQL arguments. Use environment variables or
   `TYPE duckdb_ai` DuckDB secrets.
 - Keep deterministic tests free of live network calls. Use
-  `ai_request_json(...)` and mock-provider tests for request-shape and provider
+  `ai_completion_request_json(...)` and mock-provider tests for request-shape and provider
   behavior.
 - Only run live Ollama or remote-provider smoke tests when the task explicitly
   asks for them or provides credentials/context.
