@@ -550,7 +550,8 @@ struct SchemaColumnInfo {
 	std::string name;
 	std::string type;
 	bool nullable;
-	std::string default_value;
+	//! The DEFAULT or GENERATED clause, or an empty string.
+	std::string expression;
 	std::string comment;
 };
 
@@ -5588,11 +5589,11 @@ std::string FindSqlBlock(const std::string &input) {
 	return StripMarkdownSqlFence(input);
 }
 
-//! Returns whether a line of a model reply is the first line of a query, or of a statement that has to be rejected.
-bool StartsStatement(const std::string &line) {
+//! Returns whether a word starts a statement that has to be rejected. The word is in upper case.
+bool StartsOtherStatement(const std::string &word) {
 	static const std::set<std::string> other_statements = {"ALTER",  "COPY",    "CREATE", "DELETE",   "DROP",  "EXPORT",
 	                                                       "INSERT", "EXPLAIN", "MERGE",  "TRUNCATE", "UPDATE"};
-	return StartsWithSqlKeyword(line) || other_statements.count(line.substr(0, line.find(' '))) > 0;
+	return other_statements.count(word) > 0;
 }
 
 //! Returns the statement at the start of the text without the prose that follows it. For a syntax error, returns an
@@ -5649,15 +5650,18 @@ std::string ExtractGeneratedSql(const std::string &input) {
 	// The query is below a line of prose.
 	for (size_t start = 0; start < output.size(); start++) {
 		auto line = TrimAscii(output.substr(start, output.find('\n', start) - start));
-		if (StartsStatement(line)) {
+		auto word = line.substr(0, line.find_first_of(" \t("));
+		auto is_query = StartsWithSqlKeyword(line);
+		if (is_query || StartsOtherStatement(StringUtil::Upper(word))) {
 			size_t error_position;
 			auto statement = StatementBeforeProse(output.substr(start), error_position);
 			if (!statement.empty()) {
 				return statement;
 			}
-			// Prose can start with a keyword: "With this schema, the query is:". Any other line starts a statement with
-			// a syntax error, and its last lines can be a valid query that does something else.
-			if (!IsSentence(line) || error_position > line.size()) {
+			// Prose can start with a keyword: "With this schema, the query is:" or "create a view first". Any other
+			// line starts a statement with a syntax error, and its last lines can be a valid query that does something
+			// else.
+			if ((is_query || StartsOtherStatement(word)) && (!IsSentence(line) || error_position > line.size())) {
 				return FirstStatement(output.substr(start));
 			}
 		}
@@ -6048,9 +6052,9 @@ vector<SchemaColumnInfo> ExtractSchemaColumns(TableCatalogEntry &table) {
 		info.type = column.Type().ToString();
 		info.nullable = not_null_cols.find(i) == not_null_cols.end();
 		if (column.Generated()) {
-			info.default_value = column.GeneratedExpression().ToString();
+			info.expression = "GENERATED ALWAYS AS (" + column.GeneratedExpression().ToString() + ")";
 		} else if (column.HasDefaultValue()) {
-			info.default_value = column.DefaultValue().ToString();
+			info.expression = "DEFAULT " + column.DefaultValue().ToString();
 		}
 		info.comment = ValueToOptionalString(column.Comment());
 		columns.push_back(std::move(info));
@@ -6299,8 +6303,8 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 			if (!column.nullable) {
 				out << " NOT NULL";
 			}
-			if (!semantic && !column.default_value.empty()) {
-				out << " DEFAULT " << column.default_value;
+			if (!semantic && !column.expression.empty()) {
+				out << " " << column.expression;
 			}
 			if (!semantic && !column.comment.empty()) {
 				out << " -- " << column.comment;

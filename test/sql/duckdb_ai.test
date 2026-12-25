@@ -439,10 +439,10 @@ statement ok
 INSERT INTO ai_schema_prompt_orders VALUES (1, 'new', 'first sample'), (2, 'done', 'second sample'), (3, 'new', 'third sample');
 
 statement ok
-CREATE TABLE ai_schema_prompt_hidden(id INTEGER);
+CREATE TABLE ai_schema_prompt_hidden(id INTEGER, next_id INTEGER GENERATED ALWAYS AS (id + 1));
 
 query I
-SELECT contains(summary, 'ai_schema_prompt_orders') AND contains(summary, '"id" INTEGER NOT NULL') AND contains(summary, '"status" VARCHAR DEFAULT') FROM ai_schema_prompt();
+SELECT contains(summary, 'ai_schema_prompt_orders') AND contains(summary, '"id" INTEGER NOT NULL') AND contains(summary, '"status" VARCHAR DEFAULT') AND contains(summary, '"next_id" INTEGER GENERATED ALWAYS AS (') FROM ai_schema_prompt();
 ----
 true
 
