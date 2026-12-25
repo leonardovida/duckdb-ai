@@ -20,6 +20,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - An empty answer from Claude, and `null` content from OpenAI-compatible servers, is an empty string. It was an error, unlike an empty answer from other providers. [#184](https://github.com/leonardovida/duckdb-ai/pull/184)
 - `ai_classify_labels()` returns every label of replies such as `billing; support`, `billing and support` and `["billing, support"]`. It returned only the first one. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
 - `ai_classify_labels()` leaves out a label that the model answers with "no", as in `billing: yes` and `support: no`. It returned both. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
+- `ai_classify_labels()` fails for a list such as `- billing` and `- other` when `other` is not an allowed label. It returned `billing` and dropped the rest. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
 - `ai_classify()` and `ai_classify_labels()` find the labels in a JSON object, in an array with text around it, and below a line such as `Here are the labels:`. `ai_classify_labels()` reads `None` as no label. These replies were errors. [#185](https://github.com/leonardovida/duckdb-ai/pull/185)
 
 ## 0.13.1 - 2026-12-24

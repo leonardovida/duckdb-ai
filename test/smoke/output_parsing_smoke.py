@@ -225,6 +225,17 @@ def run(duckdb_path):
                 value(f"ai_classify_labels({reply(text)}, ['billing: overdue', 'technical', 'sales'])::VARCHAR")
                 == "['billing: overdue', technical]"
             ), text
+        for text in ("1. Low, 2. High", "1. Low | 2. High", "1. 1. Low~NL~2. 2. High"):
+            assert (
+                value(f"ai_classify_labels({reply(text)}, ['1. Low', '2. High'])::VARCHAR") == "[1. Low, 2. High]"
+            ), text
+        text = "yes: no~NL~no: no~NL~maybe: yes"
+        assert value(f"ai_classify_labels({reply(text)}, ['yes', 'no', 'maybe'])::VARCHAR") == "[maybe]"
+        text = "billing: overdue (30 days), technical"
+        assert (
+            value(f"ai_classify_labels({reply(text)}, ['billing', 'billing: overdue', 'technical'])::VARCHAR")
+            == "['billing: overdue', technical]"
+        )
         comma_labels = "['billing, overdue', 'performance']"
         for text in ("billing, overdue, performance", "[billing, overdue, performance]"):
             assert value(f"len(ai_classify_labels({reply(text)}, {comma_labels}))") == 2, text
@@ -233,6 +244,8 @@ def run(duckdb_path):
             "None~NL~billing",
             "billing, technical~NL~other",
             "billing, technical~NL~- other",
+            "- billing~NL~- other",
+            "Here are the labels:~NL~billing~NL~other",
             '{"labels": ["other"], "warnings": []}',
             '{"category": "other", "warnings": []}',
             "No label applies: billing, technical",

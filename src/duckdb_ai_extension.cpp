@@ -4756,20 +4756,27 @@ bool NamesLabel(const std::vector<std::string> &labels, const std::string &part,
 		if (MatchClassificationLabel(labels, text, canonical)) {
 			return true;
 		}
+		// The longest label wins, as "billing" can also be the start of the label "billing: overdue".
+		size_t label_end = 0;
 		for (std::string separator :
 		     {":", "=", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
-			// The label can contain a separator itself: "billing: overdue".
 			for (auto position = text.find(separator); position != std::string::npos;
 			     position = text.find(separator, position + 1)) {
-				if (!MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
+				std::string match;
+				if (position <= label_end ||
+				    !MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), match)) {
 					continue;
 				}
+				canonical = std::move(match);
+				label_end = position;
 				if (remark) {
 					*remark = StringUtil::Replace(text.substr(position + separator.size()), ")", "");
 					*remark = LowerAscii(CleanLabelReply(*remark));
 				}
-				return true;
 			}
+		}
+		if (label_end > 0) {
+			return true;
 		}
 	}
 	return false;
@@ -4838,8 +4845,11 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 			}
 		}
 		if (length == 0) {
+			length = PunctuationLength(text, position);
+		}
+		if (length == 0) {
 			auto rest = text.substr(position);
-			length = MaxValue(PunctuationLength(text, position), rest.size() - StripListMarker(rest).size());
+			length = rest.size() - StripListMarker(rest).size();
 		}
 		if (length == 0) {
 			return false;
@@ -5021,7 +5031,7 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	std::string canonical;
 	for (auto &line : StringUtil::Split(text, '\n')) {
 		// A line that is a label can itself start like a list item, such as "1. Low".
-		auto item = MatchClassificationLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
+		auto item = NamesLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
 		auto parts = StringUtil::Split(item, ',');
 		for (size_t start = 0; start < parts.size();) {
 			auto length = MinValue<size_t>(max_commas + 1, parts.size() - start);
@@ -5031,7 +5041,8 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 				for (size_t i = 1; i < length; i++) {
 					piece += "," + parts[start + i];
 				}
-				if (length == 1 || MatchClassificationLabel(labels, CleanLabelReply(piece), canonical)) {
+				if (length == 1 || (NamesLabel(labels, CleanLabelReply(piece), canonical) &&
+				                    std::count(canonical.begin(), canonical.end(), ',') >= int64_t(length) - 1)) {
 					break;
 				}
 			}
@@ -5045,14 +5056,24 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	return pieces;
 }
 
-//! Returns whether the text below the labels of a reply explains them. A list or a word can be one more label.
-bool IsExplanation(const std::string &text) {
+bool IsListItem(const std::string &line) {
+	return StripListMarker(line) != TrimAscii(line);
+}
+
+//! Returns whether one of the lines can be a label: a list item, or only one or two words.
+bool HasLabelLine(const std::string &text) {
 	for (auto &line : StringUtil::Split(text, '\n')) {
-		if (StripListMarker(line) != TrimAscii(line)) {
-			return false;
+		auto words = StringUtil::Split(TrimAscii(line), ' ').size();
+		if (IsListItem(line) || words == 1 || words == 2) {
+			return true;
 		}
 	}
-	return StringUtil::EndsWith(TrimAscii(text), ".") && StringUtil::Split(text, ' ').size() > 2;
+	return false;
+}
+
+//! Returns whether the text below the labels of a reply explains them.
+bool IsExplanation(const std::string &text) {
+	return !HasLabelLine(text) && StringUtil::EndsWith(TrimAscii(text), ".");
 }
 
 // Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
@@ -5079,7 +5100,9 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		outputs.clear();
 		return true;
 	}
-	if (is_array || ReadLabelSequence(labels, answer, outputs)) {
+	// With the labels "yes" and "no", a label that comes twice can also be the answer for another one.
+	if (is_array || (ReadLabelSequence(labels, answer, outputs) &&
+	                 std::set<std::string>(outputs.begin(), outputs.end()).size() == outputs.size())) {
 		return true;
 	}
 	// A list with a remark after some labels: "billing: the invoice is wrong", or "billing: no".
@@ -5104,13 +5127,14 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		return true;
 	}
 	// Labels in the first line, and then an explanation that names no other label.
-	first_line = text.substr(0, text.find('\n'));
-	if (IsExplanation(text.substr(first_line.size())) && ReadLabelSequence(labels, first_line, outputs) &&
+	if (IsExplanation(other_lines) && ReadLabelSequence(labels, first_line, outputs) &&
 	    outputs.size() >= named.size()) {
 		return true;
 	}
-	// With fewer than two labels, the rest of the reply is an explanation of the first one.
-	if (!bracketed && !denied && std::set<std::string>(named.begin(), named.end()).size() < 2 &&
+	// With fewer than two labels, the rest of the reply is an explanation of the first one. In a list, or below an
+	// introduction, it can be another label.
+	const bool is_list = (IsListItem(first_line) || answer.size() < text.size()) && HasLabelLine(other_lines);
+	if (!bracketed && !denied && !is_list && std::set<std::string>(named.begin(), named.end()).size() < 2 &&
 	    CanonicalClassificationLabel(parameter, text, canonical, error)) {
 		outputs = {canonical};
 		return true;
