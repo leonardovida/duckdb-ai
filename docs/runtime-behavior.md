@@ -146,6 +146,10 @@ characters, and other escaped content are included in the byte limit. A single
 input that exceeds an external model's declared context or byte limit fails
 explicitly.
 
+Most providers reject a text that is longer than the model's limit. Ollama and
+Gemini embed its beginning and report no error. Split long texts with
+[`ai_generate_chunks()`](functions.md#ai_generate_chunksinput-) first.
+
 ### What happens when one input fails
 
 By default, an error fails the statement. With `on_error := 'null'` or
@@ -256,7 +260,7 @@ passes quickly:
 | The provider asks to wait for more than 2 minutes or sends `x-should-retry: false` | No retry | `n` retries |
 | Server refused the connection or was not found | No retry | `n` retries |
 | Timeout | No retry | `n` retries |
-| Other 4xx | No retry | No retry |
+| HTTP 501 or another 4xx | No retry | No retry |
 
 Some providers send an error with HTTP status 200. OpenRouter does so when a
 model fails after it started, and Claude when a stream fails. Such a reply

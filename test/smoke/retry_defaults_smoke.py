@@ -155,7 +155,7 @@ def run(duckdb):
         assert count == 1 and error.endswith("returned an error: the reason"), (count, error)
 
         # These do not recover by waiting, or would multiply the time limit and possibly the bill.
-        for status in (400, 401, 404):
+        for status in (400, 401, 404, 501):
             assert attempts(status=status)[0] == 1, status
         for body in EXHAUSTED:
             assert attempts(status=429, body=body)[0] == 1, body
