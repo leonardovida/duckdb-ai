@@ -87,7 +87,58 @@ def run(duckdb):
             assert rows[0]["usage_error"] == expected, rows
             checks += 1
 
+        # The type and message of an error object come before other fields with these names.
+        body = '{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"r"}'
+        rows = execute(f"SELECT ai_try_complete('lookup', provider := 'openai', {options}).error AS error;")
+        assert rows[0]["error"] == prefix + " [type=overloaded_error]: Overloaded", rows
+        checks += 1
+
         status = 200
+        # Only the answer is returned as the answer. OpenRouter reports a failed model with HTTP 200, and keeps the reason
+        # of the model's provider in "raw".
+        citation = '"annotations":[{"url_citation":{"content":"a source"}}]'
+        returned = 'AI provider "openai" (openai_chat, model "lookup-mock") returned '
+        for body, text, error, http_status in (
+            ('{"choices":[{"message":{"content":null,' + citation + '},"finish_reason":"stop"}]}', "", None, 200),
+            ('{"choices":[{"delta":{"content":"in a delta"},"finish_reason":"stop"}]}', "in a delta", None, 200),
+            ('{"result":{"content":"in a wrapper"}}', "in a wrapper", None, 200),
+            ('{"error":null,"choices":[{"message":{"content":"fine"}}]}', "fine", None, 200),
+            (
+                '{"error":{"code":502,"message":"Provider returned error","metadata":{"raw":"out of memory"}}}',
+                None,
+                returned + "HTTP 502: Provider returned error: out of memory",
+                502,
+            ),
+            (
+                '{"choices":[{"message":{"content":"par"},"finish_reason":"error","error":{"code":429,"message":"slow"}}]}',
+                None,
+                returned + "HTTP 429: slow",
+                429,
+            ),
+            (
+                '{"error":{"type":"bad","message":"no"},"request":{"messages":[{"content":"the prompt"}]}}',
+                None,
+                returned + "an error [type=bad]: no",
+                200,
+            ),
+        ):
+            rows = execute(
+                f"""
+                CREATE TEMP TABLE result AS SELECT ai_try_complete('lookup', provider := 'openai', {options}) r;
+                SELECT r.response, r.error, http_status FROM result CROSS JOIN ai_usage();
+            """
+            )
+            assert rows == [{"response": text, "error": error, "http_status": http_status}], (body, rows)
+            checks += 1
+        # A redaction service can also list the originals that it found.
+        for body, text in (
+            ('{"status":"ok","entities":[{"text":"alice@example.com"}]}', None),
+            ('{"entities":[{"text":"alice@example.com"}],"result":{"text":"mail [EMAIL]"}}', "mail [EMAIL]"),
+        ):
+            rows = execute(f"SELECT ai_redact('lookup', provider := 'privacy_filter', {options}) AS text;")
+            assert rows == [{"text": text}], (body, rows)
+            checks += 1
+
         # Direct usage reads must reject unsigned overflow and non-integer JSON
         # values without searching nested fields for a replacement.
         for token, expected in (

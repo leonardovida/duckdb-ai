@@ -85,6 +85,12 @@ class ChatServer:
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
+                first = [call[1] for call in owner.calls].count(self.path) == 1
+                if mode == "busy" or (mode == "busy_once" and first):
+                    failure = {"type": "overloaded_error", "code": 529, "message": "try again"}
+                    self.event({"type": "error", "error": failure})
+                    self.wfile.write(b"0\r\n\r\n")
+                    return
                 for index, word in enumerate(words):
                     self.piece(word)
                     if mode == "cut":
@@ -322,6 +328,13 @@ def stream(duckdb):
                 assert "".join(row[1] for row in rows) == answer[0][0] == expected, (rows, answer)
             # A server that ignores "stream" still answers, in one piece.
             assert shell(duckdb, server, STREAM.format(options), mode="nostream")[0][0][1] == ANSWER
+            # An error event before the first piece is like a request with that HTTP status, so it is sent again.
+            retried = STREAM.format(options).replace(", retry_count := 0", "")
+            query = retried + "SELECT status, retries FROM ai_usage();"
+            rows, events = shell(duckdb, server, query, mode="busy_once")
+            assert "".join(row[1] for row in rows) == ANSWER and events == [["ok", 1]], (rows, events)
+            error = shell(duckdb, server, STREAM.format(options), mode="busy", fails=True)
+            assert "returned HTTP 529 [type=overloaded_error]: try again" in error, error
 
         # An error after the first piece is reported, and the pieces are not sent again by a retry.
         for mode, expected in (("cut", "partial file"), ("midway", "overloaded, key [redacted]")):

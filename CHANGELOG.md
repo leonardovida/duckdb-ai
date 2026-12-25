@@ -39,6 +39,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_enrich()` applies `max_concurrent_requests` when `eval` picks the model. It had no effect. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
 - `ai_generate_chunks()` and `ai_prep_search()` keep a Markdown table row whole when it fits in a chunk, as documented. A sentence inside the row could split it. Refresh the stored chunks of documents with such tables. [#191](https://github.com/leonardovida/duckdb-ai/pull/191)
 - `ai_prep_search()` finds headings that are indented by up to 3 spaces or have a tab after the `#`, and leaves the closing marks of `## Title ##` out of `heading`. [#191](https://github.com/leonardovida/duckdb-ai/pull/191)
+- An error that comes with HTTP status 200, as from OpenRouter when a model fails, or in a Claude stream before the first piece, counts as the HTTP status that it names. It is retried and passed to `fallback` models. The call failed at once, and `ai_enrich()` counted a failed attempt for a rate limit. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
+- An empty answer with citations is an empty string, and an error that repeats the prompt is an error. The text of a citation, or the prompt, was returned as the answer. `ai_redact()` no longer takes a text that a Privacy Filter service found for the masked text. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
+- Provider errors include the reason that OpenRouter passes on, instead of only `Provider returned error`, and the type of a Claude error, such as `overloaded_error`. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
 
 ## 0.13.1 - 2026-12-24
 
