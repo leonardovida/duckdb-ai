@@ -2,8 +2,10 @@
 """ai_chat_start returns before the answer is there, and ai_chat_read gets the text in pieces with separate statements."""
 
 import argparse
+import contextlib
 import ctypes
 import os
+import resource
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -126,9 +128,36 @@ def cancelled(library):
             assert reader.result() == 1, "the reader did not see the end"
         db.read(1, "('', 1, true)")
         db.read(0, f"('{FIRST}', 1, true)", function="ai_chat_cancel")
-        # The provider notices when it writes the next words.
+        # The provider notices when it writes the next words, unless it writes them all at once.
+        db.server.pause = 0.2
         db.server.gate.set()
         assert db.server.disconnected.wait(5), "the request went on"
+
+
+def file_limit(library):
+    """A process that can open no more files says so, and does not blame the server."""
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    held = []
+    with Chats(library) as db, ThreadPoolExecutor(1) as pool:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (128, limits[1]))
+        try:
+            with contextlib.suppress(OSError):
+                while True:
+                    held.append(os.open(os.devnull, os.O_RDONLY))
+            with fails("too many open files"):
+                db.run("SELECT ai_complete('Hi', retry_count := 0)")
+            db.start()
+            with fails('for example with "ulimit -n 4096"'):
+                db.run("FROM ai_chat_read(getvariable('chat'))")
+            # A retry can find a free one.
+            answer = pool.submit(db.run, "SELECT ai_complete('Hi')")
+            time.sleep(0.3)
+            assert not answer.done(), "the call was not tried again"
+        finally:
+            for file in held:
+                os.close(file)
+            resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+        assert answer.result() == 1
 
 
 def errors(library):
@@ -227,7 +256,12 @@ if __name__ == "__main__":
     # The database reads its defaults from the environment of this process.
     for name in [name for name in os.environ if name.startswith("DUCKDB_AI_")]:
         del os.environ[name]
-    for check in (pieces, many_readers, time_limit, cancelled, errors, closes, outlives_its_client, tenants, limit):
+    # An open answer needs four files with its side of the server. macOS starts a program with a limit of 256.
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft != resource.RLIM_INFINITY and soft < 4096:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
+    checks = (pieces, many_readers, time_limit, cancelled, file_limit, errors, closes, outlives_its_client, tenants)
+    for check in (*checks, limit):
         started = time.monotonic()
         check(args.library)
         print(f"ok {check.__name__} ({time.monotonic() - started:.1f}s)", flush=True)

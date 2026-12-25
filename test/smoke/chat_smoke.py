@@ -32,6 +32,7 @@ class ChatServer:
         self.disconnected = threading.Event()
         self.gate = threading.Event()
         self.gate.set()
+        self.pause = 0
         owner = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -124,6 +125,7 @@ class ChatServer:
                         self.event({"type": "error", "error": {"message": "overloaded, key mock-key"}})
                     if index == 0:
                         owner.gate.wait(timeout=15)
+                    time.sleep(owner.pause)
                 self.end(reason)
                 self.wfile.write(b"0\r\n\r\n")
 

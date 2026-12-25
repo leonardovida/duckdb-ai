@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -1749,18 +1750,27 @@ std::string TruncateErrorBody(std::string body) {
 
 class TransportException : public IOException {
 public:
-	TransportException(CURLcode code_p, long proxy_status_p, const std::string &message)
-	    : IOException(message), code(code_p), proxy_status(proxy_status_p) {
+	TransportException(CURLcode code_p, long proxy_status_p, bool at_file_limit_p, const std::string &message)
+	    : IOException(message), code(code_p), proxy_status(proxy_status_p), at_file_limit(at_file_limit_p) {
 	}
 
 	bool IsTemporary() const {
-		return proxy_status == 0 ? IsDroppedConnection(code) : IsRetryableHttpStatus(proxy_status);
+		return at_file_limit || (proxy_status == 0 ? IsDroppedConnection(code) : IsRetryableHttpStatus(proxy_status));
 	}
 
 	CURLcode code;
 	//! The HTTP status of a proxy that refused to connect to the server, or 0.
 	long proxy_status;
+	//! Whether this process could not open another file or connection.
+	bool at_file_limit;
 };
+
+//! Returns whether this process has reached its limit of open files. curl reports that as a server it cannot reach.
+bool AtFileLimit() {
+	errno = 0;
+	std::ifstream file("/dev/null");
+	return !file.is_open() && (errno == EMFILE || errno == ENFILE);
+}
 
 //! curl reports a refusing proxy as a failed read, and says what is wrong with a certificate only in its error buffer.
 std::string TransportError(CURLcode code, long proxy_status, const std::string &detail) {
@@ -1895,10 +1905,10 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 			if (proxy_status >= 200 && proxy_status < 300) {
 				proxy_status = 0;
 			}
-			throw TransportException(
-			    result, proxy_status,
-			    "AI provider request failed: " + TransportError(result, proxy_status, error_detail) + " (" +
-			        UrlOrigin(url) + ")");
+			auto at_file_limit = proxy_status == 0 && AtFileLimit();
+			auto reason = at_file_limit ? "too many open files" : TransportError(result, proxy_status, error_detail);
+			throw TransportException(result, proxy_status, at_file_limit,
+			                         "AI provider request failed: " + reason + " (" + UrlOrigin(url) + ")");
 		}
 		if (throw_http_errors && (status < 200 || status >= 300)) {
 			throw IOException("AI provider returned HTTP %ld: %s", status, TruncateErrorBody(response.body));
@@ -2105,6 +2115,10 @@ std::string TransportHint(const ProviderConfig &config, const CompletionOptions 
                           const TransportException &error) {
 	auto code = error.code;
 	auto proxy = ProxyVariable(url);
+	if (error.at_file_limit) {
+		return "\nThis process has reached its limit of open files. Raise it before you start DuckDB, for example "
+		       "with \"ulimit -n 4096\", or run fewer requests at the same time.";
+	}
 	if (error.proxy_status == 407) {
 		return "\nThe proxy in " + proxy + " needs a user name and a password.";
 	}
@@ -2594,7 +2608,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 					limits->Finish(0);
 				}
 				if (transport) {
-					throw TransportException(transport->code, transport->proxy_status,
+					throw TransportException(transport->code, transport->proxy_status, transport->at_file_limit,
 					                         ErrorMessage(ex) + TransportHint(config, options, url, *transport));
 				}
 				throw;
