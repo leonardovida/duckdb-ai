@@ -88,6 +88,28 @@ def many_readers(library):
         assert all(reader.result() == 1 for reader in waiting)
 
 
+def time_limit(library):
+    """A read without new text returns before max_execution_time stops it, so that the client can go on."""
+    with Chats(library) as db, ThreadPoolExecutor(3) as pool:
+        db.server.gate.clear()
+        db.start()
+        db.read(0, f"('{FIRST}', 1, false)")
+
+        def read(seconds):
+            client = db.connect()
+            db.run("SET VARIABLE chat = (SELECT chat_id FROM chat)", client)
+            db.run(f"SET max_execution_time = {seconds * 1000}", client)
+            started = time.monotonic()
+            rows = "ai_chat_read(getvariable('chat'), position := 1)"
+            db.holds(f"(SELECT (text, position, finished) FROM {rows}) = ('', 1, false)", client)
+            return time.monotonic() - started
+
+        limits = [3, 1, 2]
+        for seconds, took in zip(limits, pool.map(read, limits)):
+            assert 0.3 * seconds < took < seconds, (seconds, took)
+        db.server.gate.set()
+
+
 def cancelled(library):
     with Chats(library) as db:
         db.server.gate.clear()
@@ -205,7 +227,7 @@ if __name__ == "__main__":
     # The database reads its defaults from the environment of this process.
     for name in [name for name in os.environ if name.startswith("DUCKDB_AI_")]:
         del os.environ[name]
-    for check in (pieces, many_readers, cancelled, errors, closes, outlives_its_client, tenants, limit):
+    for check in (pieces, many_readers, time_limit, cancelled, errors, closes, outlives_its_client, tenants, limit):
         started = time.monotonic()
         check(args.library)
         print(f"ok {check.__name__} ({time.monotonic() - started:.1f}s)", flush=True)

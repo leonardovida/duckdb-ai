@@ -6,6 +6,7 @@
 #include "duckdb_ai_chat.hpp"
 
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parallel/interrupt.hpp"
 #include "duckdb/storage/object_cache.hpp"
 #include "duckdb_ai_background.hpp"
@@ -301,7 +302,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr idx_t MAX_OPEN_CHATS = 256;
 //! ai_chat_read returns without new text after this time, before proxies between client and server give up.
-constexpr auto LONGEST_READ = std::chrono::seconds(10);
+constexpr auto LONGEST_READ = std::chrono::milliseconds(10000);
+constexpr auto CHECK_INTERVAL = std::chrono::seconds(1);
 //! An answer that nobody reads any more is stopped, because every piece costs money.
 constexpr auto STOP_UNREAD_AFTER = std::chrono::seconds(60);
 constexpr auto FORGET_AFTER = std::chrono::minutes(10);
@@ -369,7 +371,7 @@ public:
 		last_use = Clock::now();
 	}
 
-	//! Called every second. Returns false when the chat can be forgotten.
+	//! Called at least every CHECK_INTERVAL. Returns false when the chat can be forgotten.
 	bool Check() {
 		bool finished = IsFinished();
 		{
@@ -445,6 +447,7 @@ public:
 			if (watcher.joinable()) {
 				watcher.join();
 			}
+			next_check = Clock::now() + CHECK_INTERVAL;
 			watcher = std::thread([this]() { Watch(); });
 			watching = true;
 		}
@@ -454,6 +457,15 @@ public:
 	void Remove(const string &id) {
 		std::lock_guard<std::mutex> guard(mutex);
 		chats.erase(id);
+	}
+
+	//! Wakes up the readers at this time, or before.
+	void WakeReaders(Clock::time_point time) {
+		std::lock_guard<std::mutex> guard(mutex);
+		if (time < next_check) {
+			next_check = time;
+			wake.notify_all();
+		}
 	}
 
 	std::shared_ptr<Chat> Find(ClientContext &context, const string &function_name, const string &id) {
@@ -472,7 +484,10 @@ private:
 	void Watch() {
 		std::unique_lock<std::mutex> guard(mutex);
 		while (!closed && !chats.empty()) {
-			wake.wait_for(guard, std::chrono::seconds(1));
+			if (wake.wait_until(guard, next_check) != std::cv_status::timeout) {
+				continue;
+			}
+			next_check = Clock::now() + CHECK_INTERVAL;
 			auto all = chats;
 			// Readers that wake up can look for a chat at once.
 			guard.unlock();
@@ -494,6 +509,7 @@ private:
 	std::mutex mutex;
 	std::condition_variable wake;
 	std::unordered_map<string, std::shared_ptr<Chat>> chats;
+	Clock::time_point next_check;
 	std::thread watcher;
 	bool watching = false;
 	bool closed = false;
@@ -589,7 +605,9 @@ unique_ptr<GlobalTableFunctionState> ChatReadInit(ClientContext &context, TableF
 	auto chat = ChatList::Get(context)->Find(context, request.cancel ? "ai_chat_cancel" : "ai_chat_read", request.id);
 	chat->BeginRead();
 	result->chat = std::move(chat);
-	result->deadline = Clock::now() + LONGEST_READ;
+	// A read without new text returns before it reaches the time limit for queries, so that the client can go on.
+	auto limit = std::chrono::milliseconds(Settings::Get<MaxExecutionTimeSetting>(context));
+	result->deadline = Clock::now() + (limit.count() ? std::min(limit / 2, LONGEST_READ) : LONGEST_READ);
 	return std::move(result);
 }
 
@@ -604,6 +622,7 @@ void ChatRead(ClientContext &context, TableFunctionInput &data, DataChunk &outpu
 	if (request.cancel) {
 		chat.Stop(context);
 	}
+	ChatList::Get(context)->WakeReaders(state.deadline);
 	std::unique_lock<std::mutex> guard(stream.stream_lock);
 	auto &pieces = stream.pieces;
 	if (request.position > pieces.size()) {
