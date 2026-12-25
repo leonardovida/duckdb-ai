@@ -9288,7 +9288,7 @@ Value DecisionProbabilities(duckdb_yyjson::yyjson_val *answer, const DecisionQue
 			throw IOException("Missing or nonnumeric probability for %s", key);
 		}
 		auto probability = duckdb_yyjson::yyjson_get_num(item);
-		if (!std::isfinite(probability) || probability < 0 || probability > 1) {
+		if (!duckdb_ai::WithinDecisionRange(probability, 1)) {
 			throw IOException("Probability outside [0, 1] for %s", key);
 		}
 		keys.emplace_back(label);
@@ -9618,7 +9618,7 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 						double value;
 						double maximum = question.kind == "noul" ? 1 : static_cast<double>(question.labels.size() - 1);
 						if (!SqlJsonDouble(answer, predicate ? "probability" : question.kind.c_str(), value) ||
-						    value < 0 || value > maximum) {
+						    !duckdb_ai::WithinDecisionRange(value, maximum)) {
 							throw IOException("%s answer is outside the declared scale: %s", name, key);
 						}
 						fields.push_back(Value::DOUBLE(value));
@@ -9628,8 +9628,8 @@ void DecisionFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 						auto confidence_json = duckdb_yyjson::yyjson_obj_get(answer, "confidence");
 						if (!confidence_json || duckdb_yyjson::yyjson_is_null(confidence_json)) {
 							fields.emplace_back(LogicalType::DOUBLE);
-						} else if (!SqlJsonDouble(answer, "confidence", confidence) || confidence < 0 ||
-						           confidence > 1) {
+						} else if (!SqlJsonDouble(answer, "confidence", confidence) ||
+						           !duckdb_ai::WithinDecisionRange(confidence, 1)) {
 							throw IOException("%s invalid confidence: %s", name, key);
 						} else {
 							fields.push_back(Value::DOUBLE(confidence));
@@ -12224,7 +12224,7 @@ EvalPrediction Predict(const EvalRoute &route, const string &input) {
 		    (!openai && duckdb_yyjson::yyjson_obj_size(answers) != 1) ||
 		    (type.empty() ? (openai || gemini || jev) : type != (openai ? "predicate" : "noul")) ||
 		    !SqlJsonDouble(answer, openai ? "probability" : "noul", prediction.probability) ||
-		    prediction.probability < 0 || prediction.probability > 1) {
+		    !WithinDecisionRange(prediction.probability, 1)) {
 			throw IOException("Expected one valid yes/no decision probability");
 		}
 	});

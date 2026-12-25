@@ -97,6 +97,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - A proxy that refuses a connection is reported as such, with its HTTP status. The error was "Failure when receiving data from the peer", after 2 retries that could not help. Errors about certificates now say what is wrong with the certificate and which variable to set. [#217](https://github.com/leonardovida/duckdb-ai/pull/217)
 - The documentation listed `HTTP_PROXY`, which libcurl ignores. For `http://` endpoints, set `http_proxy`. [#217](https://github.com/leonardovida/duckdb-ai/pull/217)
 - Spaces and line breaks around an API key, a base URL or a model name are ignored in environment variables and secrets. A key from a file or a Kubernetes secret often ends with a line break, and then every call failed with an error that did not name the key. [#218](https://github.com/leonardovida/duckdb-ai/pull/218)
+- `ai_decide()`, `ai_jev()`, `ai_filter()` and `ai_eval()` accept a probability or a score that is just above its maximum because the server added up rounded numbers, such as 2.00000001 on a scale from 0 to 2. The row failed. [#219](https://github.com/leonardovida/duckdb-ai/pull/219)
 
 ## 0.13.1 - 2026-12-24
 

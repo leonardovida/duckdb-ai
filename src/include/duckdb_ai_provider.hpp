@@ -164,6 +164,10 @@ struct CompletionResult {
 	std::string finish_reason;
 };
 
+//! Checks that a number in a decision answer lies between 0 and maximum. Servers add up rounded probabilities, so a
+//! certain answer can come back as 2.00000001 on a scale from 0 to 2. Such a value moves to the end of the scale.
+bool WithinDecisionRange(double &value, double maximum);
+
 //! Parse one answer from a native TypeSafe Jev response.
 bool ParseJevAnswer(const std::string &response, const std::string &question_key, const std::string &answer_type,
                     std::string &choice, double &probability);
