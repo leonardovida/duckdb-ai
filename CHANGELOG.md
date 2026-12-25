@@ -115,6 +115,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `OLLAMA_HOST=ollama.com` leads to Ollama's cloud at `https://ollama.com`, as in Ollama itself. Requests went to `http://ollama.com:11434`, where no server answers. `http://0.0.0.0:11434` is reached through `127.0.0.1`, because Windows cannot connect to `0.0.0.0`. [#235](https://github.com/leonardovida/duckdb-ai/pull/235)
 - `ai_batch_submit()` and `ai_batch_resume()` accept a base URL that ends with `/chat/completions` or `/embeddings`, as the other functions do. They failed with HTTP 404. [#235](https://github.com/leonardovida/duckdb-ai/pull/235)
 - `ai_decide()` with Gemini says why Google blocked an input and keeps its token counts. It said that the reply had no answers. [#236](https://github.com/leonardovida/duckdb-ai/pull/236)
+- `ai_complete_json()` without a schema and `response_format := 'json_object'` work with Perplexity and with Claude on Snowflake and Databricks, which rejected the request. With Anthropic's own API the option had no effect. The instruction to return JSON now goes into the system prompt, also when a request does not mention JSON, which OpenAI and others rejected. For LM Studio, the error says what to pass instead. [#237](https://github.com/leonardovida/duckdb-ai/pull/237)
+- Functions with a structured answer, such as `ai_score()` and `ai_extract_record()`, work with Claude 5.5 and later on Databricks, which rejected the schema. Snowflake's models other than Claude and OpenAI's ignore the schema and now read it in the system prompt. [#237](https://github.com/leonardovida/duckdb-ai/pull/237)
 
 ## 0.13.1 - 2026-12-24
 

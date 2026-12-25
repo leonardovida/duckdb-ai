@@ -2522,6 +2522,10 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 	if (status == 404) {
 		return "\nCheck the model name and base_url. SELECT * FROM ai_model_catalog() lists known models.";
 	}
+	if (message.find("must be 'json_schema' or 'text'") != std::string::npos) {
+		// LM Studio.
+		return "\nThis server has no JSON mode. Pass a response_schema, such as '{\"type\": \"object\"}'.";
+	}
 	return "";
 }
 
@@ -2896,28 +2900,6 @@ bool JsonObjectFormatWithoutSchema(const CompletionOptions &options) {
 	return format == "json_object";
 }
 
-//! The documentation of these APIs has a JSON mode, but no format that takes a schema.
-bool HasOnlyJsonMode(const std::string &provider) {
-	return provider == "deepseek" || provider == "mimo" || provider == "siliconflow" || provider == "zai";
-}
-
-std::string OpenAIResponseFormatJson(const ProviderConfig &config, const CompletionOptions &options) {
-	ValidateResponseSchema(options);
-	if (!options.response_schema.empty() && !HasOnlyJsonMode(config.provider)) {
-		auto schema = SchemaForProvider(config.provider, config.model, options.response_schema);
-		return "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"duckdb_ai_response\","
-		       "\"schema\":" +
-		       schema.json + ",\"strict\":" + (schema.strict ? "true" : "false") + "}}";
-	}
-	if (!options.response_schema.empty()) {
-		return "\"response_format\":{\"type\":\"json_object\"}";
-	}
-	if (!JsonObjectFormatWithoutSchema(options)) {
-		return "";
-	}
-	return "\"response_format\":{\"type\":\"json_object\"}";
-}
-
 std::string CohereResponseFormatJson(const ProviderConfig &config, const CompletionOptions &options) {
 	ValidateResponseSchema(options);
 	if (!options.response_schema.empty()) {
@@ -3027,34 +3009,32 @@ bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const Completio
 	return effort.empty() ? model.version > 504 : effort != "none";
 }
 
-//! Claude 4.7 and later reject temperature, top_p and top_k with HTTP 400, whichever provider serves the model. Reading
-//! the version from the name covers prefixes such as "anthropic/" and models released after this extension.
-bool ClaudeRejectsSamplingParameters(const std::string &model) {
+//! 100 times the version of a Claude model, such as 407 for claude-opus-4-7, whichever provider serves it. Reading the
+//! version from the name covers prefixes such as "anthropic/" and models released after this extension. A name without
+//! a version counts as the newest model. Zero for Claude 3 and earlier and for every other model.
+int ReadClaudeVersion(const std::string &model) {
 	auto name = LowerAscii(model);
 	auto start = name.find("claude-");
 	if (start == std::string::npos) {
-		return false;
+		return 0;
 	}
 	name = name.substr(start + 7);
-	bool versioned = false;
 	for (auto family : {"opus-", "sonnet-", "haiku-", "fable-", "mythos-"}) {
 		if (StartsWith(name, family)) {
-			name = name.substr(std::strlen(family));
-			versioned = true;
-			break;
+			auto pos = std::strlen(family);
+			auto major = ReadModelVersion(name, pos);
+			auto minor =
+			    pos < name.size() && (name[pos] == '-' || name[pos] == '.') ? ReadModelVersion(name, ++pos) : 0;
+			return major < 0 ? std::numeric_limits<int>::max() : major * 100 + MaxValue(minor, 0);
 		}
 	}
-	if (!versioned) {
-		// Claude 3 and earlier put the version first, as in claude-3-5-sonnet.
-		return false;
-	}
-	size_t pos = 0;
-	auto major = ReadModelVersion(name, pos);
-	if (major < 0) {
-		return true;
-	}
-	auto minor = pos < name.size() && (name[pos] == '-' || name[pos] == '.') ? ReadModelVersion(name, ++pos) : 0;
-	return major > 4 || (major == 4 && minor > 6);
+	// Claude 3 and earlier put the version first, as in claude-3-5-sonnet.
+	return 0;
+}
+
+//! Claude 4.7 and later reject temperature, top_p and top_k with HTTP 400.
+bool ClaudeRejectsSamplingParameters(const std::string &model) {
+	return ReadClaudeVersion(model) > 406;
 }
 
 //! Kimi K2.5 and later and MiniMax M3 and later have a fixed temperature. Moonshot AI rejects any other value with HTTP
@@ -3074,6 +3054,78 @@ bool ModelHasFixedTemperature(const ProviderConfig &config) {
 bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
 	return GeminiOmitsSamplingParameters(config) || OpenAIOmitsSamplingParameters(config, options) ||
 	       ClaudeRejectsSamplingParameters(config.model) || ModelHasFixedTemperature(config);
+}
+
+struct JsonFormats {
+	//! {"type": "json_object"}, which asks for JSON without a schema.
+	bool object = true;
+	//! {"type": "json_schema"}, which takes a schema.
+	bool schema = true;
+	//! The API takes both, but the model does not apply them.
+	bool ignored = false;
+};
+
+//! The formats that the documentation of an API lists. OpenRouter and other gateways translate JSON mode for Claude.
+JsonFormats ReadJsonFormats(const ProviderConfig &config, const CompletionOptions &options) {
+	JsonFormats formats;
+	auto &provider = config.provider;
+	auto model = LowerAscii(config.model);
+	auto has_name = [&](const char *part) {
+		return model.find(part) != std::string::npos;
+	};
+	if (provider == "deepseek" || provider == "mimo" || provider == "siliconflow" || provider == "zai") {
+		formats.schema = false;
+	} else if (provider == "minimax") {
+		// Only the older MiniMax-Text-01 applies them.
+		formats.ignored = true;
+	} else if (provider == "perplexity" || config.protocol == "anthropic_messages") {
+		formats.object = false;
+	} else if (provider == "snowflake") {
+		formats.object = !has_name("claude");
+		formats.ignored = !has_name("claude") && (!has_name("gpt-") || has_name("gpt-oss"));
+	} else if (provider == "databricks" && has_name("claude")) {
+		formats.object = false;
+		// Databricks turns the schema into a forced tool call. Claude 5.5 and Fable 5.1 reject that, and so does a
+		// stream.
+		auto forced_tools = has_name("fable-") || has_name("mythos-") ? 500 : 504;
+		formats.schema = !options.on_text && ReadClaudeVersion(config.model) <= forced_tools;
+	}
+	return formats;
+}
+
+//! What the model has to read because the API does not apply the format. Empty when there is nothing to add.
+std::string JsonInstruction(const ProviderConfig &config, const std::string &prompt, const CompletionOptions &options) {
+	auto formats = ReadJsonFormats(config, options);
+	auto has_system_text = [&](const std::string &text) {
+		return options.system_prompt.find(text) != std::string::npos;
+	};
+	if (!options.response_schema.empty()) {
+		auto applied = formats.schema && !formats.ignored;
+		return applied || has_system_text(options.response_schema)
+		           ? ""
+		           : "Return only valid JSON that follows this JSON Schema:\n" + options.response_schema;
+	}
+	const std::string instruction = "Return only valid JSON.";
+	if (NormalizeResponseFormat(options) != "json_object" || has_system_text(instruction)) {
+		return "";
+	}
+	// OpenAI and others reject JSON mode in a request that does not mention JSON.
+	auto applied = formats.object && !formats.ignored &&
+	               LowerAscii(options.system_prompt + "\n" + prompt).find("json") != std::string::npos;
+	return applied ? "" : instruction;
+}
+
+std::string OpenAIResponseFormatJson(const ProviderConfig &config, const CompletionOptions &options) {
+	ValidateResponseSchema(options);
+	auto formats = ReadJsonFormats(config, options);
+	if (!options.response_schema.empty() && formats.schema) {
+		auto schema = SchemaForProvider(config.provider, config.model, options.response_schema);
+		return "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"duckdb_ai_response\","
+		       "\"schema\":" +
+		       schema.json + ",\"strict\":" + (schema.strict ? "true" : "false") + "}}";
+	}
+	auto json = !options.response_schema.empty() || JsonObjectFormatWithoutSchema(options);
+	return json && formats.object ? "\"response_format\":{\"type\":\"json_object\"}" : "";
 }
 
 //! OpenAI's reasoning models reject max_tokens.
@@ -3136,6 +3188,12 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 	auto escaped_model = JsonEscape(config.model);
 	if (config.protocol == "privacy_filter") {
 		return "{\"text\":\"" + JsonEscape(prompt) + "\",\"model\":\"" + escaped_model + "\"}";
+	}
+	auto instruction = JsonInstruction(config, prompt, options);
+	if (!instruction.empty()) {
+		auto with_instruction = options;
+		with_instruction.system_prompt += (options.system_prompt.empty() ? "" : "\n\n") + instruction;
+		return BasicRequestPayload(config, prompt, with_instruction);
 	}
 	if (config.protocol == "anthropic_messages") {
 		ValidateResponseSchema(options);
@@ -3214,15 +3272,6 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 		}
 		payload += '}';
 		return payload;
-	}
-	if ((HasOnlyJsonMode(config.provider) || config.provider == "minimax") && !options.response_schema.empty() &&
-	    options.system_prompt.find(options.response_schema) == std::string::npos) {
-		// The model has to read the schema. MiniMax applies response_format to one of its older models only.
-		auto with_schema = options;
-		with_schema.system_prompt += (options.system_prompt.empty() ? "" : "\n\n") +
-		                             std::string("Return only valid JSON that follows this JSON Schema:\n") +
-		                             options.response_schema;
-		return BasicRequestPayload(config, prompt, with_schema);
 	}
 	auto explicit_openai_prompt_cache = OpenAIUsesExplicitPromptCache(config, options);
 	auto payload = "{\"model\":\"" + escaped_model +

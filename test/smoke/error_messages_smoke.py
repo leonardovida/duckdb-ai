@@ -105,6 +105,12 @@ def check_errors(duckdb, url):
     Handler.status, Handler.body = 401, '{"error":{"message":"no"}}'
     expect(query(duckdb, setup + "SELECT ai_complete('a');", ok=False), "Check the API key", "none was sent")
 
+    # LM Studio only has formats with a schema.
+    message = "'response_format.type' must be 'json_schema' or 'text'"
+    Handler.status, Handler.body = 400, json.dumps({"error": message})
+    text = query(duckdb, setup + "SELECT ai_complete_json('a');", ok=False)
+    expect(text, message, """Pass a response_schema, such as '{"type": "object"}'.""")
+
     # A wrong base_url often leads to a web page or a redirect.
     calls = (
         "ai_complete('a')",

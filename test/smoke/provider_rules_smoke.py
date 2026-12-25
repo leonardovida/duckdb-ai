@@ -30,6 +30,13 @@ CLOSED_OBJECTS = {"openai", "groq", "azure", "anthropic", "bedrock", "cerebras"}
 # With "strict": true.
 ALL_REQUIRED = {"openai", "groq", "azure"}
 JSON_MODE_ONLY = ("deepseek", "mimo", "siliconflow", "zai")
+# These take a schema, but {"type": "json_object"} is an error or has no effect.
+NO_JSON_MODE = {
+    "perplexity": "sonar",
+    "anthropic": "claude-haiku-5-5",
+    "snowflake": "claude-sonnet-4-5",
+    "databricks": "databricks-claude-opus-5",
+}
 
 
 def subschemas(schema):
@@ -66,6 +73,59 @@ def broken_rule(provider, body):
         if provider in ALL_REQUIRED and part.get("format") == "uri":
             return "'uri' is not a valid format"
     return None
+
+
+def json_mode_rule(body):
+    if body.get("response_format") != {"type": "json_object"}:
+        return None
+    if body["model"] in NO_JSON_MODE.values():
+        return "response_format.type must be 'json_schema'"
+    if not any("json" in message["content"].lower() for message in body["messages"]):
+        return "'messages' must contain the word 'json' in some form"
+    return None
+
+
+def check_json_mode(mock, ask, schema_call, schema):
+    def system_text(body):
+        messages = [message["content"] for message in body["messages"] if message["role"] == "system"]
+        return messages[0] if messages else body.get("system", "")
+
+    mock.rule = json_mode_rule
+    option = "response_format := 'json_object'"
+    for provider, model in (*NO_JSON_MODE.items(), ("openai", "m"), ("deepseek", "m"), ("openrouter", "claude-m")):
+        api_has_mode = provider not in NO_JSON_MODE
+        for call, instructed in (
+            (f"ai_complete('x', {option})", True),
+            (f"ai_complete('x', {option}, system_prompt := 'Be brief.')", True),
+            (f"ai_complete('x as JSON', {option})", not api_has_mode),
+            ("ai_complete_json('x')", True),
+        ):
+            body = ask(provider, call, model=model)[1]
+            assert ("response_format" in body) == api_has_mode, (provider, call, body)
+            assert system_text(body).count("Return only valid JSON.") == instructed, (provider, call, body)
+            assert ("Be brief." in system_text(body)) == ("brief" in call), (provider, call, body)
+        assert "response_format" not in ask(provider, "ai_complete('x')", model=model)[1], provider
+    # Databricks turns a schema into a forced tool call, which newer Claude models reject. Snowflake's other models
+    # ignore the schema.
+    for provider, model, sent, instructed in (
+        ("databricks", "databricks-claude-sonnet-4-5", True, False),
+        ("databricks", "databricks-claude-opus-5", True, False),
+        ("databricks", "databricks-claude-haiku-5-5", False, True),
+        ("databricks", "system.ai.claude-fable-5-1", False, True),
+        ("databricks", "databricks-gpt-oss-120b", True, False),
+        ("snowflake", "claude-sonnet-4-5", True, False),
+        ("snowflake", "openai-gpt-5.2", True, False),
+        ("snowflake", "llama4-maverick", True, True),
+    ):
+        body = ask(provider, schema_call, model=model)[1]
+        assert ("response_format" in body) == sent, (provider, model, body)
+        assert not sent or body["response_format"]["type"] == "json_schema", (provider, model, body)
+        # ai_complete_json() puts the schema into its own system prompt.
+        assert system_text(body).count(schema) == 1, (provider, model, body)
+        body = ask(provider, "ai_score('x', 'is short')", model=model)[1]
+        assert ("response_format" in body) == sent, (provider, model, body)
+        assert ('"score":{"type":"number"' in system_text(body)) == instructed, (provider, model, body)
+    mock.rule = None
 
 
 def check_schemas(mock, run):
@@ -163,6 +223,7 @@ def check_schemas(mock, run):
             schema = '"properties": {"name"' if "score" not in call else '"score":{"type":"number"'
             assert body["messages"][0]["role"] == "system", (provider, body)
             assert body["messages"][0]["content"].count(schema) == 1, (provider, call, body)
+    check_json_mode(mock, ask, json_call(record), json.dumps(record))
     # llama-server ignored a schema outside "json_schema" for years.
     body = ask("llamacpp", json_call(record))[1]
     assert body["response_format"]["json_schema"]["schema"] == record, body

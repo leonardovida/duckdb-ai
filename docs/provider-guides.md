@@ -176,14 +176,20 @@ Providers support different parts of JSON Schema and answer the rest with HTTP
   `{"type": ["string", "null"]}`.
 - A limit that the provider does not support, such as `minimum` and `maxItems`
   for Claude, moves to the `description`, where the model still reads it.
-- DeepSeek, MiMo, SiliconFlow and Z.ai have no parameter for a schema, and
-  MiniMax has one for `MiniMax-Text-01` only. They get the schema in the system
-  prompt.
+- The schema goes into the system prompt when the API has no parameter for it or
+  the model does not apply it. This is the case for DeepSeek, MiMo, SiliconFlow,
+  Z.ai and MiniMax, for Snowflake's models other than Claude and OpenAI's, and
+  for Claude 5.5 and later on Databricks.
 
 `ai_complete_json`, `ai_complete_record` and `ai_extract_record` check every
 reply against the schema as you wrote it.
 [`ai_completion_request_json`](functions.md#ai_completion_request_jsonprompt-model-provider)
 shows what a provider receives.
+
+`response_format := 'json_object'` asks for JSON without a schema. Claude and
+Perplexity have no such mode, so the system prompt gets the sentence
+`Return only valid JSON.` instead. Other providers get this sentence when the
+request does not mention JSON, because OpenAI and others reject it otherwise.
 
 ## Decision models
 
@@ -1749,6 +1755,10 @@ SELECT ai_complete(
     secret := 'gateway_ai'
 ) AS answer;
 ```
+
+LM Studio accepts a format with a schema only. Pass
+`response_schema := '{"type": "object"}'` instead of
+`response_format := 'json_object'`, and also to `ai_complete_json`.
 
 Aliases `local`, `openai_compatible`, `openai-compatible`, `local_openai`,
 `local-models`, and `local_models` all use the OpenAI-compatible protocol.
