@@ -560,18 +560,30 @@ std::string VertexBaseUrl(std::string value) {
 	if (!HasHttpScheme(value)) {
 		value = "https://" + value;
 	}
-	if (EndsWith(value, "/endpoints/openapi") || EndsWith(value, "/chat/completions")) {
+	// A model that you deployed yourself has an endpoint with a number instead of "openapi".
+	if (value.find("/endpoints/") != std::string::npos || EndsWith(value, "/chat/completions")) {
 		return value;
 	}
 	return value + "/endpoints/openapi";
+}
+
+//! Only the global location has the plain host. A region and the "us" and "eu" multi-regions have their own.
+std::string VertexHost(const std::string &location) {
+	if (location == "global") {
+		return "aiplatform.googleapis.com";
+	}
+	if (location == "us" || location == "eu") {
+		return "aiplatform." + location + ".rep.googleapis.com";
+	}
+	return location + "-aiplatform.googleapis.com";
 }
 
 std::string VertexProjectBaseUrl(const std::string &project, const std::string &location) {
 	if (project.empty()) {
 		return "";
 	}
-	auto resolved_location = location.empty() ? "global" : location;
-	return "https://aiplatform.googleapis.com/v1/projects/" + project + "/locations/" + resolved_location +
+	auto resolved_location = location.empty() ? "global" : LowerAscii(location);
+	return "https://" + VertexHost(resolved_location) + "/v1/projects/" + project + "/locations/" + resolved_location +
 	       "/endpoints/openapi";
 }
 
@@ -689,7 +701,8 @@ std::string BaseUrlFromAccountEnv(const std::string &provider) {
 		                            FirstEnv({"GOOGLE_CLOUD_LOCATION", "VERTEX_AI_LOCATION"}));
 	}
 	if (provider == "databricks") {
-		return DatabricksBaseUrl(GetEnv("DATABRICKS_HOST"));
+		// The URL of a workspace in the browser has a query, such as "?o=123".
+		return NormalizeBaseUrlForProvider(provider, GetEnv("DATABRICKS_HOST"));
 	}
 	if (provider == "snowflake") {
 		auto url = FirstEnv({"SNOWFLAKE_ACCOUNT_URL", "SNOWFLAKE_HOST"});

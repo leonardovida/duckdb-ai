@@ -90,6 +90,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Thinking of Gemini and Grok models counts in `completion_tokens`, in the estimated cost and in budgets. These providers report it only in the total and charge for it as output, so most of the cost of a thinking model was missing. [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
 - Cost estimates include the higher price for long prompts of GPT-5.4 and GPT-5.5 (above 272,000 tokens) and Grok (from 200,000 tokens). [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
 - `temperature` is left out of requests for Kimi K2.5 and later at Moonshot AI, such as the default `kimi-k3`, and for MiniMax M3 and later. These models have a fixed temperature, and Moonshot AI rejects any other value, so every call with `temperature` failed. [#213](https://github.com/leonardovida/duckdb-ai/pull/213)
+- With `GOOGLE_CLOUD_LOCATION` set to a region, `us` or `eu`, requests to Vertex AI go to the host that Google documents for it, such as `europe-west4-aiplatform.googleapis.com`. They went to the host of the global location. If you use `duckdb_ai_allowed_hosts`, add the new host. [#214](https://github.com/leonardovida/duckdb-ai/pull/214)
+- `VERTEX_BASE_URL` can be the endpoint of a model that you deployed yourself on Vertex AI. The extension added `/endpoints/openapi` to it, which is an address that does not exist. [#214](https://github.com/leonardovida/duckdb-ai/pull/214)
+- `DATABRICKS_HOST` can be the address of the workspace from the browser, with its `?o=123`. [#214](https://github.com/leonardovida/duckdb-ai/pull/214)
 
 ## 0.13.1 - 2026-12-24
 
