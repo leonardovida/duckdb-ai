@@ -49,6 +49,7 @@ WHERE family = 'completion';
 | `HTTP 429` | Rate limit or exhausted credit | After a brief rate limit the call was already retried twice: lower `max_concurrent_requests`, or raise `retry_count`. For credit or the limit of a day, check your account at the provider. See [retries](runtime-behavior.md#cancellation-and-retries). |
 | `Timeout was reached` | The model took longer than 120 seconds | Raise `timeout_seconds`, or send shorter input. |
 | `reached deadline_ms` | Waiting, retries and fallback models took longer than `deadline_ms` | Raise `deadline_ms`, lower `max_tokens`, or use a faster model. |
+| `Query interrupted`, long after Ctrl+C | Python notices Ctrl+C only when a piece of the query is done, often all of it | [Run the query in a thread](runtime-behavior.md#stop-a-query-in-python-or-a-notebook). |
 | `No model answered` | The model and every `fallback` failed | Each line of the message names one model and its error. Fix the first one. |
 | `Unsupported AI provider` or `Unsupported AI option` | A misspelled or unsupported name | Use the suggestion or the list in the message. |
 | `does not have a configured embedding endpoint` | The provider has no embedding API here | Set another provider for `ai_embed`, for example `openai` or `ollama`. |
