@@ -6173,6 +6173,7 @@ std::string UnescapeSql(const std::string &sql, size_t start, size_t end) {
 	const std::string punctuation = "_*'\"`#~$&<>=!|+-%.,;:()[]{}/";
 	const std::string quoted_punctuation = StringUtil::Contains(LowerAscii(sql), "escape") ? "" : "_";
 	std::string result;
+	std::vector<size_t> unescaped;
 	size_t quoted_end = 0;
 	char escaped_quote = 0;
 	for (size_t i = 0; i < end; i++) {
@@ -6180,10 +6181,7 @@ std::string UnescapeSql(const std::string &sql, size_t start, size_t end) {
 			quoted_end = SkipQuotedSql(sql, i);
 			escaped_quote = 0;
 		}
-		if (i < start) {
-			continue;
-		}
-		if (sql[i] == '\\' && i + 1 < end) {
+		if (i >= start && sql[i] == '\\' && i + 1 < end) {
 			auto next = sql[i + 1];
 			if (next == '\\') {
 				// The two in a pattern such as '\\_' stand for one backslash.
@@ -6192,6 +6190,7 @@ std::string UnescapeSql(const std::string &sql, size_t start, size_t end) {
 				// In \'\d+\', the string starts and ends with an escaped quote.
 				quoted_end = SkipQuotedSql(sql, ++i);
 				escaped_quote = next;
+				unescaped.push_back(result.size());
 			} else if (i < quoted_end &&
 			           (next == escaped_quote || quoted_punctuation.find(next) != std::string::npos)) {
 				i++;
@@ -6199,7 +6198,21 @@ std::string UnescapeSql(const std::string &sql, size_t start, size_t end) {
 		}
 		result += sql[i];
 	}
-	return result;
+	// Where strings start can be clear only now, as in \$\$a\*b\$\$. A changed pattern would find other rows.
+	quoted_end = 0;
+	size_t quoted_start = 0;
+	for (auto position : unescaped) {
+		while (quoted_end <= position) {
+			quoted_start = quoted_end;
+			quoted_end = MaxValue(SkipQuotedSql(result, quoted_start), quoted_start + 1);
+		}
+		auto quote = result[quoted_start];
+		if (position > quoted_start && quote != '-' && quote != '/' && quote != result[position] &&
+		    quoted_punctuation.find(result[position]) == std::string::npos) {
+			return sql.substr(start, end - start);
+		}
+	}
+	return result.substr(start);
 }
 
 std::string FirstStatement(const std::string &sql) {

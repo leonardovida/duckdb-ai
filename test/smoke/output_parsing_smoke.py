@@ -574,6 +574,7 @@ def run(duckdb_path):
             (r"SELECT a\_b FROM t WHERE c ~ '\\_\_'", r"SELECT a_b FROM t WHERE c ~ '\\__'"),
             (r"SELECT a\_b FROM t WHERE c ~ \'\d\_\*\'", r"SELECT a_b FROM t WHERE c ~ '\d_\*'"),
             (r"SELECT \"a\_b\", \'it\'\'s\*\' FROM t WHERE c \> 1", r"""SELECT "a_b", 'it''s\*' FROM t WHERE c > 1"""),
+            (r"SELECT a\_b, \$\$x\$\$ FROM t \-\- see a\_b", "SELECT a_b, $$x$$ FROM t -- see a_b"),
             (r"SELECT 'a\_b' AS v", r"SELECT 'a\_b' AS v"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
@@ -601,6 +602,12 @@ def run(duckdb_path):
             "Select count(*) From t Where a = = 1.~NL~From t",
         ]:
             query(f"SELECT ai_sql({reply(text)});", error="syntax error")
+        # Without the backslashes, these are valid and search for another pattern.
+        for text in [
+            r"SELECT a\_b FROM t WHERE c ~ \$\$x\*y\$\$",
+            r"SELECT a\_b ~/\* it's a\_b \*~/ FROM t WHERE c ~ 'x\*y' AND d = 'z'",
+        ]:
+            query(f"SELECT ai_sql({reply(text)});", error="Parser Error")
 
         # Line mode reads the line number that DuckDB writes, also when the message has another one in it.
         for message, answer, expected in [
