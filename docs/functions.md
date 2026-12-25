@@ -829,6 +829,8 @@ is true. Without `position`, the row has the whole text so far.
 - When the request fails, the function first returns the text that it has. The next
   read is an error.
 - Reads that wait do not take threads from other queries.
+- With `max_execution_time`, a read waits for at most half of that time. It then returns
+  an empty text, so the client can read again.
 - An answer stays in memory for 10 minutes after the last read, so a client can read
   a part again after a lost connection.
 
