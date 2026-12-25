@@ -590,6 +590,19 @@ bool TryFindBuiltinModelPrice(const std::string &provider, const std::string &mo
 	return true;
 }
 
+bool TryFindTaskPrice(const std::string &provider_input, const std::string &model, const std::string &task,
+                      ModelPrice &result) {
+	auto provider = NormalizeProviderName(provider_input);
+	const bool decision = task == "decision";
+	const std::string prefix = "@cf/cloudflare/";
+	const bool has_prefix = decision && provider == "cloudflare" && StartsWith(model, prefix);
+	// The original price table classifies legacy decision models as completions.
+	// Keep its SQL schema intact, but disambiguate models that also support chat.
+	auto operation = decision && provider != "openai" && provider != "gemini" ? std::string("completion") : task;
+	return TryFindBuiltinModelPrice(provider, has_prefix ? model.substr(prefix.size()) : model, operation, result) &&
+	       result.decision == decision;
+}
+
 PromptCacheRates FindPromptCacheRates(const std::string &model, const std::string &protocol) {
 	auto name = LowerAscii(model);
 	std::replace(name.begin(), name.end(), '.', '-');

@@ -1901,6 +1901,28 @@ FROM ai_models() WHERE name = 'ai_test_model';
 ----
 true	true	true	true	true	true
 
+# A model name with a date costs the same as the model, as in the cost estimates. A price in the options comes first.
+statement ok
+CREATE EXTERNAL MODEL dated_model WITH (provider = 'openai', model = 'gpt-5.4-2026-03-05');
+
+statement ok
+CREATE EXTERNAL MODEL dated_price WITH (
+  provider = 'openai', model = 'gpt-5.4-2026-03-05', options = '{"input_token_price_per_million":9}'
+);
+
+statement ok
+CREATE EXTERNAL MODEL full_name WITH (
+  provider = 'cloudflare', model = '@cf/cloudflare/clef-flash', model_type = 'decision'
+);
+
+query TRR
+SELECT name, input_token_price_per_million, output_token_price_per_million
+FROM ai_models() WHERE name IN ('dated_model', 'dated_price', 'full_name') ORDER BY name;
+----
+dated_model	2.5	15.0
+dated_price	9.0	15.0
+full_name	0.038	0.0
+
 query I
 SELECT contains(ai_completion_request_json('hello', profile := 'ai_test_model'), '"model":"gpt-profile"');
 ----
