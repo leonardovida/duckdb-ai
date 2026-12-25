@@ -1614,6 +1614,9 @@ keys. It does not read files itself. Use `read_text` when the manifest is on
 disk. With a manifest, the generated context keeps table names and typed
 columns but omits catalog DDL and manifest SQL.
 
+The context covers the current database and temporary tables. Other attached
+databases are not read, so choose the database with `USE` first.
+
 Views are described when `include_tables` names them, with their columns but
 without their SQL. Without `include_tables`, only tables are described. A name
 that matches nothing is reported in the text here, and stops `ai_sql()`,

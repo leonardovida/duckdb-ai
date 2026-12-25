@@ -103,6 +103,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `examples/otlp_to_jsonl.py` reads piped input as UTF-8 on every system. On Windows, special characters in questions and answers were garbled. [#222](https://github.com/leonardovida/duckdb-ai/pull/222)
 - `CREATE EXTERNAL MODEL` keeps its options when DuckDB writes the statement back as text. It lost `OR REPLACE` and everything in `WITH (...)`. [#223](https://github.com/leonardovida/duckdb-ai/pull/223)
 - `ai_enrich()` creates the result table on the first run, also when the source has no rows or a request limit holds all of them back. The run said `done` or `partial`, and the next query on the table failed. A text that consists of tabs or line breaks is skipped like an empty one. [#224](https://github.com/leonardovida/duckdb-ai/pull/224)
+- `ai_sql()`, `ai_query_data()`, `ai_schema_prompt()` and the other functions that describe tables work while another attached database cannot be reached. They listed the tables of every attached database, although they only use the current one and temporary tables. [#225](https://github.com/leonardovida/duckdb-ai/pull/225)
 
 ## 0.13.1 - 2026-12-24
 
