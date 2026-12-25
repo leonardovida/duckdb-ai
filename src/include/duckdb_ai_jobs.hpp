@@ -7,6 +7,7 @@
 #include "duckdb/parser/statement/create_statement.hpp"
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_provider.hpp"
+#include "duckdb_ai_tenants.hpp"
 
 #include <set>
 #include <unordered_map>
@@ -83,8 +84,7 @@ CREATE MACRO ai_batch_retry(p_key) AS TABLE
 //! Only autocommit is supported. Never hold a write transaction across HTTP.
 class BatchCheckpoint {
 public:
-	BatchCheckpoint(ClientContext &context, const string &key_p)
-	    : db(DatabaseInstance::GetDatabase(context)), key(key_p) {
+	BatchCheckpoint(ClientContext &context, const string &key_p) : db(OpenHelperConnection(context)), key(key_p) {
 		if (!context.transaction.IsAutoCommit()) {
 			throw InvalidInputException("Use batch operations in autocommit mode after committing staged inputs");
 		}

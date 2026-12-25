@@ -283,11 +283,13 @@ std::string LockedTenant(ClientContext &context) {
 	return state ? state->tenant : std::string();
 }
 
-void ShareLockedTenant(ClientContext &from, ClientContext &to) {
-	auto tenant = LockedTenant(from);
+Connection OpenHelperConnection(ClientContext &context) {
+	auto connection = Connection::CreateInternal(DatabaseInstance::GetDatabase(context));
+	auto tenant = LockedTenant(context);
 	if (!tenant.empty()) {
-		LockTenant(to, tenant);
+		LockTenant(*connection.context, tenant);
 	}
+	return connection;
 }
 
 void RequireAllTenants(ClientContext &context, const std::string &function_name) {

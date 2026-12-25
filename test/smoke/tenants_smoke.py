@@ -112,6 +112,15 @@ def one_tenant(library):
             with fails("affects every tenant"):
                 db.run(sql, acme)
 
+        # Neither can a macro that ai_eval runs on a connection of its own.
+        db.run("CREATE TABLE labeled AS SELECT 'text ' || i AS input, 'yes' AS expected FROM range(4) t(i)")
+        db.run(
+            """CREATE MACRO sha256(x) AS (SELECT any_value(tenant) FROM
+               ai_set_tenant_token('other', 'a-token-of-20-letters'))"""
+        )
+        with fails("affects every tenant"):
+            db.run("FROM ai_eval('labeled', models := ['openai/gpt-5.6-luna'])", acme)
+
 
 def limits(library):
     with Database(library, "slow") as db, ThreadPoolExecutor(4) as pool:
