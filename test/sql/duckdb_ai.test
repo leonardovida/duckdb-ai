@@ -1838,6 +1838,28 @@ FROM ai_models() WHERE name = 'ai_test_model';
 ----
 ai_test_model	openai	gpt-profile	https://api.openai.com/v1	completion,json_schema	{"max_input_tokens":128000,"input_token_price_per_million":0.5,"output_token_price_per_million":1.0}
 
+# DuckDB can write a statement back as text. The text has all options.
+statement ok
+SET debug_verify_statement = 'reparse_statement';
+
+statement ok
+CREATE EXTERNAL MODEL "Written ""back""" WITH (
+  provider = openai, model = 'it''s, a (model)', options = '{"max_input_tokens":1000}'
+);
+
+statement ok
+CREATE OR REPLACE EXTERNAL MODEL "Written ""back""" WITH (
+  provider = openai, model = 'it''s, a (model)', options = '{"max_input_tokens":2000}'
+);
+
+statement ok
+RESET debug_verify_statement;
+
+query TTT
+SELECT name, model, options FROM ai_models() WHERE name ILIKE 'written%';
+----
+Written "back"	it's, a (model)	{"max_input_tokens":2000}
+
 query IIIIII
 SELECT max_batch_inputs = 512, context_tokens = 128000,
        input_token_price_per_million = 0.5, output_token_price_per_million = 1.0,
