@@ -3124,8 +3124,6 @@ std::string OptionalTableStringInput(const TableFunctionBindInput &input, idx_t 
 	return StringValue::Get(value.DefaultCastAs(LogicalType::VARCHAR));
 }
 
-AiRecordColumn BuildAiRecordColumn(const duckdb_ai::JsonSchemaProperty &property);
-
 LogicalType AiRecordStructType(const vector<AiRecordColumn> &columns) {
 	child_list_t<LogicalType> children;
 	for (auto &column : columns) {
@@ -3134,8 +3132,9 @@ LogicalType AiRecordStructType(const vector<AiRecordColumn> &columns) {
 	return LogicalType::STRUCT(std::move(children));
 }
 
-LogicalType AiRecordPropertyType(const duckdb_ai::JsonSchemaProperty &property) {
-	auto type = LowerAscii(property.type);
+//! Returns the SQL type of a column that has all other fields set.
+LogicalType AiRecordColumnType(const AiRecordColumn &column) {
+	auto type = LowerAscii(column.schema_type);
 	if (type == "string") {
 		return LogicalType::VARCHAR;
 	}
@@ -3148,15 +3147,11 @@ LogicalType AiRecordPropertyType(const duckdb_ai::JsonSchemaProperty &property) 
 	if (type == "number") {
 		return LogicalType::DOUBLE;
 	}
-	if (type == "object" && !property.children.empty()) {
-		vector<AiRecordColumn> children;
-		for (auto &child : property.children) {
-			children.push_back(BuildAiRecordColumn(child));
-		}
-		return AiRecordStructType(children);
+	if (type == "object" && !column.children.empty()) {
+		return AiRecordStructType(column.children);
 	}
 	if (type == "array") {
-		auto item_type = LowerAscii(property.item_type);
+		auto item_type = LowerAscii(column.item_schema_type);
 		if (item_type == "string") {
 			return LogicalType::LIST(LogicalType::VARCHAR);
 		}
@@ -3169,12 +3164,8 @@ LogicalType AiRecordPropertyType(const duckdb_ai::JsonSchemaProperty &property) 
 		if (item_type == "number") {
 			return LogicalType::LIST(LogicalType::DOUBLE);
 		}
-		if (item_type == "object" && !property.item_children.empty()) {
-			vector<AiRecordColumn> children;
-			for (auto &child : property.item_children) {
-				children.push_back(BuildAiRecordColumn(child));
-			}
-			return LogicalType::LIST(AiRecordStructType(children));
+		if (item_type == "object" && !column.item_children.empty()) {
+			return LogicalType::LIST(AiRecordStructType(column.item_children));
 		}
 	}
 	return LogicalType::VARCHAR;
@@ -3183,7 +3174,6 @@ LogicalType AiRecordPropertyType(const duckdb_ai::JsonSchemaProperty &property) 
 AiRecordColumn BuildAiRecordColumn(const duckdb_ai::JsonSchemaProperty &property) {
 	AiRecordColumn column;
 	column.name = property.name;
-	column.type = AiRecordPropertyType(property);
 	column.schema_type = property.type;
 	column.item_schema_type = property.item_type;
 	for (auto &child : property.children) {
@@ -3192,6 +3182,7 @@ AiRecordColumn BuildAiRecordColumn(const duckdb_ai::JsonSchemaProperty &property
 	for (auto &child : property.item_children) {
 		column.item_children.push_back(BuildAiRecordColumn(child));
 	}
+	column.type = AiRecordColumnType(column);
 	return column;
 }
 
@@ -4828,36 +4819,49 @@ std::string UnquoteLabelReply(const std::string &reply) {
 
 std::string CleanLabelReply(const std::string &reply) {
 	auto text = TrimAscii(reply);
-	auto newline = text.find('\n');
-	if (newline != std::string::npos) {
-		text = TrimAscii(text.substr(0, newline));
-	}
+	text = text.substr(0, text.find('\n'));
 	const std::string wrappers = "*_`\"'";
 	const std::string trailing = ".,;:!";
+	// Typographic quotes: double, single, angle and corner.
+	const std::vector<std::string> quotes = {"\xE2\x80\x9C", "\xE2\x80\x9D", "\xE2\x80\x98", "\xE2\x80\x99",
+	                                         "\xC2\xAB",     "\xC2\xBB",     "\xE3\x80\x8C", "\xE3\x80\x8D"};
+	size_t start = 0;
+	auto end = text.size();
+	auto trim = [&]() {
+		while (start < end && IsAsciiWhitespace(text[start])) {
+			start++;
+		}
+		while (end > start && IsAsciiWhitespace(text[end - 1])) {
+			end--;
+		}
+	};
+	trim();
 	bool changed = true;
-	while (changed && !text.empty()) {
+	while (changed && start < end) {
 		changed = false;
-		if (wrappers.find(text.front()) != std::string::npos) {
-			text = TrimAscii(text.substr(1));
+		if (wrappers.find(text[start]) != std::string::npos) {
+			start++;
 			changed = true;
-		} else if (wrappers.find(text.back()) != std::string::npos || trailing.find(text.back()) != std::string::npos) {
-			text = TrimAscii(text.substr(0, text.size() - 1));
+		} else if (wrappers.find(text[end - 1]) != std::string::npos ||
+		           trailing.find(text[end - 1]) != std::string::npos) {
+			end--;
 			changed = true;
 		}
-		// Typographic quotes: double, single, angle and corner.
-		for (std::string quote : {"\xE2\x80\x9C", "\xE2\x80\x9D", "\xE2\x80\x98", "\xE2\x80\x99", "\xC2\xAB",
-		                          "\xC2\xBB", "\xE3\x80\x8C", "\xE3\x80\x8D"}) {
-			if (StringUtil::StartsWith(text, quote)) {
-				text = TrimAscii(text.substr(quote.size()));
+		trim();
+		for (auto &quote : quotes) {
+			if (end - start >= quote.size() && text.compare(start, quote.size(), quote) == 0) {
+				start += quote.size();
 				changed = true;
+				trim();
 			}
-			if (StringUtil::EndsWith(text, quote)) {
-				text = TrimAscii(text.substr(0, text.size() - quote.size()));
+			if (end - start >= quote.size() && text.compare(end - quote.size(), quote.size(), quote) == 0) {
+				end -= quote.size();
 				changed = true;
+				trim();
 			}
 		}
 	}
-	return text;
+	return text.substr(start, end - start);
 }
 
 //! Returns whether a line says that something does not apply, such as "None of these labels fit:".
@@ -4936,23 +4940,35 @@ bool ContinuesWord(const std::string &text, size_t position) {
 	}
 }
 
-//! Removes a list marker such as "- ", "* " or "2. " from the start of a line.
-std::string StripListMarker(const std::string &line) {
-	auto text = TrimAscii(line);
+//! Length of a list marker such as "- ", "* " or "2. " at the position and of the space after it, or 0 without one.
+size_t ListMarkerLength(const std::string &text, size_t position) {
+	auto end = position;
 	for (std::string marker : {"- ", "* ", "\xE2\x80\xA2 "}) {
-		if (StringUtil::StartsWith(text, marker)) {
-			return TrimAscii(text.substr(marker.size()));
+		if (text.compare(position, marker.size(), marker) == 0) {
+			end = position + marker.size();
 		}
 	}
-	size_t digits = 0;
-	while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
-		digits++;
+	if (end == position) {
+		auto digits = position;
+		while (digits < text.size() && StringUtil::CharacterIsDigit(text[digits])) {
+			digits++;
+		}
+		if (digits == position || digits + 1 >= text.size() || (text[digits] != '.' && text[digits] != ')') ||
+		    text[digits + 1] != ' ') {
+			return 0;
+		}
+		end = digits + 2;
 	}
-	if (digits > 0 && digits + 1 < text.size() && (text[digits] == '.' || text[digits] == ')') &&
-	    text[digits + 1] == ' ') {
-		return TrimAscii(text.substr(digits + 2));
+	while (end < text.size() && IsAsciiWhitespace(text[end])) {
+		end++;
 	}
-	return text;
+	return end - position;
+}
+
+//! Removes a list marker from the start of a line.
+std::string StripListMarker(const std::string &line) {
+	auto text = TrimAscii(line);
+	return text.substr(ListMarkerLength(text, 0));
 }
 
 //! Returns whether a part of a reply names a label: the label alone, or the label and a remark after a colon, an equals
@@ -4960,15 +4976,21 @@ std::string StripListMarker(const std::string &line) {
 //! label.
 bool NamesLabel(const std::vector<std::string> &labels, const std::string &part, std::string &canonical,
                 std::string *remark = nullptr) {
+	// The separator follows the label, with only a few spaces or quotes around it. A long text has many separators.
+	size_t last_position = 100;
+	for (auto &label : labels) {
+		last_position = MaxValue(last_position, label.size() + 100);
+	}
 	for (auto &text : {part, StripReplyLabel(part)}) {
 		if (MatchClassificationLabel(labels, text, canonical)) {
 			return true;
 		}
 		// The longest label wins, as "billing" can also be the start of the label "billing: overdue".
 		size_t label_end = 0;
+		size_t remark_start = 0;
 		for (std::string separator :
 		     {":", "=", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
-			for (auto position = text.find(separator); position != std::string::npos;
+			for (auto position = text.find(separator); position != std::string::npos && position <= last_position;
 			     position = text.find(separator, position + 1)) {
 				std::string match;
 				if (position <= label_end ||
@@ -4977,13 +4999,13 @@ bool NamesLabel(const std::vector<std::string> &labels, const std::string &part,
 				}
 				canonical = std::move(match);
 				label_end = position;
-				if (remark) {
-					*remark = StringUtil::Replace(text.substr(position + separator.size()), ")", "");
-					*remark = LowerAscii(CleanLabelReply(*remark));
-				}
+				remark_start = position + separator.size();
 			}
 		}
 		if (label_end > 0) {
+			if (remark) {
+				*remark = LowerAscii(CleanLabelReply(StringUtil::Replace(text.substr(remark_start), ")", "")));
+			}
 			return true;
 		}
 	}
@@ -4993,7 +5015,7 @@ bool NamesLabel(const std::vector<std::string> &labels, const std::string &part,
 //! Length of the space or punctuation character at the position, or 0 for any other character. A symbol such as a cross
 //! can mean that a label does not apply.
 size_t PunctuationLength(const std::string &text, size_t position) {
-	if (std::string(" \t\r\n|+<>`").find(text[position]) != std::string::npos) {
+	if (IsAsciiWhitespace(text[position]) || std::string("|+<>`").find(text[position]) != std::string::npos) {
 		return 1;
 	}
 	int length = 0;
@@ -5070,8 +5092,7 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
 			    after_label && (before_answer || answer_separators.count(text.substr(position, length)) > 0);
 		}
 		if (length == 0) {
-			auto rest = text.substr(position);
-			length = rest.size() - StripListMarker(rest).size();
+			length = ListMarkerLength(text, position);
 		}
 		if (length == 0) {
 			return false;
@@ -5239,16 +5260,22 @@ bool ValidateMultiClassificationLabels(const std::string &parameter, std::vector
 std::string SemicolonsToCommas(const std::vector<std::string> &labels, const std::string &line) {
 	auto segments = StringUtil::Split(line, ';');
 	auto result = segments.empty() ? line : segments[0];
+	std::string canonical;
+	bool has_remark = false;
 	for (size_t i = 1; i < segments.size(); i++) {
-		auto comma = result.rfind(',');
-		auto item = StripListMarker(comma == std::string::npos ? result : result.substr(comma + 1));
-		auto next = segments[i].substr(0, segments[i].find(','));
-		std::string canonical;
-		std::string remark;
-		const bool in_remark = NamesLabel(labels, CleanLabelReply(item), canonical, &remark) && !remark.empty() &&
-		                       next.find(':') == std::string::npos &&
-		                       !NamesLabel(labels, CleanLabelReply(next), canonical);
+		if (!has_remark) {
+			auto comma = result.rfind(',');
+			auto item = StripListMarker(comma == std::string::npos ? result : result.substr(comma + 1));
+			std::string remark;
+			has_remark = NamesLabel(labels, CleanLabelReply(item), canonical, &remark) && !remark.empty();
+		}
+		auto comma = segments[i].find(',');
+		auto next = segments[i].substr(0, comma);
+		const bool in_remark =
+		    has_remark && next.find(':') == std::string::npos && !NamesLabel(labels, CleanLabelReply(next), canonical);
 		result += (in_remark ? ";" : ",") + segments[i];
+		// The remark goes on until a comma starts the next item.
+		has_remark = in_remark && comma == std::string::npos;
 	}
 	return result;
 }
