@@ -16,6 +16,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - With `cache := true`, a query that waits for the same request as another connection no longer fails when that other query is cancelled or reaches its own deadline, budget, request limit or shorter timeout. It sends the request itself. It failed with `Interrupted!` or with the limit of the other query. [#182](https://github.com/leonardovida/duckdb-ai/pull/182)
 - Reasoning in front of an answer is also removed when the reply has only the closing tag, as in `reasoning</think>answer`. DeepSeek, Qwen, MiniMax and other models reply like that on servers without a reasoning parser. The reasoning became part of the answer, and `ai_classify()` could read its first word as the label. `[THINK]` and `<thought>` blocks are removed too. [#183](https://github.com/leonardovida/duckdb-ai/pull/183)
 - A reply that ends inside its reasoning is an error instead of an empty string. [#183](https://github.com/leonardovida/duckdb-ai/pull/183)
+- An answer that stops for a tool call, a paused Claude turn or a server timeout is an error. The text before it, such as `Let me search for that.`, was returned as the answer. [#184](https://github.com/leonardovida/duckdb-ai/pull/184)
+- An empty answer from Claude, and `null` content from OpenAI-compatible servers, is an empty string. It was an error, unlike an empty answer from other providers. [#184](https://github.com/leonardovida/duckdb-ai/pull/184)
 
 ## 0.13.1 - 2026-12-24
 

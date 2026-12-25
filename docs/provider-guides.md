@@ -562,6 +562,10 @@ Claude can decline a request. The call then fails with
 `AI provider declined to answer (refusal)`, and the tokens still appear in
 `ai_usage()`.
 
+`ai_complete` does not run tools. When `request_options` has tools and the turn
+stops for one, the call fails with `AI provider response stopped for a tool`. Use
+[`ai_provider_call`](functions.md#native-provider-json) to continue such a turn.
+
 Built-in estimates use standard text rates and model-specific cache-read
 prices; long-context and other service charges require separate accounting.
 
