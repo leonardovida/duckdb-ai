@@ -184,6 +184,19 @@ def run(duckdb_path):
             calls.clear()
             assert query(f"{tickets}{select};") == [{"id": 0}, {"id": 1}], select
             assert len(calls) == 40, (select, len(calls))
+        # When a LIMIT needs a few matches, the model sees 16 rows first and then blocks that double in size.
+        for select, ids, expected in (
+            ("SELECT id FROM tickets WHERE ai_complete(body) = 'ok:x5' LIMIT 1", [5], 16),
+            ("SELECT id FROM tickets WHERE ai_complete(body) = 'ok:x20' LIMIT 1", [20], 16 + 32),
+            ("SELECT id FROM tickets WHERE ai_complete(body) <> '' LIMIT 20 OFFSET 10", list(range(10, 30)), 30),
+            ("SELECT id FROM answers WHERE answer = 'ok:x5' LIMIT 1", [5], 16),
+            ("SELECT id FROM answers JOIN range(4) t(team) USING (team) WHERE answer = 'ok:x5' LIMIT 1", [5], 16),
+            ("SELECT 1 AS id WHERE EXISTS (FROM answers WHERE answer = 'ok:x5')", [1], 16),
+        ):
+            calls.clear()
+            rows = query(f"{tickets.replace('range(40)', 'range(3000)')}{select};")
+            assert rows == [{"id": i} for i in ids], (select, rows)
+            assert len(calls) == expected, (select, len(calls))
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 

@@ -43,11 +43,16 @@ earlier do this for `WHERE`, and for `LIMIT` without `ORDER BY` and `OFFSET`.
 These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
-  `GROUP BY`. With `WHERE ai_filter(...) LIMIT 5` the model sees blocks of 2,048
-  rows until 5 of them pass.
+  `GROUP BY`.
 - A join, a `GROUP BY` or a `UNION ALL` reads the answers. Join and group the
   input first and call the model on the result.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
+
+A `LIMIT` ends the query as soon as enough rows match. For
+`WHERE ai_filter(...) LIMIT 5` the model sees 16 rows first, then 32, 64 and so
+on, up to 2,048 at a time. Every DuckDB thread that reads the table starts with
+its own 16 rows. In 0.13.1 and earlier the first block has 2,048 rows, and the
+same is true if you load another extension with rules for query plans after `ai`.
 
 To set a limit that no query can pass, use
 [`max_requests_per_query`](#limit-requests-per-query).

@@ -3,6 +3,8 @@
 #include "duckdb_ai_optimizer.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/execution/physical_operator.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -17,7 +19,10 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
+#include "duckdb/planner/operator/logical_extension_operator.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 
 #include <algorithm>
@@ -45,6 +50,11 @@ bool CallsModel(const Expression &expression) {
 	ExpressionIterator::EnumerateChildren(
 	    expression, [&](const Expression &child) { calls_model = calls_model || CallsModel(child); });
 	return calls_model;
+}
+
+bool CallsModel(const LogicalOperator &op) {
+	return std::any_of(op.expressions.begin(), op.expressions.end(),
+	                   [](const unique_ptr<Expression> &expression) { return CallsModel(*expression); });
 }
 
 bool IsProjection(const LogicalOperator &op) {
@@ -148,10 +158,7 @@ private:
 		reference<LogicalOperator> op = *plan;
 		while ((IsProjection(op) || HandsOnRows(op)) && !HasSubquery(op)) {
 			operators.push_back(op);
-			auto &expressions = op.get().expressions;
-			if (IsProjection(op) &&
-			    std::any_of(expressions.begin(), expressions.end(),
-			                [](const unique_ptr<Expression> &expression) { return CallsModel(*expression); })) {
+			if (IsProjection(op) && CallsModel(op.get())) {
 				count = operators.size();
 			}
 			op = *op.get().children[0];
@@ -444,6 +451,175 @@ void SortConditions(LogicalOperator &op) {
 	}
 }
 
+//! The model sees at least this many rows at once, so that several requests can run at the same time.
+constexpr idx_t SMALLEST_BLOCK = 16;
+constexpr const char *ROW_BLOCKS_NAME = "AI_ROW_BLOCKS";
+
+class RowBlocksState : public OperatorState {
+public:
+	explicit RowBlocksState(idx_t block_size_p) : block_size(block_size_p) {
+	}
+
+	idx_t block_size;
+	//! The rows of the current chunk that the operators above have seen.
+	idx_t position = 0;
+};
+
+//! Hands on its rows in small blocks that double in size. WHERE ai_filter(...) LIMIT 5 then stops after the first
+//! blocks with 5 matches, while DuckDB passes 2,048 rows at once to a filter.
+class PhysicalRowBlocks : public PhysicalOperator {
+public:
+	PhysicalRowBlocks(PhysicalPlan &physical_plan, vector<LogicalType> types, idx_t first_block_p,
+	                  idx_t estimated_cardinality)
+	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, std::move(types), estimated_cardinality),
+	      first_block(first_block_p) {
+	}
+
+	string GetName() const override {
+		return ROW_BLOCKS_NAME;
+	}
+
+	bool ParallelOperator() const override {
+		return true;
+	}
+
+	void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const override {
+		// The output only refers to the input.
+		chunk.Initialize(allocator, types, vector<bool>(types.size(), false));
+	}
+
+	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &) const override {
+		return make_uniq<RowBlocksState>(first_block);
+	}
+
+	OperatorResultType Execute(ExecutionContext &, DataChunk &input, DataChunk &chunk, GlobalOperatorState &,
+	                           OperatorState &state_p) const override {
+		auto &state = state_p.Cast<RowBlocksState>();
+		auto rows = MinValue<idx_t>(state.block_size, input.size() - state.position);
+		state.block_size = MinValue<idx_t>(2 * state.block_size, STANDARD_VECTOR_SIZE);
+		if (rows == input.size()) {
+			chunk.Reference(input);
+			return OperatorResultType::NEED_MORE_INPUT;
+		}
+		chunk.Slice(input, SelectionVector(state.position, rows), rows);
+		state.position += rows;
+		if (state.position < input.size()) {
+			return OperatorResultType::HAVE_MORE_OUTPUT;
+		}
+		state.position = 0;
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+
+private:
+	idx_t first_block;
+};
+
+class LogicalRowBlocks : public LogicalExtensionOperator {
+public:
+	LogicalRowBlocks(unique_ptr<LogicalOperator> child, idx_t first_block_p) : first_block(first_block_p) {
+		if (child->has_estimated_cardinality) {
+			SetEstimatedCardinality(child->estimated_cardinality);
+		}
+		children.push_back(std::move(child));
+	}
+
+	PhysicalOperator &CreatePlan(ClientContext &, PhysicalPlanGenerator &planner) override {
+		auto &child = planner.CreatePlan(*children[0]);
+		auto &blocks = planner.Make<PhysicalRowBlocks>(types, first_block, estimated_cardinality);
+		blocks.children.push_back(child);
+		return blocks;
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return children[0]->GetColumnBindings();
+	}
+
+	string GetName() const override {
+		return ROW_BLOCKS_NAME;
+	}
+
+	bool SupportSerialization() const override {
+		return false;
+	}
+
+protected:
+	void ResolveTypes() override {
+		types = children[0]->types;
+	}
+
+private:
+	idx_t first_block;
+};
+
+//! Returns whether DuckDB passes rows through the operator while it still reads the first input.
+bool StreamsRows(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		return true;
+	case LogicalOperatorType::LOGICAL_UNION:
+		return op.Cast<LogicalSetOperation>().setop_all;
+	default:
+		return false;
+	}
+}
+
+//! Lets the lowest operator that calls a model see its rows in blocks. Returns whether there is one.
+bool AddRowBlocks(LogicalOperator &op, idx_t first_block) {
+	if (!StreamsRows(op)) {
+		return false;
+	}
+	bool has_blocks = AddRowBlocks(*op.children[0], first_block);
+	if (op.type == LogicalOperatorType::LOGICAL_UNION) {
+		for (idx_t i = 1; i < op.children.size(); i++) {
+			has_blocks = AddRowBlocks(*op.children[i], first_block) && has_blocks;
+		}
+	}
+	if (!has_blocks && CallsModel(op)) {
+		op.children[0] = make_uniq<LogicalRowBlocks>(std::move(op.children[0]), first_block);
+		has_blocks = true;
+	}
+	return has_blocks;
+}
+
+//! Adds row blocks below each LIMIT that can end the query early.
+void LimitRowBlocks(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+		auto &limit = op.Cast<LogicalLimit>();
+		idx_t rows = 0;
+		for (auto value : {&limit.limit_val, &limit.offset_val}) {
+			if (value->Type() == LimitNodeType::CONSTANT_VALUE) {
+				rows += MinValue<idx_t>(value->GetConstantValue(), STANDARD_VECTOR_SIZE);
+			}
+		}
+		bool needs_all_rows = limit.limit_val.Type() == LimitNodeType::CONSTANT_PERCENTAGE ||
+		                      limit.limit_val.Type() == LimitNodeType::EXPRESSION_PERCENTAGE;
+		if (!needs_all_rows && rows < STANDARD_VECTOR_SIZE) {
+			AddRowBlocks(*op.children[0], MaxValue(rows, SMALLEST_BLOCK));
+		}
+	}
+	for (auto &child : op.children) {
+		LimitRowBlocks(*child);
+	}
+}
+
+void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
+
+//! Returns whether the rules of another extension see the plan later. They may not know AI_ROW_BLOCKS.
+bool HasLaterRules(ClientContext &context) {
+	bool has_later_rules = false;
+	for (auto &extension : OptimizerExtension::Iterate(context)) {
+		if (extension.optimize_function) {
+			has_later_rules = extension.optimize_function != AfterOptimizing;
+		}
+	}
+	return has_later_rules;
+}
+
 //! Runs before DuckDB plans correlated subqueries and before its optimizer, which replace some of the operators that
 //! drop rows. An optimizer extension that runs before the optimizer would switch a part of it off.
 void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
@@ -456,6 +632,9 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
 	MoveModelCalls(input.optimizer.binder, plan);
 	SortConditions(*plan);
+	if (!HasLaterRules(input.context)) {
+		LimitRowBlocks(*plan);
+	}
 }
 
 } // namespace
