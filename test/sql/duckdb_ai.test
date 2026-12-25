@@ -461,6 +461,39 @@ SELECT contains(summary, 'ai_schema_prompt_orders') FROM ai_schema_prompt(includ
 ----
 false
 
+# The schema context reads the current database and temporary tables. Other attached databases are left alone.
+statement ok
+ATTACH ':memory:' AS ai_other_database;
+
+statement ok
+CREATE TABLE ai_other_database.ai_other_orders(id INTEGER);
+
+statement ok other_database
+BEGIN;
+
+statement ok other_database
+CREATE TEMP TABLE ai_temporary_orders(id INTEGER);
+
+query II other_database
+SELECT contains(summary, 'ai_temporary_orders'), contains(summary, 'ai_other_orders') FROM ai_schema_prompt();
+----
+true	false
+
+statement ok
+INSERT INTO ai_other_database.ai_other_orders VALUES (1);
+
+# Reading the other database above would have started its transaction, which hides the new row.
+query I other_database
+SELECT count(*) FROM ai_other_database.ai_other_orders;
+----
+1
+
+statement ok other_database
+ROLLBACK;
+
+statement ok
+DETACH ai_other_database;
+
 query I
 SELECT contains(summary, 'ai_schema_prompt_orders') AND NOT contains(summary, 'table: "memory"."main"."ai_schema_prompt_hidden"') AND contains(summary, 'Excluded tables: ai_schema_prompt_hidden') FROM ai_schema_prompt(exclude_tables := ['ai_schema_prompt_hidden']);
 ----

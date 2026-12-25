@@ -6153,21 +6153,24 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 	auto include_specs = ParseTableSpecs(options.include_tables, "include_tables");
 	auto exclude_specs = ParseTableSpecs(options.exclude_tables, "exclude_tables");
 	auto current_database = DatabaseManager::GetDefaultDatabase(context).GetIdentifierName();
-	auto current_database_lower = LowerAscii(current_database);
 	vector<SchemaTableInfo> tables;
 	vector<std::pair<SchemaTableInfo, reference<ViewCatalogEntry>>> views;
 	vector<bool> matched_specs(include_specs.size(), false);
 	vector<std::string> table_names;
 
-	auto schemas = Catalog::GetAllSchemas(context);
+	// Leave other attached databases alone: one whose server is down would fail the call.
+	auto &current_catalog = Catalog::GetCatalog(context, Identifier(current_database));
+	auto &temp_catalog = Catalog::GetCatalog(context, Identifier::TempCatalog());
+	auto schemas = current_catalog.GetSchemas(context);
+	if (&temp_catalog != &current_catalog) {
+		auto temp_schemas = temp_catalog.GetSchemas(context);
+		schemas.insert(schemas.end(), temp_schemas.begin(), temp_schemas.end());
+	}
 	for (auto &schema_ref : schemas) {
 		auto &schema = schema_ref.get();
 		schema.Scan(context, CatalogType::TABLE_ENTRY, [&](CatalogEntry &entry) {
 			auto is_view = entry.type == CatalogType::VIEW_ENTRY;
 			if ((entry.type != CatalogType::TABLE_ENTRY && !is_view) || entry.internal) {
-				return;
-			}
-			if (!entry.temporary && LowerAscii(schema.catalog.GetName()) != current_database_lower) {
 				return;
 			}
 
