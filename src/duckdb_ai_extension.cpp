@@ -7909,11 +7909,16 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 			duckdb_ai::Complete(prompt, options, [&](const duckdb_ai::CompletionResult &response) {
 				replacement = TrimAscii(StripMarkdownSqlFence(response.text));
 				std::string error;
-				if (ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), error)) {
+				if (!replacement.empty() &&
+				    ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), error)) {
 					return;
 				}
 				std::string other_error;
 				replacement = StripLineReply(replacement);
+				if (replacement.empty()) {
+					// The query without this line can be valid too, for example without its WHERE clause.
+					throw InvalidInputException("ai_fix_sql expected a corrected SQL line, got: %s", response.text);
+				}
 				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), other_error)) {
 					throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "
 					                            "statement: %s",

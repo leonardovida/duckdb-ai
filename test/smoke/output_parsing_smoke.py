@@ -456,6 +456,13 @@ def run(duckdb_path):
                 f"SELECT line_number::INT AS n, replacement_line AS l FROM ai_fix_sql({sql}, error := '{message}');"
             )
             assert (rows[0]["n"], rows[0]["l"]) == expected, (message, rows)
+        # The query without the line is valid, and it would delete every filter.
+        for answer in ["I cannot fix this query.", "```sql~NL~```"]:
+            sql = f"'SELECT 1 AS a' || chr(10) || 'WHERE a = = 1 -- <<<{answer}>>>'"
+            query(
+                f"FROM ai_fix_sql({sql}, error := 'syntax error LINE 2: WHERE');",
+                error="expected a corrected SQL line, got: " + answer.split("~")[0],
+            )
 
         # dbt semantic context is rendered from the explicitly allowed model only.
         # The provider sees selected names and join metadata, never the raw manifest or another model.
