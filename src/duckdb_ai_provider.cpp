@@ -6037,7 +6037,7 @@ std::string BatchRequest(const CompletionOptions &options, const std::string &pa
 	if (config.provider != "openai" || config.base_url.find_first_of("?#") != std::string::npos) {
 		throw InvalidInputException("Batch jobs require the OpenAI API base URL");
 	}
-	auto url = config.base_url + path;
+	auto url = OpenAIBaseUrl(config.base_url) + path;
 	EnforceAllowedHost(url, options);
 	auto headers = RequestHeaders(config, url, options);
 	if (!multipart.empty()) {

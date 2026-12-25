@@ -587,33 +587,40 @@ std::string VertexProjectBaseUrl(const std::string &project, const std::string &
 }
 
 //! OLLAMA_HOST uses Ollama's own format, where the scheme and port are optional. A server bound to every interface
-//! is reached through loopback. Ollama documents its base URLs with "/api" and "/v1", and both have the same server.
+//! is reached through loopback, because Windows cannot connect to 0.0.0.0. Ollama documents its base URLs with "/api"
+//! and "/v1", and both have the same server.
 std::string OllamaBaseUrl(std::string value) {
 	value = StripUrlSuffix(TrimTrailingSlash(TrimAscii(value)),
 	                       {"/api/chat", "/api/embed", "/v1/chat/completions", "/v1/embeddings", "/api", "/v1"});
-	if (value.empty() || HasHttpScheme(value) || value.find("://") != std::string::npos) {
+	if (value.empty()) {
 		return value;
 	}
-	auto path = value.find('/');
-	auto authority = value.substr(0, path);
-	auto rest = path == std::string::npos ? std::string() : value.substr(path);
-	if (authority.find('[') == std::string::npos && std::count(authority.begin(), authority.end(), ':') > 1) {
-		authority = "[" + (authority == "::" ? "::1" : authority) + "]";
+	if (value == "ollama.com") {
+		// The cloud service, which has no server on Ollama's own port.
+		return "https://ollama.com";
 	}
-	if (StartsWith(authority, "[::]")) {
-		authority = "[::1]" + authority.substr(4);
+	auto scheme_end = value.find("://");
+	auto has_scheme = scheme_end != std::string::npos;
+	auto start = has_scheme ? scheme_end + 3 : 0;
+	auto path = std::min(value.find('/', start), value.size());
+	auto host = value.substr(start, path - start);
+	if (!has_scheme && host.find('[') == std::string::npos && std::count(host.begin(), host.end(), ':') > 1) {
+		host = "[" + host + "]";
 	}
-	if (StartsWith(authority, ":")) {
-		authority = "127.0.0.1" + authority;
+	// Without a port, a URL uses that of its scheme.
+	std::string port = has_scheme ? "" : ":11434";
+	auto bracket = host.rfind(']');
+	auto colon = host.find(':', bracket == std::string::npos ? 0 : bracket);
+	if (colon != std::string::npos) {
+		port = host.substr(colon);
+		host.resize(colon);
 	}
-	auto bracket = authority.rfind(']');
-	if (authority.find(':', bracket == std::string::npos ? 0 : bracket) == std::string::npos) {
-		authority += ":11434";
+	if (host.empty() || host == "0.0.0.0") {
+		host = "127.0.0.1";
+	} else if (host == "[::]") {
+		host = "[::1]";
 	}
-	if (StartsWith(authority, "0.0.0.0:")) {
-		authority = "127.0.0.1" + authority.substr(7);
-	}
-	return "http://" + authority + rest;
+	return (has_scheme ? value.substr(0, start) : "http://") + host + port + value.substr(path);
 }
 
 //! The base URL without its query.
