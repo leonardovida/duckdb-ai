@@ -144,6 +144,17 @@ def schema_cases():
         "schema $ref",
     )
     add("unresolved_not", {"not": {"$ref": "#/$defs/missing"}}, {}, False, "schema $ref")
+    # The same holds for a pattern that RE2 does not support.
+    lookahead = {"pattern": "(?=a)"}
+    for name, field, value in [
+        ("not", {"not": lookahead}, "b"),
+        ("anyOf", {"anyOf": [lookahead, {}]}, "b"),
+        ("oneOf", {"oneOf": [lookahead, {}]}, "b"),
+        ("if", {"if": lookahead, "then": False}, "b"),
+        ("contains", {"contains": lookahead, "minContains": 0}, ["b"]),
+        ("patternProperties", {"not": {"patternProperties": {"(?=a)": False}}}, {"b": 1}),
+    ]:
+        add("invalid_pattern_" + name, wrapped(field), {"x": value}, False, "schema pattern is invalid")
     recursive = {
         "$defs": {
             "node": {
