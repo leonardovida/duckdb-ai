@@ -3023,7 +3023,10 @@ Classification functions also accept:
 `ai_build_classifier()` additionally accepts `optimization := 'minimize_cost'`,
 `sample_size`, `quality_threshold`, `confidence_margin`, `embedding_model`,
 `embedding_provider`, and `embedding_profile`. `ai_classify_optimized()` accepts
-`fallback_profile` plus completion options for the uncertain-row fallback.
+`fallback_profile` plus completion options for the uncertain-row fallback. In both
+functions, options that are not about the model, its server, its price or errors,
+such as `tenant`, `allowed_hosts`, `cache` and `log_tags`, also apply to the
+embedding requests.
 
 ## Provider settings and secrets
 

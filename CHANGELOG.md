@@ -109,6 +109,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_model_catalog()` lists the decision models that Perplexity (`guardian-1-decider`) and Ollama (`clef-2`, `d3.1-nano`, `nemotron-3.5-decision`) added. A budget refused Perplexity's, because its price was missing. [#229](https://github.com/leonardovida/duckdb-ai/pull/229)
 - `ai_sql()`, `ai_query_data()` and `ai_fix_sql()` reject a lower-case statement that writes when it follows a line of text. They returned its last lines as the query, such as the `select` of an `insert into ... select`. [#231](https://github.com/leonardovida/duckdb-ai/pull/231)
 - The table descriptions of `ai_schema_prompt()` and the functions that write SQL show a generated column as `GENERATED ALWAYS AS (...)`. The list of columns called its expression a `DEFAULT`. [#231](https://github.com/leonardovida/duckdb-ai/pull/231)
+- `ai_build_classifier()` and `ai_classify_optimized()` use options such as `tenant`, `tenant_budget_usd`, `allowed_hosts`, `deadline_ms`, `cache` and `log_tags` also for their embedding requests. They applied only to the requests for labels. [#232](https://github.com/leonardovida/duckdb-ai/pull/232)
 
 ## 0.13.1 - 2026-12-24
 
