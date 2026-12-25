@@ -2807,7 +2807,9 @@ def run_duckdb_optimized_classifier(duckdb_path: Path, base_url: str) -> str:
             optimization := 'minimize_cost',
             sample_size := 20,
             quality_threshold := 0.75,
-            confidence_margin := 0.05
+            confidence_margin := 0.05,
+            tenant := 'acme',
+            log_tags := 'job=train'
         ) AS artifact
         FROM training;
         SELECT contains(artifact, '"optimization":"minimize_cost"') AS optimization,
@@ -2820,7 +2822,15 @@ def run_duckdb_optimized_classifier(duckdb_path: Path, base_url: str) -> str:
         SELECT result.value AS fallback_value, result.used_fallback AS used_fallback,
                contains(result.metadata, '"path":"fallback"') AS fallback_metadata,
                result.error IS NULL AS fallback_ok
-        FROM (SELECT ai_classify_optimized('ambiguous example', artifact) AS result FROM classifier);
+        FROM (
+            SELECT ai_classify_optimized(
+                'ambiguous example', artifact, tenant := 'acme', log_tags := 'job=run'
+            ) AS result
+            FROM classifier
+        );
+        -- The options of the call apply to the labels, the fallback and both kinds of embeddings.
+        SELECT 'functions with the options: ' || count(DISTINCT function_name) AS shared_options
+        FROM ai_usage() WHERE tenant = 'acme' AND tags IN ('job=train', 'job=run');
     """
     env = os.environ.copy()
     env["OPENAI_API_KEY"] = "test-key"
@@ -2850,6 +2860,7 @@ def assert_optimized_classifier(output: str):
         "class_b",
         "used_fallback",
         "fallback_ok",
+        "functions with the options: 4",
     ):
         if expected not in output:
             raise AssertionError(f"optimized classifier output missing {expected!r}\n{output}")

@@ -414,13 +414,17 @@ struct ClassifierBuildState {
 
 struct OptimizedClassifierBindData : public FunctionData {
 	duckdb_ai::CompletionOptions fallback_options;
+	//! The artifact of each row adds the provider and the model.
+	duckdb_ai::CompletionOptions embedding_options;
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<OptimizedClassifierBindData>(*this);
 	}
 
 	bool Equals(const FunctionData &other_p) const override {
-		return CompletionOptionsEqual(fallback_options, other_p.Cast<OptimizedClassifierBindData>().fallback_options);
+		auto &other = other_p.Cast<OptimizedClassifierBindData>();
+		return CompletionOptionsEqual(fallback_options, other.fallback_options) &&
+		       CompletionOptionsEqual(embedding_options, other.embedding_options);
 	}
 };
 
@@ -889,6 +893,23 @@ bool TryGetOptionType(const std::string &name, LogicalType &type) {
 		type = LogicalType(option->type);
 	}
 	return option != nullptr;
+}
+
+//! Returns whether an option of a classifier function also applies to its embedding requests. These have a model, a
+//! server and a price of their own, and the function itself handles their failures.
+bool AppliesToClassifierEmbeddings(const std::string &name) {
+	static const std::set<std::string> excluded = {"model",
+	                                               "provider",
+	                                               "profile",
+	                                               "secret",
+	                                               "secret_name",
+	                                               "base_url",
+	                                               "input_token_price_per_million",
+	                                               "output_token_price_per_million",
+	                                               "on_error",
+	                                               "fail_on_error"};
+	auto option = FindAiOption(name);
+	return option && option->embedding && excluded.count(name) == 0;
 }
 
 bool IsDecisionFunction(const std::string &function_name) {
@@ -6674,6 +6695,9 @@ unique_ptr<FunctionData> ClassifierBuildBind(ClientContext &context, BoundAggreg
 			}
 		} else {
 			ApplyNamedOption(context, bind_data->label_options, *arguments[i], alias);
+			if (AppliesToClassifierEmbeddings(alias)) {
+				ApplyNamedOption(context, bind_data->embedding_options, *arguments[i], alias);
+			}
 		}
 	}
 	ApplyAiProviderSecret(context, bind_data->label_options);
@@ -10026,7 +10050,8 @@ double RequiredJsonNumber(duckdb_yyjson::yyjson_val *root, const char *name) {
 	return result;
 }
 
-ParsedClassifierArtifact ParseClassifierArtifact(ClientContext &context, const std::string &input) {
+ParsedClassifierArtifact ParseClassifierArtifact(const duckdb_ai::CompletionOptions &embedding_options,
+                                                 const std::string &input) {
 	auto doc = ParseSqlJson(input);
 	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
 	if (!root || !duckdb_yyjson::yyjson_is_obj(root) || SqlJsonInteger(root, "version") != 1 ||
@@ -10095,7 +10120,7 @@ ParsedClassifierArtifact ParseClassifierArtifact(ClientContext &context, const s
 	if (!embedding || !duckdb_yyjson::yyjson_is_obj(embedding)) {
 		throw InvalidInputException("classifier artifact embedding configuration is missing");
 	}
-	ApplySettings(context, result.embedding_options, AiModelSettingKind::EMBEDDING);
+	result.embedding_options = embedding_options;
 	result.embedding_options.provider = SqlJsonString(embedding, "provider");
 	result.embedding_options.model = SqlJsonString(embedding, "model");
 	result.embedding_options.secret_name = SqlJsonString(embedding, "profile");
@@ -10107,8 +10132,6 @@ ParsedClassifierArtifact ParseClassifierArtifact(ClientContext &context, const s
 	if (result.accuracy < 0 || result.accuracy > 1) {
 		throw InvalidInputException("classifier artifact accuracy must be between 0 and 1");
 	}
-	StampProviderFunction(result.embedding_options, "ai_classify_optimized_embed");
-	duckdb_ai::AttachProviderRuntimeState(result.embedding_options, context);
 	return result;
 }
 
@@ -10141,8 +10164,12 @@ unique_ptr<FunctionData> AiOptimizedClassifierBind(ClientContext &context, Bound
 	}
 	auto bind_data = make_uniq<OptimizedClassifierBindData>();
 	ApplySettings(context, bind_data->fallback_options, AiModelSettingKind::TASK);
+	ApplySettings(context, bind_data->embedding_options, AiModelSettingKind::EMBEDDING);
 	StampProviderFunction(bind_data->fallback_options, "ai_classify_optimized_fallback");
+	bind_data->embedding_options.query_id = bind_data->fallback_options.query_id + ":embed";
+	StampProviderFunction(bind_data->embedding_options, "ai_classify_optimized_embed");
 	duckdb_ai::AttachProviderRuntimeState(bind_data->fallback_options, context);
+	duckdb_ai::AttachProviderRuntimeState(bind_data->embedding_options, context);
 	for (idx_t i = 2; i < arguments.size(); i++) {
 		auto alias = ArgumentOptionName(bound_function, i);
 		if (alias.empty()) {
@@ -10157,6 +10184,9 @@ unique_ptr<FunctionData> AiOptimizedClassifierBind(ClientContext &context, Bound
 			throw BinderException("Unsupported ai_classify_optimized option \"%s\"", alias);
 		}
 		ApplyNamedOption(context, bind_data->fallback_options, *arguments[i], alias);
+		if (AppliesToClassifierEmbeddings(alias)) {
+			ApplyNamedOption(context, bind_data->embedding_options, *arguments[i], alias);
+		}
 	}
 	bind_data->fallback_options.on_error = "capture";
 	bind_data->fallback_options.fail_on_error = false;
@@ -10243,8 +10273,7 @@ void AiOptimizedClassifierFunction(DataChunk &args, ExpressionState &state, Vect
 			if (inserted.second) {
 				try {
 					auto parsed = std::make_shared<ParsedClassifierArtifact>(
-					    ParseClassifierArtifact(state.GetContext(), artifact->GetString()));
-					parsed->embedding_options.query_id = bind_data.fallback_options.query_id + ":embed";
+					    ParseClassifierArtifact(bind_data.embedding_options, artifact->GetString()));
 					if (parsed->usable) {
 						ApplyAiProviderSecretCached(state.GetContext(), parsed->embedding_options,
 						                            embedding_secret_cache);
