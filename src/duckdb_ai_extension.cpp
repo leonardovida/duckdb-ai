@@ -4391,22 +4391,15 @@ std::vector<std::string> AiAggregateRows(const AiAggregateState &state) {
 std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const std::string &values, idx_t row_count,
                                    bool intermediate) {
 	std::string prompt;
-	std::string length = ".";
-	if (bind_data.max_context_chars <= 12000) {
-		// The notes of small models are often as long as the text, so that the next level has as much to read. A word
-		// has about 6 characters, so this asks for half of the limit.
-		length = ", in at most " + std::to_string(MaxValue<idx_t>(bind_data.max_context_chars / 12, 5)) + " words.";
-	}
 	if (intermediate && bind_data.kind == AiAggregateKind::SUMMARIZE) {
 		prompt = "Create a compact intermediate summary of this portion of a larger SQL aggregate. Preserve facts, "
 		         "numbers, qualifications, and exceptions needed by the final summary. Return only the intermediate "
-		         "summary" +
-		         length + "\n\nInput values:\n";
+		         "summary.\n\nInput values:\n";
 	} else if (intermediate) {
 		prompt = "Extract and compact all evidence from this portion of a larger SQL aggregate that is relevant to the "
 		         "instruction. Preserve facts, numbers, qualifications, and exceptions. Do not answer beyond the "
-		         "provided evidence. Return only the compacted evidence" +
-		         length + "\n\nInstruction:\n" + bind_data.instruction + "\n\nInput values:\n";
+		         "provided evidence. Return only the compacted evidence.\n\nInstruction:\n" +
+		         bind_data.instruction + "\n\nInput values:\n";
 	} else if (bind_data.kind == AiAggregateKind::SUMMARIZE) {
 		prompt =
 		    "Summarize the following SQL aggregate input values concisely. Return only the summary.\n\nInput values:\n";
@@ -4417,6 +4410,12 @@ std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const s
 		    bind_data.instruction + "\n\nInput values:\n";
 	}
 	prompt += values;
+	if (intermediate && bind_data.max_context_chars <= 12000) {
+		// The notes of small models are often as long as the text, so that the next level has as much to read. A word
+		// has about 6 characters, so this asks for half of the limit. The smallest models only follow the end of a
+		// prompt.
+		prompt += "\n\nUse at most " + std::to_string(MaxValue<idx_t>(bind_data.max_context_chars / 12, 5)) + " words.";
+	}
 	if (!intermediate) {
 		// A portion holds only some of the rows.
 		prompt += "\n\nInput row count: " + std::to_string(row_count);
