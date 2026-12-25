@@ -428,6 +428,7 @@ def run(duckdb_path):
             # The first fenced block with SQL, as a table or a plan can come before it.
             ("```~NL~id | name~NL~```~NL~```sql~NL~SELECT 49 AS v~NL~```", "SELECT 49 AS v"),
             ("LOAD json;~NL~SELECT 50 AS v;", "SELECT 50 AS v"),
+            ("create a query with one row:~NL~select 51 AS v", "select 51 AS v"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
         # The last lines of these replies are a valid query of their own.
@@ -437,6 +438,9 @@ def run(duckdb_path):
             ("UPDATE t SET a = 1~NL~FROM x WHERE x.id = t.id", "UPDATE"),
             ("INSERT INTO t~NL~VALUES (1)", "INSERT"),
             ("CREATE TABLE t AS~NL~SELECT 1 AS a", "CREATE"),
+            ("This copies the rows:~NL~insert into t~NL~select * from x;", "INSERT"),
+            ("This changes the rows:~NL~Update t set a = 1~NL~from x;", "UPDATE"),
+            ("This saves the rows:~NL~copy(~NL~select * from x~NL~) to 'x.csv';", "COPY"),
         ]:
             query(f"SELECT ai_sql({reply(text)});", error=f"expected a SELECT statement, got {statement}")
         for text in [

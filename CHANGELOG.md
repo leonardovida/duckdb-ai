@@ -107,6 +107,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - During an outage, `fallback` skips the failing model after 3 calls also when other calls are answered from the cache. Each cached answer started the count again, so every new call waited for the provider that was down. An answer that is cut off at `max_tokens` now ends the outage. [#226](https://github.com/leonardovida/duckdb-ai/pull/226)
 - `ai_decide()` and `ai_jev()` accept the options that every other model function has: `tenant` and its limits, `deadline_ms`, `connect_timeout_seconds`, `fail_on_error`, `log_tags` and the other log options, and prices, of which the one for input tokens is enough. With `duckdb_ai_on_error = 'capture'`, they return NULL for a failed row instead of an error for the whole query. [#228](https://github.com/leonardovida/duckdb-ai/pull/228)
 - `ai_model_catalog()` lists the decision models that Perplexity (`guardian-1-decider`) and Ollama (`clef-2`, `d3.1-nano`, `nemotron-3.5-decision`) added. A budget refused Perplexity's, because its price was missing. [#229](https://github.com/leonardovida/duckdb-ai/pull/229)
+- `ai_sql()`, `ai_query_data()` and `ai_fix_sql()` reject a lower-case statement that writes when it follows a line of text. They returned its last lines as the query, such as the `select` of an `insert into ... select`. [#231](https://github.com/leonardovida/duckdb-ai/pull/231)
+- The table descriptions of `ai_schema_prompt()` and the functions that write SQL show a generated column as `GENERATED ALWAYS AS (...)`. The list of columns called its expression a `DEFAULT`. [#231](https://github.com/leonardovida/duckdb-ai/pull/231)
 
 ## 0.13.1 - 2026-12-24
 
