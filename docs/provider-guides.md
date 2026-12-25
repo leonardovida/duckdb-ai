@@ -1800,7 +1800,7 @@ OpenAI-compatible protocol and defaults to `http://localhost:8080/v1`, so no
 base URL setup is needed for a default server:
 
 ```sh
-llama-server -m model.gguf --embeddings
+llama-server -m model.gguf
 ./build/release/duckdb
 ```
 
@@ -1809,14 +1809,33 @@ LOAD ai;
 SET duckdb_ai_provider = 'llama.cpp';
 
 SELECT ai_complete('Write one sentence about DuckDB.') AS answer;
-SELECT ai_embed('DuckDB');
 ```
 
 The request `model` defaults to `default`; `llama-server` ignores it and
 answers with its loaded model, so no model configuration is needed either.
 Set `LLAMACPP_BASE_URL` for a non-default host or port, and `LLAMACPP_API_KEY`
-when the server runs with `--api-key`. Embedding calls require starting
-`llama-server` with `--embeddings`.
+when the server runs with `--api-key`.
+
+For `ai_embed`, start a server with an embedding model and `--embeddings`:
+
+```sh
+llama-server -m embedding-model.gguf --embeddings -ub 2048 --port 8081
+```
+
+```sql
+SELECT ai_embed('DuckDB', provider := 'llama.cpp', base_url := 'http://localhost:8081/v1');
+```
+
+A text must fit into one physical batch, 512 tokens unless you raise it with `-ub`.
+A chat model has no pooling of its own, so it also needs `--pooling mean`.
+
+For `ai_decide`, start a server with a [decision model](#decision-models) and use
+the `systemone` provider:
+
+```sql
+SELECT ai_decide('My order is late', {complaint: 'Is this a complaint?'},
+    provider := 'systemone', base_url := 'http://localhost:8080/v1', model := 'default');
+```
 
 `llama-server` enforces `response_schema := ...`: it turns the JSON Schema into a
 grammar for the reply.

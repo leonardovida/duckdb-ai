@@ -139,8 +139,9 @@ model can set its own `max_batch_inputs`.
 
 When a provider rejects a multi-input embedding request with HTTP 413 or a
 recognized payload, batch or context-size error, the extension recursively
-bisects that request. Recoverable splits do not count as terminal failures in usage
-summaries. Input packing measures the encoded JSON payload, so quotes, control
+bisects that request. A text that is too long for the model then fails alone, and
+the other texts keep their vectors. Recoverable splits do not count as terminal
+failures in usage summaries. Input packing measures the encoded JSON payload, so quotes, control
 characters, and other escaped content are included in the byte limit. A single
 input that exceeds an external model's declared context or byte limit fails
 explicitly.
@@ -154,7 +155,8 @@ results from other requests in the same DuckDB vector chunk.
 | Failure | Effect in NULL mode |
 | --- | --- |
 | Empty or oversized input | The extension skips that input before sending the request. |
-| Provider rejects a request after any size-based splits | Inputs in that failed request return NULL. Successful halves and cache hits survive. |
+| Provider rejects a request with HTTP 400 or 422 | The extension looks for the inputs at fault in smaller requests, and only these return NULL. If the first 3 inputs also fail on their own, every input of the request returns NULL. |
+| Provider fails with another error | Inputs in that failed request return NULL. Other requests and cache hits survive. |
 | Malformed vector, wrong count or inconsistent indexes | The extension rejects the response as a unit because it cannot safely match vectors to rows. |
 | Cached vector conflicts with the configured dimensions | The extension evicts that entry and records the error. A later call can fetch it again. |
 | Query interrupt or execution deadline | The query stops, including in NULL mode. |

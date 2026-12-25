@@ -29,10 +29,14 @@ def run(duckdb):
                 texts = texts if isinstance(texts, list) else [texts]
                 model = request["model"]
                 requests.append((model, texts))
-                if "split" in texts and len(texts) > 1:
+                too_long = next((text for text in texts if text.startswith("long:")), None)
+                if too_long:
+                    status = int(too_long.split(":")[1])
+                    response = {"error": {"message": too_long.split(":", 2)[2]}}
+                elif "split" in texts and len(texts) > 1:
                     status = 413
                     response = {"error": "payload too large"}
-                elif "fail" in texts:
+                elif "fail" in texts or model == "wrong":
                     status = 400
                     response = {"error": "invalid input"}
                 else:
@@ -141,7 +145,7 @@ def run(duckdb):
         assert [r["v"] for r in rows] == [[1, 1], [2, 2], None, [3, 1], [3, 2], None], rows
         assert sorted(requests) == [("first", ["a", "ccc"]), ("second", ["bb", "ddd"])], requests
 
-        # Failure of one packed request leaves other batches intact, regardless of parallelism.
+        # A rejected text leaves the other texts of its request and other batches intact, regardless of parallelism.
         for workers in (1, 3):
             rows = execute(
                 f"""
@@ -150,8 +154,25 @@ def run(duckdb):
                 FROM (VALUES (1,'a'), (2,'bb'), (3,'fail'), (4,'ccc'), (5,'dddd')) s(i,t) ORDER BY i;
             """
             )
-            assert [r["v"] for r in rows] == [[1, 1], [2, 1], None, None, [4, 1]], rows
-            assert len(requests) == 3, requests
+            assert [r["v"] for r in rows] == [[1, 1], [2, 1], None, [3, 1], [4, 1]], rows
+
+        # The provider does not say why it rejects a request. If one text works, look for the texts that do not.
+        for rejected, model, failed, sent in (([5], "first", 1, 8), ([1, 6], "first", 2, 10), ([], "wrong", 8, 4)):
+            rows = execute(
+                f"""
+                CREATE TEMP TABLE results AS
+                SELECT i, ai_embed(CASE WHEN i IN ({", ".join(map(str, rejected)) or "NULL"}) THEN 'fail'
+                                        ELSE repeat('x', i::INT + 1) END, model := '{model}', on_error := 'null') AS v
+                FROM range(8) t(i);
+                SELECT count(*) FILTER (WHERE v IS NULL)::INT AS failed, bool_and(v[1] = i + 1) AS right,
+                       (SELECT count(error)::INT FROM ai_usage()) AS errors FROM results;
+            """
+            )
+            assert rows[0]["failed"] == rows[0]["errors"] == failed, (rejected, rows, requests)
+            assert rows[0]["right"] is not False and len(requests) == sent, (rejected, rows, requests)
+        # A query that stops at the first error does not look for the text.
+        execute("SELECT ai_embed(t) FROM (VALUES ('a'), ('bb'), ('fail'), ('ccc')) s(t);", error="invalid input")
+        assert len(requests) == 1, requests
 
         # A 413 split can end in a failing singleton. Its sibling and an earlier cache hit survive.
         rows = execute(
@@ -166,6 +187,35 @@ def run(duckdb):
         assert rows == [{"vectors": [[1, 1], None, [5, 1]], "errors": 1, "hits": 1}], rows
         assert [r[1] for r in requests] == [["a"], ["fail", "split"], ["fail"], ["split"]], requests
 
+        # A text that is too long for the model fails alone. Each provider words this error differently.
+        for status, message in (
+            (400, "Invalid 'input[3]': maximum input length is 8192 tokens."),
+            (400, "This model's maximum context length is 8192 tokens, however you requested 10001 tokens"),
+            (400, "Input is too long. Max length is 8192 got 8193"),
+            (400, "Range of input length should be [1, 8192]"),
+            (400, "The input (9000 tokens) is longer than the model's context length (8192 tokens)."),
+            (400, "Unable to submit request because the input token count is 9000 but the model supports up to 2048."),
+            (400, "request (10028 tokens) exceeds the available context size (2048 tokens), try increasing it"),
+            (500, "the input length exceeds the context length"),
+            (500, "input (10002 tokens) is too large to process. increase the physical batch size"),
+            (500, "failed to encode response: json: unsupported value: NaN"),
+        ):
+            text = f"long:{status}:{message}".replace("'", "''")
+            rows = execute(
+                f"""
+                RESET duckdb_ai_retry_count;
+                CREATE TEMP TABLE results AS SELECT i, ai_embed(t, on_error := 'null') AS v
+                FROM (VALUES (1,'a'), (2,'bb'), (3,'{text}'), (4,'dddd')) s(i,t);
+                SELECT (SELECT list(v ORDER BY i) FROM results) AS vectors, count(error) AS errors,
+                       max(error) AS reason FROM ai_usage();
+            """
+            )
+            assert rows[0]["vectors"] == [[1, 1], [2, 1], None, [4, 1]] and rows[0]["errors"] == 1, (message, rows)
+            hint = "Try another embedding model" if "NaN" in message else "ai_generate_chunks() splits long texts"
+            assert message in rows[0]["reason"] and hint in rows[0]["reason"], (message, rows)
+            # The whole request, its halves and the 2 texts of the second half. None is sent again.
+            assert len(requests) == 5, (message, requests)
+
         rows = execute(
             """
             SELECT i, ai_similarity(a,b,profile := 'small',on_error := 'null') IS NULL AS failed
@@ -174,7 +224,8 @@ def run(duckdb):
         """
         )
         assert [r["failed"] for r in rows] == [False, True, False, True, False], rows
-        assert len(requests) == 3, requests
+        # The request with the rejected text, and its 2 texts on their own.
+        assert len(requests) == 5, requests
 
         # Keep a typed vector for success, a diagnostic for failure, and a NULL struct for skipped rows.
         rows = execute(

@@ -1612,6 +1612,27 @@ bool IsRetryableHttpStatus(long status) {
 	return status == 408 || status == 429 || status >= 500;
 }
 
+bool ContainsAnyOf(const std::string &text, std::initializer_list<const char *> phrases) {
+	return std::any_of(phrases.begin(), phrases.end(),
+	                   [&](const char *phrase) { return text.find(phrase) != std::string::npos; });
+}
+
+//! True if an error says that a text is too long for the model. Each provider words it differently, such as OpenAI's
+//! "maximum input length is 8192 tokens" and Mistral's "Input is too long".
+bool SaysTextIsTooLong(const std::string &error) {
+	return ContainsAnyOf(LowerAscii(error), {"maximum context", "context length", "context size", "input length",
+	                                         "input is too long", "too large to process", "token count"});
+}
+
+//! True if an error of Ollama says that the vector of a text is not a number, as bge-m3 gives for some texts on a GPU.
+bool SaysVectorIsNaN(const std::string &error) {
+	return error.find("unsupported value: NaN") != std::string::npos;
+}
+
+bool HasNoVectorForText(const std::string &error) {
+	return SaysTextIsTooLong(error) || SaysVectorIsNaN(error);
+}
+
 //! The server accepted the connection and then dropped it, for example during a restart or on a stale keep-alive.
 //! A refused connection or an elapsed timeout is not included: waiting again rarely helps and delays the error.
 bool IsDroppedConnection(CURLcode code) {
@@ -1623,8 +1644,10 @@ bool ShouldRetryResponse(const RetryPolicy &policy, long attempt, const HttpResp
 	if (attempt >= policy.count || !IsRetryableHttpStatus(response.status)) {
 		return false;
 	}
-	// OpenAI reports an exhausted balance as 429. It does not recover within a retry.
-	return !policy.automatic || response.body.find("insufficient_quota") == std::string::npos;
+	// OpenAI reports an exhausted balance as 429, and llama.cpp and Ollama a text without a vector as 500. Neither
+	// recovers within a retry.
+	return !policy.automatic || !(response.body.find("insufficient_quota") != std::string::npos ||
+	                              (response.status == 500 && HasNoVectorForText(response.body)));
 }
 
 long RetryDelayMs(long base_backoff_ms, long attempt, long retry_after_ms) {
@@ -2519,6 +2542,12 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 		            : "the provider rejected the key from the duckdb_ai secret or " + config.api_key_env) +
 		       ".";
 	}
+	if ((config.protocol == "openai_embeddings" || config.protocol == "ollama_embed") && SaysTextIsTooLong(message)) {
+		return "\nThe text is too long for this model. ai_generate_chunks() splits long texts.";
+	}
+	if (SaysVectorIsNaN(message)) {
+		return "\nThe model computes no valid vector for this text. Try another embedding model.";
+	}
 	if (config.provider == "ollama" &&
 	    (message.find("context length") != std::string::npos || message.find("context size") != std::string::npos)) {
 		return "\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or pass request_options := "
@@ -2529,6 +2558,9 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 	}
 	if (status == 404) {
 		return "\nCheck the model name and base_url. SELECT * FROM ai_model_catalog() lists known models.";
+	}
+	if (message.find("Pooling type 'none'") != std::string::npos) {
+		return "\nStart llama-server with an embedding model, or add --pooling mean.";
 	}
 	if (message.find("must be 'json_schema' or 'text'") != std::string::npos) {
 		// LM Studio.
@@ -5086,34 +5118,40 @@ HttpResponse FetchProviderResponse(const std::string &operation, const ProviderC
 	return response;
 }
 
-//! Issue one batched embedding request and record per-input usage events.
-class EmbeddingBatchTooLargeException : public std::runtime_error {
+//! The provider rejected a request with several texts, and a request with fewer texts can work.
+class EmbeddingsRejectedException : public std::runtime_error {
 public:
-	explicit EmbeddingBatchTooLargeException(const std::string &message) : std::runtime_error(message) {
+	EmbeddingsRejectedException(const std::string &error, const HttpResponse &response, bool known_reason_p)
+	    : std::runtime_error(error), status(response.status), retries(response.retries), known_reason(known_reason_p) {
 	}
+
+	long status;
+	int64_t retries;
+	//! The request is too large, or the model has no vector for one of the texts.
+	bool known_reason;
 };
 
-bool IsEmbeddingBatchTooLarge(long status, const std::string &error) {
+bool FewerTextsHelp(long status, const std::string &error) {
 	if (status == 413) {
 		return true;
 	}
 	auto message = LowerAscii(error);
-	auto mentions = [&](std::initializer_list<const char *> phrases) {
-		return std::any_of(phrases.begin(), phrases.end(),
-		                   [&](const char *phrase) { return message.find(phrase) != std::string::npos; });
-	};
-	if (mentions({"payload too large", "request too large", "maximum context"})) {
+	if (ContainsAnyOf(message, {"payload too large", "request too large", "maximum context"})) {
 		return true;
 	}
 	// Providers word this limit differently. A 429 can also say "too many tokens", but there splitting does not help.
-	return (status == 400 || status == 422) &&
-	       mentions({"batch size", "in one batch", "split into more batches", "too many inputs", "too many texts",
-	                 "too many tokens", "tokens per request", "number of inputs", "maxitems"});
+	return (status == 400 || status == 422 || status == 500) &&
+	       (HasNoVectorForText(error) ||
+	        ContainsAnyOf(message,
+	                      {"batch size", "in one batch", "split into more batches", "too many inputs", "too many texts",
+	                       "too many tokens", "tokens per request", "number of inputs", "maxitems"}));
 }
 
+//! Issue one batched embedding request and record per-input usage events. With isolate, a rejection for a reason that
+//! the extension does not know is left to the caller as well.
 std::vector<EmbeddingResult> EmbedBatchRequest(const ProviderConfig &config, const std::string &endpoint,
-                                               const std::vector<std::string> &inputs,
-                                               const CompletionOptions &options) {
+                                               const std::vector<std::string> &inputs, const CompletionOptions &options,
+                                               bool isolate) {
 	auto payload = EmbeddingPayload(config, inputs);
 	auto capabilities = GetProviderCapabilities(options, true);
 	auto total_tokens = int64_t(0);
@@ -5135,8 +5173,9 @@ std::vector<EmbeddingResult> EmbedBatchRequest(const ProviderConfig &config, con
 	}
 	if (response.status < 200 || response.status >= 300) {
 		auto error = ProviderErrorDetail(config, response);
-		if (inputs.size() > 1 && IsEmbeddingBatchTooLarge(response.status, error)) {
-			throw EmbeddingBatchTooLargeException(error);
+		auto known_reason = FewerTextsHelp(response.status, error);
+		if (inputs.size() > 1 && (known_reason || (isolate && (response.status == 400 || response.status == 422)))) {
+			throw EmbeddingsRejectedException(error, response, known_reason);
 		}
 		for (auto &input : inputs) {
 			RecordFailedEmbeddingUsageEvent(config, input, options, response.status, error, response.retries);
@@ -6050,23 +6089,36 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 		start = end;
 	}
 
-	// Each leaf owns a disjoint range, including after a 413 split. Write through to the
-	// original rows so one failed request cannot discard a successful sibling or cache hit.
-	std::function<void(idx_t, idx_t)> execute_batch;
-	execute_batch = [&](idx_t begin, idx_t end) {
+	auto fail = [&](idx_t begin, idx_t end, const std::exception &ex, const CompletionOptions &batch_options) {
+		auto error = ErrorMessage(ex);
+		for (auto i = begin; i < end; i++) {
+			auto row = pending[i].row;
+			if (cache_enabled) {
+				FailLookup(lookup_for(row), ex, batch_options);
+			}
+			results[row].error = error;
+		}
+	};
+	// Sends one request, and returns the rejection of one with several texts. Each request owns a disjoint range. Write
+	// through to the original rows so one failed request cannot discard a successful sibling or cache hit.
+	std::atomic<bool> request_works(false);
+	auto send = [&](idx_t begin, idx_t end) -> std::optional<EmbeddingsRejectedException> {
 		auto batch_options = ChildOperationOptions(options);
 		try {
 			if (end - begin == 1 && !cache_enabled) {
 				auto row = pending[begin].row;
 				results[row] = Embed(inputs[row], batch_options);
-				return;
+				request_works = true;
+				return std::nullopt;
 			}
 			std::vector<std::string> batch_inputs;
 			batch_inputs.reserve(end - begin);
 			for (auto i = begin; i < end; i++) {
 				batch_inputs.push_back(inputs[pending[i].row]);
 			}
-			auto batch_results = EmbedBatchRequest(config, endpoint, batch_inputs, batch_options);
+			auto batch_results =
+			    EmbedBatchRequest(config, endpoint, batch_inputs, batch_options, mode == EmbeddingErrorMode::COLLECT);
+			request_works = true;
 			for (auto i = begin; i < end; i++) {
 				auto row = pending[i].row;
 				auto &result = batch_results[i - begin];
@@ -6076,28 +6128,46 @@ std::vector<EmbeddingResult> EmbedMany(const std::vector<std::string> &inputs, c
 				}
 				results[row] = std::move(result);
 			}
-		} catch (EmbeddingBatchTooLargeException &) {
-			auto middle = begin + (end - begin) / 2;
-			execute_batch(begin, middle);
-			execute_batch(middle, end);
+		} catch (EmbeddingsRejectedException &ex) {
+			return ex;
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
-			auto error = ErrorMessage(ex);
-			for (auto i = begin; i < end; i++) {
-				auto row = pending[i].row;
-				if (cache_enabled) {
-					FailLookup(lookup_for(row), ex, batch_options);
-				}
-				results[row].error = error;
-			}
+			fail(begin, end, ex, batch_options);
 			if (mode == EmbeddingErrorMode::THROW) {
 				throw;
 			}
 		}
+		return std::nullopt;
+	};
+	std::function<void(idx_t, idx_t)> embed;
+	embed = [&](idx_t begin, idx_t end) {
+		auto rejection = send(begin, end);
+		if (!rejection) {
+			return;
+		}
+		// Without a known reason, the request itself can be wrong. Then no text works, so try up to 3 on their own.
+		for (idx_t i = 0; !rejection->known_reason && !request_works; i++, begin++) {
+			if (i == 3 || begin == end) {
+				for (auto j = begin; j < end; j++) {
+					RecordFailedEmbeddingUsageEvent(config, inputs[pending[j].row], options, rejection->status,
+					                                rejection->what(), rejection->retries);
+				}
+				fail(begin, end, *rejection, options);
+				return;
+			}
+			send(begin, begin + 1);
+		}
+		auto middle = begin + (end - begin) / 2;
+		if (begin < middle) {
+			embed(begin, middle);
+		}
+		if (middle < end) {
+			embed(middle, end);
+		}
 	};
 	auto run_batch = [&](idx_t index) {
-		execute_batch(batches[index].first, batches[index].second);
+		embed(batches[index].first, batches[index].second);
 	};
 	if (run_tasks && batches.size() > 1) {
 		run_tasks(batches.size(), run_batch);

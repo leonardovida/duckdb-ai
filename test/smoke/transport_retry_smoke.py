@@ -317,15 +317,17 @@ def run(duckdb):
 
         # Retryable HTTP status responses are retried, while a client error is returned immediately.
         for kind in ("complete", "provider_call", "redact", "embed", "embed_batch"):
+            # A 400 for several texts can be about one of them. embedding_batches_smoke.py covers that.
+            status = 404 if kind == "embed_batch" else 400
             row = _query(
                 server,
                 duckdb,
                 kind,
-                [("status", 400), ("success",)],
+                [("status", status), ("success",)],
                 retry_count=2,
             )
             assert len(server.requests) == 1, (kind, server.requests)
-            usage = _assert_usage(row, 1, 0, "error", 400)
+            usage = _assert_usage(row, 1, 0, "error", status)
             _assert_no_response(row, kind)
             if kind == "complete":
                 error = _assert_complete_error(row, usage)
