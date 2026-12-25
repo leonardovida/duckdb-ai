@@ -430,6 +430,33 @@ def main(duckdb):
             if path:
                 rows = run(f"SELECT {query} AS r;", provider, root + base_url)
                 assert rows[0]["r"] in ("ok", "2.0") and mock.paths == [path], (provider, base_url, rows, mock.paths)
+    # ai_decide() accepts the same base URLs, and the full endpoint of a decision model.
+    account = "/client/v4/accounts/acct/ai"
+    for provider, base_url, path in [
+        ("openai", "/v1/chat/completions?key=a", "/v1/decisions?key=a"),
+        ("openai", "/v1/embeddings", "/v1/decisions"),
+        ("openai", "/v1/decisions", "/v1/decisions"),
+        ("perplexity", "/chat/completions", "/v1/decisions"),
+        ("gemini", "/v1beta/openai/chat/completions", "/v1beta/decisions"),
+        ("cloudflare", f"{account}/v1/chat/completions", f"{account}/run/@cf/cloudflare/clef"),
+        ("cloudflare", account, f"{account}/run/@cf/cloudflare/clef"),
+        ("cloudflare", f"{account}/run", f"{account}/run/@cf/cloudflare/clef"),
+        ("cloudflare", f"{account}/run/@cf/cloudflare/clef-2?a=b", f"{account}/run/@cf/cloudflare/clef-2?a=b"),
+        ("cloudflare", "/v1/a/g/workers-ai/v1/embeddings", "/v1/a/g/workers-ai/@cf/cloudflare/clef"),
+        ("cloudflare", "/v1/a/g/workers-ai/@cf/cloudflare/clef-2", "/v1/a/g/workers-ai/@cf/cloudflare/clef-2"),
+    ]:
+        query = "CREATE TABLE t AS SELECT ai_decide('x', {a: 'Is it?'}, on_error := 'null') AS r;"
+        row = run(query + "SELECT model FROM ai_usage();", provider, root + base_url)[0]
+        assert mock.paths == [path], (provider, base_url, mock.paths)
+        assert provider != "cloudflare" or path.split("?")[0].endswith("/" + row["model"]), (base_url, row)
+    run(
+        "SELECT ai_decide('x', {a: 'Is it?'}, model := 'clef-flash', on_error := 'null') AS r;",
+        "cloudflare",
+        f"{root}{account}/run/@cf/cloudflare/clef-2",
+    )
+    assert mock.paths == [f"{account}/run/@cf/cloudflare/clef-flash"], mock.paths
+    run("SELECT ai_complete('hi') AS r;", "cloudflare", f"{root}{account}/run")
+    assert mock.paths == [f"{account}/v1/chat/completions"], mock.paths
     # AWS answers a model on the wrong path with "isn't supported on this route".
     for model, path in (
         ("openai.gpt-5.6-luna", "/openai/v1"),

@@ -2610,9 +2610,18 @@ std::string DecisionModel(const ProviderConfig &config, const CompletionOptions 
 	return model.empty() ? DefaultDecisionModel(config.provider) : model;
 }
 
+//! The base URL can also be the full chat or embedding endpoint.
+std::string OpenAIBaseUrl(const std::string &url) {
+	for (std::string route : {"/chat/completions", "/embeddings"}) {
+		if (EndsWith(url, route)) {
+			return url.substr(0, url.size() - route.size());
+		}
+	}
+	return url;
+}
+
 std::string CloudflareDecisionEndpoint(const std::string &base_url, const std::string &route) {
-	if (base_url.empty() || base_url.find("/ai/run/") != std::string::npos ||
-	    base_url.find("/@cf/") != std::string::npos) {
+	if (base_url.empty()) {
 		return base_url;
 	}
 	if (EndsWith(base_url, "/ai/v1")) {
@@ -2621,7 +2630,7 @@ std::string CloudflareDecisionEndpoint(const std::string &base_url, const std::s
 	if (EndsWith(base_url, "/workers-ai/v1")) {
 		return base_url.substr(0, base_url.size() - 2) + route;
 	}
-	if (EndsWith(base_url, "/workers-ai")) {
+	if (EndsWith(base_url, "/workers-ai") || EndsWith(base_url, "/ai/run")) {
 		return base_url + "/" + route;
 	}
 	return base_url + "/ai/run/" + route;
@@ -2662,6 +2671,14 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 	if (config.provider == "cloudflare") {
 		static const std::string prefix = "@cf/cloudflare/";
 		auto model = DecisionModel(config, options);
+		auto path_end = UrlPathEnd(config.base_url);
+		auto base_url = OpenAIBaseUrl(config.base_url.substr(0, path_end));
+		auto route = base_url.find("/@cf/");
+		if (route != std::string::npos) {
+			// The full URL of a model, as in the Workers AI documentation. A model of the call replaces it.
+			model = options.model.empty() ? base_url.substr(route + 1) : model;
+			base_url.resize(route);
+		}
 		// The model becomes a path segment of the request URL, so it must not carry a query, a fragment, an
 		// escape or a parent-directory step that would send the account token to another route.
 		if (model.find_first_of("?#%\\ \t\r\n") != std::string::npos || model.find("..") != std::string::npos) {
@@ -2673,9 +2690,7 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 			throw InvalidInputException(
 			    "Clairic uses fields. Use ai_provider_call with api := 'decisions' and a full base_url");
 		}
-		auto path_end = UrlPathEnd(config.base_url);
-		config.base_url = CloudflareDecisionEndpoint(config.base_url.substr(0, path_end),
-		                                             StartsWith(model, "@cf/") ? model : prefix + model) +
+		config.base_url = CloudflareDecisionEndpoint(base_url, StartsWith(model, "@cf/") ? model : prefix + model) +
 		                  config.base_url.substr(path_end);
 		return;
 	}
@@ -2745,23 +2760,13 @@ ProviderConfig ResolveProviderConfig(const CompletionOptions &options, bool requ
 	return config;
 }
 
-//! The base URL can also be the full chat or embedding endpoint.
-std::string OpenAIBaseUrl(const std::string &url) {
-	for (std::string route : {"/chat/completions", "/embeddings"}) {
-		if (EndsWith(url, route)) {
-			return url.substr(0, url.size() - route.size());
-		}
-	}
-	return url;
-}
-
 std::string RequestEndpointPath(const ProviderConfig &config, const std::string &base_url) {
 	if (config.protocol == "cloudflare_decision") {
 		return base_url;
 	}
 	if (config.protocol == "gemini_decisions") {
 		// Gemini chat uses the OpenAI compatibility path. Decisions is a sibling API.
-		auto base = base_url;
+		auto base = OpenAIBaseUrl(base_url);
 		if (EndsWith(base, "/decisions")) {
 			return base;
 		}
@@ -2771,13 +2776,11 @@ std::string RequestEndpointPath(const ProviderConfig &config, const std::string 
 		return base + (EndsWith(base, "/v1beta") ? "/decisions" : "/v1beta/decisions");
 	}
 	if (config.protocol == "perplexity_decisions" || config.protocol == "openai_decisions") {
-		if (EndsWith(base_url, "/decisions")) {
-			return base_url;
+		auto base = OpenAIBaseUrl(base_url);
+		if (EndsWith(base, "/decisions")) {
+			return base;
 		}
-		if (EndsWith(base_url, "/v1")) {
-			return base_url + "/decisions";
-		}
-		return base_url + "/v1/decisions";
+		return base + (EndsWith(base, "/v1") ? "/decisions" : "/v1/decisions");
 	}
 	if (config.protocol == "typesafe_jev" || config.protocol == "systemone") {
 		if (EndsWith(base_url, "/systemone")) {

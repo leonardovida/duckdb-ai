@@ -525,11 +525,13 @@ std::string CloudflareWorkersAiBaseUrl(std::string value) {
 		}
 		value = "https://" + value;
 	}
-	if (EndsWith(value, "/ai/v1") || EndsWith(value, "/chat/completions") || EndsWith(value, "/embeddings")) {
+	// "/ai/run/@cf/..." is the endpoint of a single model.
+	if (EndsWith(value, "/ai/v1") || EndsWith(value, "/chat/completions") || EndsWith(value, "/embeddings") ||
+	    value.find("/@cf/") != std::string::npos) {
 		return value;
 	}
 	if (value.find("/accounts/") != std::string::npos) {
-		return value + "/ai/v1";
+		return StripUrlSuffix(value, {"/ai/run", "/ai"}) + "/ai/v1";
 	}
 	return value;
 }
