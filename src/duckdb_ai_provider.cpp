@@ -4001,8 +4001,8 @@ bool ValidateJevProbabilityObject(duckdb_yyjson::yyjson_val *object) {
 		saw_probability = true;
 		double probability;
 		if (!duckdb_yyjson::yyjson_is_num(value) ||
-		    !YyjsonDirectDouble(object, YyjsonString(key).c_str(), probability) || !std::isfinite(probability) ||
-		    probability < 0 || probability > 1) {
+		    !YyjsonDirectDouble(object, YyjsonString(key).c_str(), probability) ||
+		    !WithinDecisionRange(probability, 1)) {
 			return false;
 		}
 	}
@@ -4033,7 +4033,7 @@ bool ValidateJevResponse(duckdb_yyjson::yyjson_val *root) {
 		}
 		if (type == "noul") {
 			double value;
-			if (!YyjsonDirectDouble(answer, "noul", value) || !std::isfinite(value) || value < 0 || value > 1) {
+			if (!YyjsonDirectDouble(answer, "noul", value) || !WithinDecisionRange(value, 1)) {
 				return false;
 			}
 		} else if (type == "choice") {
@@ -4045,13 +4045,12 @@ bool ValidateJevResponse(duckdb_yyjson::yyjson_val *root) {
 			double confidence;
 			auto confidence_value = YyjsonObjectGet(answer, "confidence");
 			if (confidence_value && !duckdb_yyjson::yyjson_is_null(confidence_value) &&
-			    (!YyjsonDirectDouble(answer, "confidence", confidence) || !std::isfinite(confidence) ||
-			     confidence < 0 || confidence > 1)) {
+			    (!YyjsonDirectDouble(answer, "confidence", confidence) || !WithinDecisionRange(confidence, 1))) {
 				return false;
 			}
 		} else if (type == "score") {
 			double score;
-			if (!YyjsonDirectDouble(answer, "score", score) || !std::isfinite(score) || score < 0 || score > 9 ||
+			if (!YyjsonDirectDouble(answer, "score", score) || !WithinDecisionRange(score, 9) ||
 			    !ValidateJevProbabilityObject(YyjsonObjectGet(answer, "probabilities"))) {
 				return false;
 			}
@@ -5064,6 +5063,15 @@ int64_t Utf8CharacterCount(const std::string &text) {
 	return Utf8Length(text);
 }
 
+bool WithinDecisionRange(double &value, double maximum) {
+	constexpr double ROUNDING = 0.001;
+	if (!std::isfinite(value) || value < -ROUNDING || value > maximum + ROUNDING) {
+		return false;
+	}
+	value = std::min(std::max(value, 0.0), maximum);
+	return true;
+}
+
 bool ParseJevAnswer(const std::string &response, const std::string &question_key, const std::string &answer_type,
                     std::string &choice, double &probability) {
 	std::string error;
@@ -5080,8 +5088,7 @@ bool ParseJevAnswer(const std::string &response, const std::string &question_key
 		return YyjsonDirectString(answer, "choice", choice);
 	}
 	if (answer_type == "noul") {
-		return YyjsonDirectDouble(answer, "noul", probability) && std::isfinite(probability) && probability >= 0 &&
-		       probability <= 1;
+		return YyjsonDirectDouble(answer, "noul", probability) && WithinDecisionRange(probability, 1);
 	}
 	return false;
 }

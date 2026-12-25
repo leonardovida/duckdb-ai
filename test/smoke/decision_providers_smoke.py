@@ -41,6 +41,17 @@ def answer_for(question, marker, include_type):
                 "probabilities": {"0": 0.03, "1": 0.83, "2": 0.15},
             },
         }[kind]
+    if marker == "rounded":
+        # A server with 32-bit probabilities adds 1e-8 * 1 + 1.0 * 2 for an answer that is certain.
+        answer = {
+            "noul": {"noul": 1.00000012},
+            "choice": {**answer, "confidence": 1.00000018} if kind == "choice" else None,
+            "score": {
+                "score": 2.00000001,
+                "confidence": 1.00000018,
+                "probabilities": {"0": -1e-9, "1": 1e-8, "2": 1.00000012},
+            },
+        }[kind]
     if marker == "bad-map" and kind == "choice":
         answer["probabilities"][labels[0]] = 1.1
     if marker == "no-map":
@@ -381,6 +392,13 @@ def run(duckdb_path):
         )
         assert len(rows) == 1 and abs(rows[0].pop("cost") - 0.000012) < 1e-12, rows
         assert rows == [{"urgent": 1, "severity": 1.12, "confidence": 0.73, "model": "gemini-decision-2"}], rows
+        for provider in ("perplexity", "gemini"):
+            rows = query(
+                f"""SELECT unnest(ai_decide('rounded', {questions}, provider := '{provider}',
+                                         include_probabilities := true));"""
+            )
+            assert rows[0]["urgent"] == 1 and rows[0]["severity"] == 2 and rows[0]["severity_confidence"] == 1, rows
+            assert rows[0]["team_confidence"] == 1, rows
         rows = query(
             f"""SELECT ai_provider_call('{json.dumps(body)}', provider := 'gemini',
                 api := 'decisions', base_url := '{base}/v1beta/decisions') AS r;"""
