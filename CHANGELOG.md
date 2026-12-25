@@ -131,6 +131,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - A call fails at once when waiting does not help: the provider asks for more than 2 minutes, the account is empty, or a spend limit or the limit of a day is used up. With `Retry-After: 900`, each row waited for 2 minutes and then failed. [#244](https://github.com/leonardovida/duckdb-ai/pull/244)
 - Errors that arrive with HTTP 200 and only have a name, such as `server_is_overloaded`, or a code as text, are retried like other outages. This includes an error as the first event of a stream, as Mistral, LiteLLM and OpenAI send it. [#244](https://github.com/leonardovida/duckdb-ai/pull/244)
 - `ai_embed()` shows the provider's reason when an error arrives with HTTP 200. It said "contained an empty embedding". [#244](https://github.com/leonardovida/duckdb-ai/pull/244)
+- `ai_embed()` with an Ollama chat model fails at once and says to use an embedding model. It sent the request 3 times and repeated advice that only fits llama-server. [#246](https://github.com/leonardovida/duckdb-ai/pull/246)
+- The hint for an `ai_decide()` text that is too long for Ollama fits decisions. It named an option of `ai_complete()`. [#246](https://github.com/leonardovida/duckdb-ai/pull/246)
 
 ## 0.13.1 - 2026-12-24
 

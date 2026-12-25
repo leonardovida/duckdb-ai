@@ -470,8 +470,13 @@ implicit breakpoint on the changing user message. Anthropic receives ephemeral c
 control on the system prompt, and xAI receives the matching
 `x-grok-conv-id` header for chat-completion calls. OpenAI-compatible prompt
 caching generally needs a stable prefix of at least 1,024 tokens before
-cached-token discounts appear. Anthropic cache reads and writes are exposed in
-`ai_usage()` as `cached_prompt_tokens` and `cache_creation_prompt_tokens`.
+cached-token discounts appear.
+
+`ai_usage()` shows the tokens read from the provider's cache as
+`cached_prompt_tokens` and those written to it as
+`cache_creation_prompt_tokens`. Anthropic counts both separately from
+`prompt_tokens`, and the other providers count them as part of it.
+`total_tokens` always includes them.
 
 This is separate from the extension's exact-response cache. Use `cache := true`
 when identical prompts may repeat inside or across chunks in the same database

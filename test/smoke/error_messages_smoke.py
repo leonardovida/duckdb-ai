@@ -116,6 +116,33 @@ def check_errors(duckdb, url):
     text = query(duckdb, setup + "SELECT ai_score('a', 'b');", ok=False)
     expect(text, message, """Turn thinking off: request_options := '{"enable_thinking": false}'.""")
 
+    # Ollama passes on errors of llama-server, whose advice does not fit Ollama.
+    size = "request (5032 tokens) exceeds the available context size (4096 tokens), try increasing it"
+    for call, status, message, hint in (
+        (
+            "ai_complete('a')",
+            400,
+            size,
+            '''or pass request_options := '{"options":{"num_ctx":16384}}' to ai_complete.''',
+        ),
+        ("ai_decide('a', {late: 'is it late?'})", 400, size, "OLLAMA_CONTEXT_LENGTH=16384, or shorten the input."),
+        (
+            "ai_embed('a', model := 'llama3.2')",
+            501,
+            "This server does not support embeddings. Start it with `--embeddings`",
+            'This is not an embedding model. Use one such as nomic-embed-text, after "ollama pull nomic-embed-text"',
+        ),
+        (
+            "ai_decide('a', {late: 'is it late?'}, model := 'llama3.2')",
+            400,
+            'model "llama3.2" is not a llama.cpp decision model',
+            'Use a decision model such as nimble, after "ollama pull nimble"',
+        ),
+    ):
+        Handler.status, Handler.body = status, json.dumps({"error": message})
+        text = query(duckdb, f"SELECT {call};", {"OLLAMA_HOST": url}, ok=False)
+        expect(text, f"HTTP {status}: {message}", hint)
+
     # A wrong base_url often leads to a web page or a redirect.
     calls = (
         "ai_complete('a')",

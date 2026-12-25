@@ -445,6 +445,9 @@ SELECT ai_complete('...', provider := 'ollama',
     request_options := '{"options": {"num_ctx": 16384}}');
 ```
 
+`ai_embed` differs: Ollama embeds the beginning of a text that is too long and
+reports no error. Split long texts with `ai_generate_chunks()` first.
+
 Without a model setting, `provider := 'ollama'` uses `llama3.2`, so pull that
 model or set one as shown. For `ai_decide`, also run `ollama pull nimble`
 (Ollama 0.35 or later). `ai_decide` ignores the secret's chat model and uses
@@ -1760,6 +1763,10 @@ SELECT ai_complete(
     secret := 'local_openai_ai'
 ) AS answer;
 ```
+
+At this endpoint, Ollama drops part of a prompt that is longer than its context
+and answers the rest without an error. With `provider := 'ollama'`, such a
+prompt fails with an error.
 
 For a hosted OpenAI-compatible gateway, add an API key:
 

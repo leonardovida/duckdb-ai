@@ -1614,9 +1614,10 @@ private:
 	bool acquired = false;
 };
 
-//! Groq answers 498 while its flex tier is at capacity.
+//! Groq answers 498 while its flex tier is at capacity. 501 says that the server never does this, such as embeddings
+//! with a chat model at Ollama.
 bool IsRetryableHttpStatus(long status) {
-	return status == 408 || status == 429 || status == 498 || status >= 500;
+	return status == 408 || status == 429 || status == 498 || (status >= 500 && status != 501);
 }
 
 bool ContainsAnyOf(const std::string &text, std::initializer_list<const char *> phrases) {
@@ -2649,8 +2650,20 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 	}
 	if (config.provider == "ollama" &&
 	    (message.find("context length") != std::string::npos || message.find("context size") != std::string::npos)) {
-		return "\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or pass request_options := "
-		       "'{\"options\":{\"num_ctx\":16384}}' to ai_complete. A larger context needs more memory.";
+		// Only a chat request can set num_ctx.
+		return std::string("\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or ") +
+		       (config.protocol == "ollama_chat"
+		            ? "pass request_options := '{\"options\":{\"num_ctx\":16384}}' to ai_complete."
+		            : "shorten the input.") +
+		       " A larger context needs more memory.";
+	}
+	if (config.protocol == "ollama_embed" && message.find("not support embeddings") != std::string::npos) {
+		// Ollama passes on llama-server's advice to start it with --embeddings.
+		return "\nThis is not an embedding model. Use one such as nomic-embed-text, after \"ollama pull "
+		       "nomic-embed-text\" in a terminal.";
+	}
+	if (config.provider == "ollama" && message.find("decision model") != std::string::npos) {
+		return "\nUse a decision model such as nimble, after \"ollama pull nimble\" in a terminal.";
 	}
 	if (status == 404 && config.provider == "ollama") {
 		return "\nIf the model is missing, run \"ollama pull " + config.model + "\" in a terminal.";
