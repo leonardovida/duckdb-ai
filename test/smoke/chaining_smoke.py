@@ -74,6 +74,12 @@ def run(duckdb_path):
                     calls.append(("chat", prompt))
                 self.reply(400, {"error": {"message": "mock rejected the request"}})
                 return
+            elif prompt.startswith("new "):
+                # Every reply is different.
+                with lock:
+                    calls.append(("chat", prompt))
+                    number = len(calls)
+                content = json.dumps({"first": number, "second": number}) if "response_format" in body else str(number)
             else:
                 kind = "summarize" if body["messages"][0]["role"] == "system" else "chat"
                 with lock:
@@ -200,6 +206,52 @@ def run(duckdb_path):
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
+        # DuckDB has a copy of the call for each field of unnest() and for each use of a macro's argument, such as the 2
+        # in NULLIF. They share one answer.
+        macros = (
+            "CREATE MACRO band(score) AS CASE WHEN score > 8 THEN 'high' WHEN score > 5 THEN 'medium' ELSE 'low' END; "
+            "CREATE MACRO ask(prompt) AS trim(ai_complete(prompt)); "
+        )
+        record = """ai_extract_record('new ' || body, '{"type": "object", "properties":
+            {"first": {"type": "integer"}, "second": {"type": "integer"}}, "required": ["first", "second"]}')"""
+        for select, expected in (
+            (f"SELECT unnest({record}) FROM tickets", 40),
+            (f"FROM (SELECT id, unnest({record}) FROM tickets) WHERE first > 20 ORDER BY id", 40),
+            (f"SELECT id, unnest({record}) FROM tickets ORDER BY id LIMIT 3", 3),
+            ("SELECT NULLIF(ai_complete(body), 'none') FROM tickets", 40),
+            ("SELECT CASE WHEN team = 1 THEN NULLIF(ai_complete(body), 'none') END FROM tickets", 10),
+            ("SELECT id FROM tickets WHERE NULLIF(ai_complete(body), 'none') IS NOT NULL", 40),
+            ("SELECT id FROM tickets WHERE NULLIF(ai_complete(body), 'none') IS NOT NULL AND team = 1", 10),
+            ("DELETE FROM tickets WHERE NULLIF(ai_complete(body), 'none') IS NULL", 40),
+            ("SELECT CASE ai_complete(body) WHEN 'a' THEN 1 WHEN 'b' THEN 2 WHEN 'c' THEN 3 END FROM tickets", 40),
+            ("SELECT split_part(ai_complete(body), ':', 2) FROM tickets", 40),
+            ("SELECT unnest(string_split(NULLIF(ai_complete(body), 'none'), ':')) FROM tickets", 40),
+            ("SELECT lag(NULLIF(ai_complete(body), 'none')) OVER (ORDER BY id) FROM tickets", 40),
+            ("SELECT band(length(ai_complete(body))), count(*) FROM tickets GROUP BY 1", 40),
+            ("SELECT team, max(band(length(ask(body)))) AS best FROM tickets GROUP BY team HAVING best <> 'low'", 40),
+            ("SELECT id FROM tickets WHERE ai_complete(body) > 'a' AND ai_complete(body) < 'z'", 40),
+            # These have several calls.
+            ("SELECT NULLIF(ai_complete(body), 'none'), NULLIF(ai_complete(body), 'none') FROM tickets", 80),
+            ("SELECT ask(body), ask(body) FROM tickets", 80),
+            ("SELECT ask('a joke') || ask('a joke')", 2),
+        ):
+            calls.clear()
+            rows = query(f"{tickets}{macros}{select};")
+            assert len(calls) == expected, (select, len(calls))
+            assert all(row.get("first") == row.get("second") for row in rows), (select, rows)
+        rows = query(f"{tickets}SELECT NULLIF(ai_complete('new ' || body)::INTEGER % 2, 0) AS odd FROM tickets;")
+        assert len(rows) == 40 and all(row["odd"] in (1, None) for row in rows), rows
+        with tempfile.TemporaryDirectory() as tmp:
+            # Views and macros from a file work the same way.
+            database = str(Path(tmp) / "macros.duckdb")
+            query(
+                f"{tickets}{macros}CREATE VIEW bands AS SELECT id, band(length(ask(body))) AS band FROM tickets;",
+                database,
+            )
+            calls.clear()
+            assert len(query("FROM bands; SELECT NULLIF(ask(body), 'none') FROM tickets;", database)) == 40
+            assert len(calls) == 80, len(calls)
+
         # The cookbook runs as published; reruns only retry what is missing.
         cookbook = (ROOT / "docs/cookbooks/chain-ai-steps.md").read_text()
         sql = "\n".join(re.findall(r"```sql\n(.*?)```", cookbook, re.S))
@@ -261,7 +313,8 @@ def run(duckdb_path):
         server.server_close()
         thread.join()
     print(
-        "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, subquery fields, cookbook reruns"
+        "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, subquery fields, copies, "
+        "cookbook reruns"
     )
 
 

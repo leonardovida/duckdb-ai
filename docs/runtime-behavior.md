@@ -54,6 +54,21 @@ on, up to 2,048 at a time. Every DuckDB thread that reads the table starts with
 its own 16 rows. In 0.13.1 and earlier the first block has 2,048 rows, and the
 same is true if you load another extension with rules for query plans after `ai`.
 
+Each place where you write a model function costs its own call:
+`SELECT ai_complete(body), ai_complete(body)` makes 2 calls per row, and the 2
+answers can differ. DuckDB copies some calls that you write once. These copies
+share one call and one answer:
+
+- The fields of a record: `unnest(ai_extract_record(...))`.
+- A macro that uses its argument several times. `NULLIF(ai_complete(body), '')`
+  and `split_part(...)` are such macros.
+- `CASE ai_classify(...) WHEN 'billing' THEN ... WHEN 'technical' THEN ... END`.
+- An aggregate that `HAVING` or `SELECT` repeats, such as `max(ai_score(...))`.
+
+Join conditions, `VALUES` lists and lambdas are the exceptions. There, each copy
+makes its own call, so compute the answer in a subquery first. Version 0.13.1
+and earlier make a call for every copy.
+
 To set a limit that no query can pass, use
 [`max_requests_per_query`](#limit-requests-per-query).
 
