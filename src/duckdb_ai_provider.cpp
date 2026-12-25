@@ -4385,11 +4385,16 @@ std::string OtlpDoubleAttribute(const std::string &key, double value) {
 	return "{\"key\":\"" + JsonEscape(key) + "\",\"value\":{\"doubleValue\":" + JsonDouble(value) + "}}";
 }
 
+std::string OtlpBoolAttribute(const std::string &key, bool value) {
+	return "{\"key\":\"" + JsonEscape(key) + "\",\"value\":{\"boolValue\":" + (value ? "true" : "false") + "}}";
+}
+
 std::string OtlpLogPayload(const std::string &event, const std::string &function_name, const std::string &query_id,
                            const std::string &provider, const std::string &protocol, const std::string &model,
                            const std::string &log_tags, const std::string &text_name, const std::string &text_value,
                            const std::string &extra_text_name, const std::string &extra_text_value, bool include_text,
-                           const std::vector<std::pair<std::string, int64_t>> &metrics, double estimated_cost_usd) {
+                           const std::vector<std::pair<std::string, int64_t>> &metrics, bool cache_hit,
+                           double estimated_cost_usd) {
 	std::string attributes;
 	bool wrote_attribute = false;
 	AppendJsonAttribute(attributes, wrote_attribute, OtlpStringAttribute("ai.event", event));
@@ -4405,6 +4410,7 @@ std::string OtlpLogPayload(const std::string &event, const std::string &function
 	for (auto &metric : metrics) {
 		AppendJsonAttribute(attributes, wrote_attribute, OtlpIntAttribute(metric.first, metric.second));
 	}
+	AppendJsonAttribute(attributes, wrote_attribute, OtlpBoolAttribute("ai.cache_hit", cache_hit));
 	if (HasEstimatedCost(estimated_cost_usd)) {
 		AppendJsonAttribute(attributes, wrote_attribute,
 		                    OtlpDoubleAttribute("ai.estimated_cost_usd", estimated_cost_usd));
@@ -4419,11 +4425,15 @@ std::string OtlpLogPayload(const std::string &event, const std::string &function
 		}
 	}
 
+	// Some collectors drop a record without a time.
+	auto now = std::chrono::system_clock::now().time_since_epoch();
+	auto time = std::to_string(std::chrono::duration_cast<std::chrono::nanoseconds>(now).count());
 	return std::string("{\"resourceLogs\":[{\"resource\":{\"attributes\":[") +
 	       OtlpStringAttribute("service.name", "duckdb_ai") +
-	       "]},\"scopeLogs\":[{\"scope\":{\"name\":\"duckdb_ai\"},\"logRecords\":[{\"severityText\":\"INFO\","
-	       "\"body\":{\"stringValue\":\"" +
-	       JsonEscape(event) + "\"},\"attributes\":[" + attributes + "]}]}]}]}";
+	       "]},\"scopeLogs\":[{\"scope\":{\"name\":\"duckdb_ai\"},\"logRecords\":[{\"timeUnixNano\":\"" + time +
+	       "\",\"observedTimeUnixNano\":\"" + time +
+	       "\",\"severityNumber\":9,\"severityText\":\"INFO\",\"body\":{\"stringValue\":\"" + JsonEscape(event) +
+	       "\"},\"attributes\":[" + attributes + "]}]}]}]}";
 }
 
 void MaybePostUsageLog(const ProviderConfig &config, const std::string &prompt, const CompletionResult &result,
@@ -4456,7 +4466,7 @@ void MaybePostUsageLog(const ProviderConfig &config, const std::string &prompt, 
 		};
 		payload = OtlpLogPayload("ai_completion", options.function_name, options.query_id, config.provider,
 		                         config.protocol, config.model, log_tags, "ai.prompt", prompt, "ai.response",
-		                         result.text, include_text, metrics, estimated_cost_usd);
+		                         result.text, include_text, metrics, result.cache_hit, estimated_cost_usd);
 	} else {
 		payload = std::string("{") + "\"extension\":\"duckdb_ai\"," + "\"event\":\"ai_completion\"," +
 		          "\"function_name\":\"" + JsonEscape(options.function_name) + "\"," + "\"query_id\":\"" +
@@ -4516,7 +4526,7 @@ void MaybePostEmbeddingLog(const ProviderConfig &config, const std::string &inpu
 		};
 		payload = OtlpLogPayload("ai_embedding", options.function_name, options.query_id, config.provider,
 		                         config.protocol, config.model, log_tags, "ai.input", input, "", "", include_text,
-		                         metrics, estimated_cost_usd);
+		                         metrics, result.cache_hit, estimated_cost_usd);
 	} else {
 		payload = std::string("{") + "\"extension\":\"duckdb_ai\"," + "\"event\":\"ai_embedding\"," +
 		          "\"function_name\":\"" + JsonEscape(options.function_name) + "\"," + "\"query_id\":\"" +
