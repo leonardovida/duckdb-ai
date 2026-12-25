@@ -163,7 +163,7 @@ public:
 		        Digest() + "=? RETURNING job_key",
 		    {Value(batch_id), Value(status), Value(key), Value(file_id), Value(batch_id), Value(digest)});
 		if (!submit && (status == "completed" || status == "expired" || status == "cancelled" || status == "failed")) {
-			auto results = MapResults(DownloadBatch(options, remote, embedding));
+			auto results = MapResults(DownloadBatch(options, remote, embedding), remote.error);
 			Run("UPDATE " + table +
 			        " SET results=?, updated_at=now() WHERE job_key=? AND batch_id=? "
 			        "AND results IS NULL AND " +
@@ -229,7 +229,7 @@ private:
 		return jsonl;
 	}
 
-	Value MapResults(const std::vector<BatchAnswer> &answers) const {
+	Value MapResults(const std::vector<BatchAnswer> &answers, const string &job_error) const {
 		std::unordered_map<string, const BatchAnswer *> by_id;
 		for (auto &answer : answers) {
 			if (!by_id.emplace(answer.id, &answer).second) {
@@ -245,7 +245,7 @@ private:
 			auto &id = StructValue::GetChildren(item)[0];
 			auto match = by_id.find(StringValue::Get(id));
 			auto answer = match == by_id.end() ? nullptr : match->second;
-			auto error = answer ? answer->error : "Missing batch result";
+			auto error = answer ? answer->error : "Missing batch result" + (job_error.empty() ? "" : ": " + job_error);
 			Value text(LogicalType::VARCHAR);
 			Value vector_value(LogicalType::LIST(LogicalType::DOUBLE));
 			if (answer && error.empty()) {

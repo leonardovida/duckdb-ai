@@ -121,6 +121,19 @@ class OpenAIBatchMock:
         else:
             output = [self._result_line(entry, endpoint) for entry in entries]
 
+        if "cut" in custom_ids:
+            # Answers that a direct call also reports as errors, next to a good one.
+            for line in output:
+                choice = line["response"]["body"]["choices"][0]
+                if line["custom_id"] == "cut":
+                    choice["finish_reason"] = "length"
+                elif line["custom_id"] == "declined":
+                    choice["message"] = {"role": "assistant", "content": None, "refusal": "I cannot help"}
+                elif line["custom_id"] == "no-body":
+                    del line["response"]["body"]
+                elif line["custom_id"] == "tag":
+                    choice["message"]["content"] = "The closing tag is </think>."
+
         output_file_id = "file-output-" + batch_id
         error_file_id = "file-error-" + batch_id
         self.uploads[output_file_id] = "\n".join(json.dumps(row) for row in output) + ("\n" if output else "")
@@ -132,7 +145,13 @@ class OpenAIBatchMock:
             status = "failed"
         elif "lost-a" in custom_ids:
             status = "cancelled"
+        problems = None
+        if custom_ids == ["rejected"]:
+            status, output_file_id, error_file_id = "failed", None, None
+            problem = {"code": "model_not_found", "message": "The model has no batch support.", "line": 1}
+            problems = {"object": "list", "data": [problem]}
         self.batches[batch_id] = {
+            "errors": problems,
             "id": batch_id,
             "status": status,
             "endpoint": endpoint,
@@ -380,6 +399,34 @@ def run(duckdb_path):
             retry = query(database, "SELECT custom_id, value, error FROM ai_batch_results('retry') ORDER BY custom_id;")
             assert retry == [{"custom_id": k, "value": "answer:" + k, "error": None} for k in ("b", "d")], retry
             assert not query(database, "SELECT * FROM ai_batch_retry('retry');")
+
+            # Each missing answer has its reason, and one bad answer does not keep the others from being imported.
+            query(
+                database,
+                "INSERT INTO main.ai_batch_jobs(job_key,model,task,inputs) VALUES "
+                "('reasons', 'gpt-6-luna', 'completion', [{custom_id:'cut', input:'1'}, {custom_id:'declined', input:'2'}, "
+                "{custom_id:'fine', input:'3'}, {custom_id:'no-body', input:'4'}, {custom_id:'tag', input:'5'}]), "
+                "('refused', 'gpt-6-luna', 'completion', [{custom_id:'rejected', input:'1'}]); "
+                "SELECT * FROM ai_batch_submit('reasons'); SELECT * FROM ai_batch_submit('refused');",
+            )
+            query(database, "SELECT * FROM ai_batch_resume('reasons'); SELECT * FROM ai_batch_resume('refused');")
+            reasons = query(
+                database,
+                "SELECT custom_id, value, error FROM ai_batch_results('reasons') ORDER BY custom_id;"
+                "SELECT custom_id, value, error FROM ai_batch_results('refused');",
+            )
+            expected = [
+                ("cut", None, "max_tokens was reached"),
+                ("declined", None, "refusal instead of completion text: I cannot help"),
+                ("fine", "answer:fine", None),
+                ("no-body", None, "no response body"),
+                ("tag", "The closing tag is </think>.", None),
+                ("rejected", None, "Missing batch result: The model has no batch support."),
+            ]
+            assert len(reasons) == len(expected), reasons
+            for row, (custom_id, value, error) in zip(reasons, expected):
+                assert row["custom_id"] == custom_id and row["value"] == value, row
+                assert row["error"] is None if error is None else error in row["error"], row
 
             # A create response lost after the server committed is recovered by remote_id without another submit.
             query(
