@@ -81,6 +81,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Fireworks, MiniMax, SambaNova and Together have new default models. The providers removed the old ones, so calls without `model` failed. The defaults are now `accounts/fireworks/models/glm-5p3-flash`, `MiniMax-M3.1-Flash` for MiniMax and SambaNova, and `Qwen/Qwen3.5-9B`. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
 - The default model of OpenRouter and Vercel AI Gateway is `openai/gpt-5.6-luna`. OpenAI shuts down `gpt-4o-mini` on January 14, 2027. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
 - `ai_embed()` with Together asks for a `model`. The default was a model that Together removed in September 2026, and it has no other embedding model for every account. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
+- `ai_embed()` works with more than one row on Gemini. Google leaves out `"index": 0` in its reply, so every batch failed with `AI provider embedding response mixed indexed and unindexed entries`. [#210](https://github.com/leonardovida/duckdb-ai/pull/210)
+- `ai_embed()` sends at most 64 texts in one request to Z.ai, which is the documented limit. It sent up to 512. [#210](https://github.com/leonardovida/duckdb-ai/pull/210)
 - `response_schema` works on llama.cpp servers from before December 2026, which ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 - `max_tokens` and `temperature` work with GPT-5 and GPT-6 deployments on Azure, which answered them with HTTP 400. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 
