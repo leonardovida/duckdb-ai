@@ -308,6 +308,11 @@ def run(duckdb_path):
             ("0.8/1.0", 0.8),
             ("0.8/1, relevant", 0.8),
             ("0.8 (out of 1)", 0.8),
+            ("I would rate the candidate as 0.95.", 0.95),
+            ("I would rate the relevance as 0. The query is about delivery.", 0),
+            ("I would rate the relevance to 0.10, as the texts differ", 0.1),
+            ("The relevance is 0.7 out of 1. Both mention invoices.", 0.7),
+            ("I would give it a score of **0.6**", 0.6),
         ]:
             assert value(f"ai_rerank({reply(text)}, 'q')") == expected, text
         for text in (
@@ -326,6 +331,14 @@ def run(duckdb_path):
             "0.8/1,5",
             "1/1e2",
             "1 (out of 10)",
+            "Candidate 1 is relevant",
+            "This is 1 of the best",
+            "The relevance is not 1",
+            "I would rate it as 8.",
+            "I would rate it as 1 out of 10.",
+            "The relevance is 1 star",
+            "The relevance is 1%.",
+            "The first is 0.2, the second is 0.9",
         ):
             assert value(f"ai_rerank({reply(text)}, 'q', on_error := 'null')") is None, text
 
