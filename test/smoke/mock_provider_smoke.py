@@ -529,7 +529,13 @@ def run_tls_smoke_suite(duckdb_path: Path, provider_base_url: str):
             if "0.25" not in curl_bundle_result.stdout:
                 raise AssertionError(f"CURL_CA_BUNDLE output missing embedding\n{curl_bundle_result.stdout}")
 
-            run_duckdb_tls_request(duckdb_path, tls_base_url, {}, expect_success=False)
+            for ca_environment, hint in (
+                ({}, "set SSL_CERT_FILE to a PEM file"),
+                ({"SSL_CERT_FILE": str(tls_directory / "missing-ca.pem")}, "Check the file in SSL_CERT_FILE"),
+            ):
+                result = run_duckdb_tls_request(duckdb_path, tls_base_url, ca_environment, expect_success=False)
+                if hint not in result.stdout:
+                    raise AssertionError(f"TLS error missing hint {hint}\n{result.stdout}")
             run_duckdb_tls_request(
                 duckdb_path,
                 f"https://localhost:{tls_server.server_address[1]}",

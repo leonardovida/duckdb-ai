@@ -506,11 +506,22 @@ must fail the SQL query; strict logs are posted synchronously.
 
 ## Corporate proxy and TLS
 
-Provider HTTP calls use libcurl. Standard proxy and CA environment variables
-such as `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, and
-`CURL_CA_BUNDLE` are honored by libcurl in typical deployments. Prefer an
-internal gateway plus `duckdb_ai_allowed_hosts` when company policy requires all
-model traffic to pass through managed egress.
+Provider HTTP calls use libcurl and read the standard environment variables. Set
+them before you start DuckDB:
+
+| Variable | Use |
+| --- | --- |
+| `HTTPS_PROXY` | Proxy for `https://` endpoints, for example `http://user:password@proxy.internal:3128`. |
+| `http_proxy` | Proxy for `http://` endpoints. libcurl ignores the upper-case `HTTP_PROXY`. |
+| `NO_PROXY` | Hosts to call directly. Add `localhost,127.0.0.1` when you use `http_proxy` or `ALL_PROXY` and a model server on this machine. |
+| `SSL_CERT_FILE` or `CURL_CA_BUNDLE` | PEM file with the certificate authorities to trust, instead of the ones of the system. |
+
+A proxy that inspects traffic signs certificates with its own authority. If your
+system does not trust that authority, provider calls fail with a certificate
+error until the file contains it.
+
+Prefer an internal gateway plus `duckdb_ai_allowed_hosts` when company policy
+requires all model traffic to pass through managed egress.
 
 ## Estimate cost carefully
 

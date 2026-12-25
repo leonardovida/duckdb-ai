@@ -140,9 +140,9 @@ collector request fails.
 
 ## Proxy and TLS
 
-Provider HTTP calls use libcurl. Standard environment variables such as
-`HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`, and `CURL_CA_BUNDLE`
-can be used where supported by the libcurl build.
+Provider HTTP calls use libcurl, which reads `HTTPS_PROXY`, `http_proxy`,
+`NO_PROXY`, `SSL_CERT_FILE` and `CURL_CA_BUNDLE`. See
+[corporate proxy and TLS](best-practices.md#corporate-proxy-and-tls).
 
 ## Vulnerabilities
 
