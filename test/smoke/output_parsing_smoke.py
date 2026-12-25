@@ -415,6 +415,15 @@ def run(duckdb_path):
             ("SELECT 47 AS v~NL~~NL~**Explanation**~NL~- v is a number", "SELECT 47 AS v"),
             ("SELECT 48 AS v~NL~Note: it is a number", "SELECT 48 AS v"),
             ("SELECT 'Dear~NL~Reader.' AS v", "SELECT 'Dear\nReader.' AS v"),
+            # A comment can read like prose.
+            (
+                "The query:~NL~SELECT count(*) AS v~NL~-- Source table:~NL~FROM range(3)~NL~This counts rows.",
+                "SELECT count(*) AS v\n-- Source table:\nFROM range(3)",
+            ),
+            (
+                "The query:~NL~SELECT count(*) AS v -- all rows:~NL~FROM range(3)",
+                "SELECT count(*) AS v -- all rows:\nFROM range(3)",
+            ),
             # The first fenced block with SQL, as a table or a plan can come before it.
             ("```~NL~id | name~NL~```~NL~```sql~NL~SELECT 49 AS v~NL~```", "SELECT 49 AS v"),
             ("LOAD json;~NL~SELECT 50 AS v;", "SELECT 50 AS v"),
@@ -429,8 +438,11 @@ def run(duckdb_path):
             ("CREATE TABLE t AS~NL~SELECT 1 AS a", "CREATE"),
         ]:
             query(f"SELECT ai_sql({reply(text)});", error=f"expected a SELECT statement, got {statement}")
-        text = "SELECT a, sum(b)~NL~FRM t~NL~UNION ALL~NL~SELECT 1, 2"
-        query(f"SELECT ai_sql({reply(text)});", error="syntax error")
+        for text in [
+            "SELECT a, sum(b)~NL~FRM t~NL~UNION ALL~NL~SELECT 1, 2",
+            "The query:~NL~SELECT count(*)~NL~-- Source table:~NL~FROM t~NL~WHERE a = = 1",
+        ]:
+            query(f"SELECT ai_sql({reply(text)});", error="syntax error")
 
         # Line mode reads the line number that DuckDB writes, also when the message has another one in it.
         for message, answer, expected in [

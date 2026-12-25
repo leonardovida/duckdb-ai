@@ -5351,12 +5351,19 @@ bool IsSentence(const std::string &line) {
 		return std::any_of(endings.begin(), endings.end(),
 		                   [&](const std::string &ending) { return StringUtil::EndsWith(text, ending); });
 	};
-	if (StartsWith(text, "**") || StartsWith(text, "# ") || StartsWith(text, "##") || ends_with({":", "：", "：**"})) {
+	if (StartsWith(text, "**") || StartsWith(text, "# ") || StartsWith(text, "##")) {
 		return true;
 	}
 	auto first = static_cast<unsigned char>(text[0]);
 	auto second = text.size() > 1 ? static_cast<unsigned char>(text[1]) : ' ';
 	const bool capitalized = first >= 0x80 || (std::isupper(first) && !std::isupper(second) && !std::isdigit(second));
+	if (!capitalized) {
+		// A comment can end like prose, as in "FROM users -- source table:".
+		text = TrimAscii(text.substr(0, MinValue(text.find("--"), text.find("/*"))));
+	}
+	if (ends_with({":", "：", "：**"})) {
+		return true;
+	}
 	return capitalized &&
 	       (ends_with({".", "!", "。", "！"}) || StringUtil::EndsWith(text.substr(0, text.find(' ')), ":"));
 }
@@ -5389,6 +5396,27 @@ bool StartsStatement(const std::string &line) {
 	return StartsWithSqlKeyword(line) || other_statements.count(line.substr(0, line.find(' '))) > 0;
 }
 
+//! Returns the longest text that starts at this line, ends before a line of prose or with the reply, and parses as a
+//! statement. Returns an empty string when no text does.
+std::string LongestStatement(const std::vector<std::string> &lines, size_t first) {
+	std::string text;
+	std::vector<size_t> ends;
+	for (auto i = first; i < lines.size(); i++) {
+		if (i > first && IsSentence(lines[i])) {
+			ends.push_back(text.size());
+		}
+		text += lines[i] + "\n";
+	}
+	ends.push_back(text.size());
+	for (; !ends.empty(); ends.pop_back()) {
+		auto statement = FirstStatement(text.substr(0, ends.back()));
+		if (ParseStatementType(statement) != StatementType::INVALID_STATEMENT) {
+			return statement;
+		}
+	}
+	return "";
+}
+
 //! Finds the query in a model reply: a fenced block, otherwise the text after a "SQL:" label or a line of prose. Text
 //! after the first statement, such as an explanation, is dropped. A statement that is not a query is returned whole, so
 //! that the caller rejects it: the last lines of a DELETE can also be a valid query.
@@ -5418,21 +5446,23 @@ std::string ExtractGeneratedSql(const std::string &input) {
 	}
 	// The query is below a line of prose.
 	auto lines = StringUtil::Split(output, '\n');
-	size_t first = 0;
-	while (first < lines.size() && (IsSentence(lines[first]) || !StartsStatement(TrimAscii(lines[first])))) {
-		first++;
-	}
-	if (first == lines.size()) {
-		return FirstStatement(output);
-	}
-	std::string query;
-	for (auto i = first; i < lines.size(); i++) {
-		if (IsSentence(lines[i]) && ParseStatementType(FirstStatement(query)) != StatementType::INVALID_STATEMENT) {
+	for (size_t i = 0; i < lines.size(); i++) {
+		if (!StartsStatement(TrimAscii(lines[i]))) {
+			continue;
+		}
+		auto statement = LongestStatement(lines, i);
+		if (!statement.empty()) {
+			return statement;
+		}
+		// Prose can start with a keyword: "With this schema, the query is:". Any other line starts a statement with a
+		// syntax error, and its last lines can be a valid query that does something else.
+		if (!IsSentence(lines[i])) {
+			lines.erase(lines.begin(), lines.begin() + i);
+			output = StringUtil::Join(lines, "\n");
 			break;
 		}
-		query += lines[i] + "\n";
 	}
-	return FirstStatement(query);
+	return FirstStatement(output);
 }
 
 std::string BuildPromptSqlSystemPrompt(const std::string &schema_context) {
