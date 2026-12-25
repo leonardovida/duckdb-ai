@@ -4215,13 +4215,15 @@ std::string IncompleteAnswerError(const std::string &reason, bool has_text = tru
 		       "reasoning effort";
 	}
 	// OpenRouter and Mistral report "error", DeepSeek "insufficient_system_resource" or "aborted", Z.AI
-	// "network_error" and Anthropic "server_timeout". Gemini reports a tool call that it rejected, for example
-	// "function_call_filter: MALFORMED_FUNCTION_CALL". An unknown reason only matters when there is no text.
+	// "network_error" and Anthropic "server_timeout". vLLM and SGLang report "abort" when the server drops a request
+	// ("server_interrupted" for Kimi K3), and vLLM "repetition" when it stops a model that repeats itself. Gemini
+	// reports a tool call that it rejected, for example "function_call_filter: MALFORMED_FUNCTION_CALL". An unknown
+	// reason only matters when there is no text.
 	auto name = LowerAscii(reason);
-	if (reason == "error" || reason == "insufficient_system_resource" || reason == "aborted" ||
-	    reason == "network_error" || reason == "server_timeout" || StartsWith(name, "function_call_filter") ||
-	    name == "malformed_function_call" || name == "unexpected_tool_call" ||
-	    (!has_text && !reason.empty() && !EndsAnswer(reason))) {
+	if (reason == "error" || reason == "insufficient_system_resource" || reason == "aborted" || reason == "abort" ||
+	    reason == "server_interrupted" || reason == "repetition" || reason == "network_error" ||
+	    reason == "server_timeout" || StartsWith(name, "function_call_filter") || name == "malformed_function_call" ||
+	    name == "unexpected_tool_call" || (!has_text && !reason.empty() && !EndsAnswer(reason))) {
 		return "AI provider stopped before the answer was complete (" + reason + "); try again or use another model";
 	}
 	return "";
