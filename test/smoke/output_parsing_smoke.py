@@ -292,6 +292,12 @@ def run(duckdb_path):
         ]:
             assert value(f"ai_filter({reply(text)}, 'x')") is expected, text
         assert value(f"ai_filter({reply('Not sure')}, 'x', on_error := 'null')") is None
+        # Small models only answer well when the question follows the text and asks for yes or no.
+        messages = Handler.requests[-1]["messages"]
+        assert messages[0]["content"] == "Decide whether a text meets a condition. Return only yes or no.", messages
+        assert messages[-1]["content"].endswith(
+            "\n\nCondition:\nx\n\nDoes the text meet the condition? Return only yes or no."
+        ), messages
 
         # Scores: JSON, labels and explanations are accepted; hex, exponents, ratios and ranges are not.
         for text, expected in [
