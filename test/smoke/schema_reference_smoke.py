@@ -191,6 +191,16 @@ def schema_cases():
             valid,
             None if valid else "schema $ref",
         )
+    # Each level of the value goes through 101 schemas. That overflowed the stack.
+    link = {"$ref": "#/$defs/node"}
+    for _ in range(98):
+        link = {"allOf": [link]}
+    linked = {"$defs": {"node": {"type": "object", "properties": {"next": link}}}, "$ref": "#/$defs/node"}
+    for count, valid in ((5, True), (127, False)):
+        value = {}
+        for _ in range(count):
+            value = {"next": value}
+        add(f"nested_schemas_{count}", linked, value, valid, None if valid else "excessively nested schema")
     names = {
         "propertyNames": {"$ref": "#/$defs/name"},
         "$defs": {"name": {"minLength": 2}},
@@ -205,7 +215,7 @@ def schema_cases():
     return cases
 
 
-def run(duckdb_path):
+def run(duckdb_path, small_stack=True):
     responses = {}
     calls = []
 
@@ -253,9 +263,10 @@ def run(duckdb_path):
         SET duckdb_ai_timeout_seconds = 5;
     """
 
-    def execute(sql, strict=False):
+    def execute(sql, strict=False, prefix=()):
         result = subprocess.run(
             [
+                *prefix,
                 str(Path(duckdb_path).resolve()),
                 "-init",
                 os.devnull,
@@ -369,6 +380,19 @@ def run(duckdb_path):
                 )
                 assert execute(projection) == [{"x": expected_value}], function
                 check(function + "_array_invalid_" + suffix, schema, {"x": 4}, False, function=function)
+
+        # References can build a type with too many levels for the stack of a thread. The ones below 256 are JSON text.
+        definitions = {"n5": {"type": "integer"}}
+        for i in range(5):
+            field = {"$ref": f"#/$defs/n{i + 1}"}
+            for _ in range(100):
+                field = {"type": "object", "properties": {"x": field}}
+            definitions[f"n{i}"] = field
+        responses["deep_record"] = [{"x": {"x": {}}}]
+        call = expression("ai_extract_record", "deep_record", {"$defs": definitions, "$ref": "#/$defs/n0"})
+        prefix = ("sh", "-c", 'ulimit -s 512 && exec "$0" "$@"') if small_stack and os.name == "posix" else ()
+        levels = execute(f"SELECT len(string_split(typeof({call}), 'STRUCT(')) - 1 AS levels", prefix=prefix)
+        assert levels == [{"levels": 256}], levels
 
         for function in ("ai_extract_record", "ai_complete_record"):
             check(function + "_invalid", record_schema, {"x": 4}, False, function=function)
