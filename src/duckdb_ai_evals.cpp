@@ -461,7 +461,8 @@ public:
 		// Serving it should not wait behind provider calls for a new evaluation.
 		if (!pinned) {
 			locks = ObjectCache::GetObjectCache(context).GetOrCreate<EvalLock>(EvalLock::ObjectType());
-			auto &stripe = locks->stripes[std::hash<string> {}(prefix + name) % locks->stripes.size()];
+			auto &stripe =
+			    locks->stripes[std::hash<string> {}(StringUtil::Lower(prefix + name)) % locks->stripes.size()];
 			lock = std::unique_lock<std::timed_mutex>(stripe, std::defer_lock);
 			while (!lock.try_lock_for(std::chrono::milliseconds(100))) {
 				context.BlockingInterruptCheck();
@@ -469,15 +470,18 @@ public:
 		}
 		initialized = bool(db.TableInfo(catalog, Identifier::DefaultSchema(), "ai_eval_runs"));
 		if (initialized) {
-			string sql =
-			    "SELECT policy, dataset_hash, config_hash, winner FROM " + prefix + "ai_eval_runs WHERE eval_name=?";
-			vector<Value> params {Value(name)};
+			// A table name ignores the case of ASCII letters, so 'Triage' continues what was saved as 'triage'. The
+			// exact spelling comes first, for files in which both were saved.
+			auto sql = "SELECT policy, dataset_hash, config_hash, winner, eval_name FROM " + prefix +
+			           "ai_eval_runs WHERE translate(eval_name,'ABCDEFGHIJKLMNOPQRSTUVWXYZ',"
+			           "'abcdefghijklmnopqrstuvwxyz')=?";
+			vector<Value> params {Value(StringUtil::Lower(name))};
 			if (pinned) {
 				sql += " AND run_id=?";
 				params.emplace_back(pinned_run);
-			} else {
-				sql += " ORDER BY completed_at DESC, run_id DESC LIMIT 1";
 			}
+			sql += " ORDER BY eval_name=? DESC, completed_at DESC, run_id DESC LIMIT 1";
+			params.emplace_back(name);
 			auto history = Query(sql, std::move(params));
 			auto last = history->Fetch();
 			if (last && last->size()) {
@@ -499,6 +503,7 @@ public:
 				prior_config = last->GetValue(2, 0).ToString();
 				auto winner = last->GetValue(3, 0);
 				prior_winner = winner.IsNull() ? "" : winner.ToString();
+				name = last->GetValue(4, 0).ToString();
 			}
 		}
 		if (pinned && prior_winner.empty()) {
@@ -1195,7 +1200,9 @@ CREATE MACRO ai_eval_judge(p_input, p_actual, p_expected, p_rubric, p_provider, 
 CREATE MACRO ai_eval_history(p_eval) AS TABLE
     SELECT l.*, r.completed_at, r.dataset_hash, r.config_hash, r.policy
     FROM main.ai_eval_runs r JOIN main.ai_eval_leaderboard l USING (eval_name, run_id)
-    WHERE r.eval_name = p_eval ORDER BY r.completed_at DESC, l.selected DESC, l.provider ASC, l.model ASC;
+    WHERE translate(r.eval_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+          translate(p_eval, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+    ORDER BY r.completed_at DESC, l.selected DESC, l.provider ASC, l.model ASC;
 
 CREATE MACRO ai_eval_details(p_eval) AS TABLE
     SELECT t.*, CASE WHEN o.probability IS NULL THEN o.prediction
@@ -1203,14 +1210,18 @@ CREATE MACRO ai_eval_details(p_eval) AS TABLE
            o.probability, o.prompt_tokens, o.completion_tokens, o.elapsed_ms, r.completed_at
     FROM main.ai_eval_trials t JOIN main.ai_eval_runs r USING (eval_name,run_id)
     LEFT JOIN main.ai_eval_outputs o ON t.eval_name=o.eval_name AND t.request_key=o.request_key AND t.error IS NULL
-    WHERE t.eval_name = p_eval;
+    WHERE translate(t.eval_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+          translate(p_eval, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz');
 
 CREATE MACRO ai_eval_slices(p_eval) AS TABLE
 WITH by_case AS (
     SELECT run_id, provider, model, split, slice, case_id, bool_and(passed) AS stable,
            bool_or(passed) AS ever_passed, count(*) AS attempts, count(error) AS errors,
            sum(passed::INTEGER) AS correct, bool_or(critical AND NOT passed) AS critical_failure
-    FROM main.ai_eval_trials WHERE eval_name=p_eval GROUP BY ALL
+    FROM main.ai_eval_trials
+    WHERE translate(eval_name, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz') =
+          translate(p_eval, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz')
+    GROUP BY ALL
 )
 SELECT run_id, provider, model, split, slice, count(*) AS cases,
        sum(correct)/sum(attempts) AS accuracy, 1-sum(errors)/sum(attempts) AS coverage,
