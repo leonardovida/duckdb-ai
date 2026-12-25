@@ -94,8 +94,9 @@ FROM support_tickets;
 `risk_level` is a fixed scale. With a decision provider, you can skip the JSON
 parsing for that field:
 `ai_decide(body, {risk_level: ['low', 'medium', 'high']}, provider := 'ollama', on_error := 'null')`
-returns `risk_level DOUBLE` (0 to 2) and `risk_level_confidence`. `ai_decide`
-has no capture mode, so treat a NULL result as rejected. See
+returns `risk_level DOUBLE` (0 to 2) and `risk_level_confidence`. A failed row is
+NULL. To keep the reason, pass `return_result := true` instead of `on_error`, and
+read `r.value` and `r.error`. See
 [route rows by decision confidence](decision-routing.md). Keep
 `ai_try_complete` for free-text fields.
 

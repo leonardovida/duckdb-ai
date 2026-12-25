@@ -82,9 +82,9 @@ WHERE ai_filter(
 ## Answer several questions in one call
 
 The classify and filter steps above each send one request per row. With a
-decision-model provider (`typesafe`, `cloudflare`, `perplexity`, `ollama` 0.35
-or later, or `systemone`), one `ai_decide` call answers both questions and
-returns a confidence for the label and a probability for the yes/no question.
+decision-model provider (`openai`, `gemini`, `typesafe`, `cloudflare`, `perplexity`,
+`ollama` 0.35 or later, or `systemone`), one `ai_decide` call answers both questions
+and returns a confidence for the label and a probability for the yes/no question.
 You then choose the thresholds in SQL. See
 [route rows by decision confidence](decision-routing.md). If you only have a
 chat provider, keep `ai_classify` and `ai_filter`.
