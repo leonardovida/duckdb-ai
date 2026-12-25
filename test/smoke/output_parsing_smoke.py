@@ -407,8 +407,43 @@ def run(duckdb_path):
             ("SELECT $$a;b$$ AS s; and then some words", "SELECT $$a;b$$ AS s"),
             ("SELECT $t$a;$$b$t$ AS s; Done.", "SELECT $t$a;$$b$t$ AS s"),
             ("SELECT 1 AS a$$b$$; and then some words", "SELECT 1 AS a$$b$$"),
+            (r"SELECT E'it\'s; ok' AS s; it's done", r"SELECT E'it\'s; ok' AS s"),
+            ("SELECT 1 /* a /* b */ c; d */ AS s; Done.", "SELECT 1 /* a /* b */ c; d */ AS s"),
+            # Prose can start with a keyword, and an explanation can follow without a semicolon.
+            ("With this schema, the query is:~NL~~NL~SELECT 45 AS v", "SELECT 45 AS v"),
+            ("SELECT 46 AS v~NL~~NL~This query returns 46.", "SELECT 46 AS v"),
+            ("SELECT 47 AS v~NL~~NL~**Explanation**~NL~- v is a number", "SELECT 47 AS v"),
+            ("SELECT 48 AS v~NL~Note: it is a number", "SELECT 48 AS v"),
+            ("SELECT 'Dear~NL~Reader.' AS v", "SELECT 'Dear\nReader.' AS v"),
+            # The first fenced block with SQL, as a table or a plan can come before it.
+            ("```~NL~id | name~NL~```~NL~```sql~NL~SELECT 49 AS v~NL~```", "SELECT 49 AS v"),
+            ("LOAD json;~NL~SELECT 50 AS v;", "SELECT 50 AS v"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
+        # The last lines of these replies are a valid query of their own.
+        for text, statement in [
+            ("DELETE~NL~FROM users~NL~WHERE id = 1", "DELETE"),
+            ("To remove the user:~NL~~NL~DELETE~NL~FROM users~NL~WHERE id = 1;", "DELETE"),
+            ("UPDATE t SET a = 1~NL~FROM x WHERE x.id = t.id", "UPDATE"),
+            ("INSERT INTO t~NL~VALUES (1)", "INSERT"),
+            ("CREATE TABLE t AS~NL~SELECT 1 AS a", "CREATE"),
+        ]:
+            query(f"SELECT ai_sql({reply(text)});", error=f"expected a SELECT statement, got {statement}")
+        text = "SELECT a, sum(b)~NL~FRM t~NL~UNION ALL~NL~SELECT 1, 2"
+        query(f"SELECT ai_sql({reply(text)});", error="syntax error")
+
+        # Line mode reads the line number that DuckDB writes, also when the message has another one in it.
+        for message, answer, expected in [
+            ('Binder Error: column "line 1" not found LINE 3: FROM x', "FROM t", (3, "FROM t")),
+            ("pipeline 1 of 7 failed. LINE 2: x", "b", (2, "b")),
+            ("error in line: 2", "Line 2: b", (2, "b")),
+            ("syntax error on line 3", "The corrected line:~NL~FROM t~NL~The table is t.", (3, "FROM t")),
+        ]:
+            sql = f"'SELECT a,' || chr(10) || 'b' || chr(10) || 'FROM t -- <<<{answer}>>>'"
+            rows = query(
+                f"SELECT line_number::INT AS n, replacement_line AS l FROM ai_fix_sql({sql}, error := '{message}');"
+            )
+            assert (rows[0]["n"], rows[0]["l"]) == expected, (message, rows)
 
         # dbt semantic context is rendered from the explicitly allowed model only.
         # The provider sees selected names and join metadata, never the raw manifest or another model.
