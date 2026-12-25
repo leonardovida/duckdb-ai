@@ -71,6 +71,8 @@ struct HttpResponse {
 	long retry_after_ms;
 	int64_t retries;
 	bool cache_hit;
+	//! Where a redirect points
+	std::string location;
 	//! A late validator must not remove a newer response to the same request.
 	uint64_t cache_id = 0;
 };
@@ -1102,31 +1104,19 @@ struct CurlHeaderCapture {
 	long retry_after_ms = -1;
 	//! Set by retry-after-ms, which wins over Retry-After in any order
 	bool precise = false;
+	std::string location;
 };
 
+//! Seconds or an HTTP date, in milliseconds. -1 when the header does not ask for a wait, so that the backoff applies: a
+//! time in the past, for example for a clock that runs ahead, would otherwise use up every retry at once.
 long ParseRetryAfterMs(const std::string &value) {
 	auto trimmed = TrimAscii(value);
-	if (trimmed.empty()) {
-		return -1;
+	char *end = nullptr;
+	auto seconds = std::strtod(trimmed.c_str(), &end);
+	if (*end != '\0') {
+		seconds = std::difftime(curl_getdate(trimmed.c_str(), nullptr), std::time(nullptr));
 	}
-	try {
-		size_t parsed = 0;
-		auto seconds = std::stol(trimmed, &parsed);
-		if (parsed == trimmed.size() && seconds >= 0) {
-			return seconds > 3600 ? 3600000 : seconds * 1000;
-		}
-	} catch (...) {
-	}
-	auto retry_time = curl_getdate(trimmed.c_str(), nullptr);
-	if (retry_time < 0) {
-		return -1;
-	}
-	auto now = std::time(nullptr);
-	if (retry_time <= now) {
-		return 0;
-	}
-	auto seconds = retry_time - now;
-	return seconds > 3600 ? 3600000 : static_cast<long>(seconds * 1000);
+	return seconds > 0 ? static_cast<long>(std::min(std::ceil(seconds * 1000), 3600000.0)) : -1;
 }
 
 size_t HeaderCallback(char *buffer, size_t size, size_t nitems, void *userdata) {
@@ -1147,6 +1137,8 @@ size_t HeaderCallback(char *buffer, size_t size, size_t nitems, void *userdata) 
 				capture->retry_after_ms = static_cast<long>(std::min(std::ceil(value), 3600000.0));
 				capture->precise = true;
 			}
+		} else if (StartsWith(lower_header, "location:")) {
+			capture->location = TrimAscii(header.substr(std::strlen("location:")));
 		}
 	} catch (std::exception &) {
 	}
@@ -1816,6 +1808,7 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		auto http_response =
 		    HttpResponse(std::move(response.body), status, total_elapsed_ms, header_capture.retry_after_ms);
 		http_response.retries = attempt;
+		http_response.location = std::move(header_capture.location);
 		return http_response;
 	}
 	throw InternalException("AI provider retry loop exited unexpectedly");
@@ -2422,6 +2415,18 @@ std::string ErrorBodySnippet(const ProviderConfig &config, const std::string &bo
 	return TruncateErrorBody(RedactProviderSecrets(config, body));
 }
 
+//! A URL without its user info, query and fragment, which can hold credentials.
+std::string DisplayUrl(const std::string &url) {
+	auto display = url.substr(0, url.find_first_of("?#"));
+	auto scheme_end = display.find("://");
+	auto host_start = scheme_end == std::string::npos ? 0 : scheme_end + 3;
+	auto user_end = display.substr(0, display.find('/', host_start)).rfind('@');
+	if (user_end != std::string::npos && user_end >= host_start) {
+		display.erase(host_start, user_end + 1 - host_start);
+	}
+	return display;
+}
+
 //! The next step for a status that means the setup is wrong rather than the input.
 std::string HttpErrorHint(const ProviderConfig &config, long status, const std::string &message) {
 	if (status == 401) {
@@ -2498,14 +2503,27 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 	if (!message.empty() && !reason.empty()) {
 		detail += ": " + TruncateErrorBody(reason);
 	}
+	if (response.status >= 300 && response.status < 400) {
+		// Following it could take the key and the prompt to another server.
+		auto location = ErrorBodySnippet(config, DisplayUrl(response.location));
+		return detail + (location.empty() ? "" : "\nIt redirects to " + location + ".") +
+		       "\nSet base_url to the address that answers without a redirect.";
+	}
 	return detail + HttpErrorHint(config, response.status, message);
 }
 
-void ThrowIfProviderHttpError(const ProviderConfig &config, const HttpResponse &response) {
-	if (response.status >= 200 && response.status < 300) {
-		return;
+//! The reply is not JSON. A web page or an empty reply means that the URL does not lead to the API.
+[[noreturn]] void ThrowUnreadableReply(const ProviderConfig &config, const HttpResponse &response,
+                                       const std::string &parse_error) {
+	auto start = response.body.find_first_not_of(" \t\r\n");
+	auto provider = "AI provider \"" + config.provider + "\" (" + config.protocol + ", model \"" + config.model + "\")";
+	auto body = ErrorBodySnippet(config, response.body);
+	if (start != std::string::npos && (response.body[start] == '{' || response.body[start] == '[')) {
+		throw IOException("%s returned invalid JSON (%s): %s", provider, parse_error, body);
 	}
-	throw IOException("%s", ProviderErrorDetail(config, response));
+	throw IOException("%s %s\nCheck base_url. The request went to %s.", provider,
+	                  start == std::string::npos ? "returned an empty reply." : "did not return JSON: " + body,
+	                  UrlOrigin(config.base_url));
 }
 
 std::string DecisionModel(const ProviderConfig &config, const CompletionOptions &options) {
@@ -3346,7 +3364,10 @@ std::vector<EmbeddingResult> ParseEmbeddingResults(const ProviderConfig &config,
 	// Keep one document alive for all array and usage lookups, including scalar fallback.
 	std::string error;
 	auto doc = ReadYyjsonDocument(response.body, error);
-	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+	if (!doc) {
+		ThrowUnreadableReply(config, response, error);
+	}
+	auto root = duckdb_yyjson::yyjson_doc_get_root(doc.get());
 	// Standard responses must match the request even for one input. Only use the permissive
 	// single-vector lookup for providers without a standard batch envelope.
 	std::vector<std::vector<double>> values;
@@ -3737,7 +3758,7 @@ std::string NativeResponseJson(const ProviderConfig &config, const HttpResponse 
 	}
 	// Buffer SSE for SQL callers; preserve event objects and reasoning/tool deltas.
 	std::string line, data, events = "[";
-	bool first = true, done = false;
+	bool first = true, done = false, stream = false;
 	auto flush = [&]() {
 		if (data.empty()) {
 			return;
@@ -3787,6 +3808,7 @@ std::string NativeResponseJson(const ProviderConfig &config, const HttpResponse 
 			}
 			data += value;
 		}
+		stream = stream || StartsWith(line, "data:") || StartsWith(line, "event:") || StartsWith(line, ":");
 		if (end == std::string::npos) {
 			break;
 		}
@@ -3796,6 +3818,9 @@ std::string NativeResponseJson(const ProviderConfig &config, const HttpResponse 
 		}
 	}
 	flush();
+	if (!stream) {
+		ThrowUnreadableReply(config, response, error);
+	}
 	if (!done || first) {
 		throw IOException("Provider event stream ended without a complete response");
 	}
@@ -3892,7 +3917,10 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	std::string error;
 	auto body = native ? NativeResponseJson(config, response) : response.body;
 	auto doc = ReadYyjsonDocument(body, error);
-	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+	if (!doc) {
+		ThrowUnreadableReply(config, response, error);
+	}
+	auto root = duckdb_yyjson::yyjson_doc_get_root(doc.get());
 
 	CompletionResult result;
 	if (native && (!root || !duckdb_yyjson::yyjson_is_obj(root))) {
@@ -4921,18 +4949,6 @@ ModelIdentity DescribeModel(const CompletionOptions &options) {
 	bool embedding = options.function_name == "ai_embed" || options.function_name == "ai_similarity";
 	auto config = embedding ? ResolveEmbeddingProviderConfig(options, false) : ResolveProviderConfig(options, false);
 	return {config.provider, config.model};
-}
-
-//! A URL without its user info, query and fragment, which can hold credentials.
-static std::string DisplayUrl(const std::string &url) {
-	auto display = url.substr(0, url.find_first_of("?#"));
-	auto scheme_end = display.find("://");
-	auto host_start = scheme_end == std::string::npos ? 0 : scheme_end + 3;
-	auto user_end = display.substr(0, display.find('/', host_start)).rfind('@');
-	if (user_end != std::string::npos && user_end >= host_start) {
-		display.erase(host_start, user_end + 1 - host_start);
-	}
-	return display;
 }
 
 ProviderCheck CheckProvider(const CompletionOptions &options) {

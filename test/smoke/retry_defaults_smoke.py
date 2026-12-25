@@ -90,6 +90,12 @@ def run(duckdb):
             started = time.monotonic()
             assert attempts(failures=1, status=429) == (2, None)
             assert time.monotonic() - started < 10, order
+        # A fraction of a second counts. A delay of 0 or a time in the past uses the backoff, not up all retries at once.
+        for delay, backoff_ms in (("0.7", 1), ("0", 700), ("Thu, 01 Jan 2026 00:00:00 GMT", 700)):
+            Handler.headers_sent = [("Retry-After", delay)]
+            started = time.monotonic()
+            retried = attempts(f"SET duckdb_ai_retry_backoff_ms={backoff_ms};" + call, failures=1, status=429)
+            assert retried == (2, None) and time.monotonic() - started >= 0.7, (delay, retried)
         Handler.headers_sent = ()
 
         # These do not recover by waiting, or would multiply the time limit and possibly the bill.

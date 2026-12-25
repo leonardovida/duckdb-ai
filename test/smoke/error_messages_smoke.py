@@ -18,6 +18,7 @@ class Handler(BaseHTTPRequestHandler):
     requests = []
     status = 200
     body = None
+    location = None
 
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -26,8 +27,10 @@ class Handler(BaseHTTPRequestHandler):
             body = {"data": [{"index": 0, "embedding": [1.0, 0.0]}], "usage": {}}
         else:
             body = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}}
-        encoded = (Handler.body or json.dumps(body)).encode()
+        encoded = (json.dumps(body) if Handler.body is None else Handler.body).encode()
         self.send_response(Handler.status)
+        if Handler.location:
+            self.send_header("Location", Handler.location)
         self.send_header("Content-Length", str(len(encoded)))
         self.end_headers()
         self.wfile.write(encoded)
@@ -101,7 +104,31 @@ def check_errors(duckdb, url):
     assert rows[0]["d"] == 'AI secret "nope" was not found', rows
     Handler.status, Handler.body = 401, '{"error":{"message":"no"}}'
     expect(query(duckdb, setup + "SELECT ai_complete('a');", ok=False), "Check the API key", "none was sent")
-    Handler.status, Handler.body = 200, None
+
+    # A wrong base_url often leads to a web page or a redirect.
+    calls = (
+        "ai_complete('a')",
+        "ai_embed('a', model := 'm')",
+        "ai_filter('a', 'b')",
+        """ai_provider_call('{"model":"m","messages":[]}')""",
+    )
+    for call in calls:
+        Handler.status, Handler.body = 200, "<!DOCTYPE html><title>Sign in</title>"
+        text = query(duckdb, setup + f"SELECT {call};", ok=False)
+        expect(text, "did not return JSON: <!DOCTYPE html>", f"Check base_url. The request went to {url}.")
+        Handler.body = ""
+        expect(query(duckdb, setup + f"SELECT {call};", ok=False), "returned an empty reply", "Check base_url")
+        Handler.status, Handler.location = 301, "https://api.example.com/v1/x?token=abc"
+        text = query(duckdb, setup + f"SELECT {call};", ok=False)
+        expect(text, "HTTP 301", "It redirects to https://api.example.com/v1/x.", "Set base_url")
+        Handler.location = None
+    secret = (
+        f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY '{SECRET_KEY}', MODEL 'm', BASE_URL '{url}');"
+    )
+    Handler.location = f"https://user:password@api.example.com/{SECRET_KEY}/x"
+    text = query(duckdb, secret + "SELECT ai_complete('a', provider := 'openai');", ok=False)
+    expect(text, "It redirects to https://api.example.com/[redacted]/x.")
+    Handler.status, Handler.body, Handler.location = 200, None, None
 
 
 def check_behavior(duckdb, url):
