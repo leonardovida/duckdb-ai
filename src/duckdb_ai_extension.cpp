@@ -4391,15 +4391,22 @@ std::vector<std::string> AiAggregateRows(const AiAggregateState &state) {
 std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const std::string &values, idx_t row_count,
                                    bool intermediate) {
 	std::string prompt;
+	std::string length = ".";
+	if (bind_data.max_context_chars <= 12000) {
+		// The notes of small models are often as long as the text, so that the next level has as much to read. A word
+		// has about 6 characters, so this asks for half of the limit.
+		length = ", in at most " + std::to_string(MaxValue<idx_t>(bind_data.max_context_chars / 12, 5)) + " words.";
+	}
 	if (intermediate && bind_data.kind == AiAggregateKind::SUMMARIZE) {
 		prompt = "Create a compact intermediate summary of this portion of a larger SQL aggregate. Preserve facts, "
 		         "numbers, qualifications, and exceptions needed by the final summary. Return only the intermediate "
-		         "summary.\n\nInput values:\n";
+		         "summary" +
+		         length + "\n\nInput values:\n";
 	} else if (intermediate) {
 		prompt = "Extract and compact all evidence from this portion of a larger SQL aggregate that is relevant to the "
 		         "instruction. Preserve facts, numbers, qualifications, and exceptions. Do not answer beyond the "
-		         "provided evidence. Return only the compacted evidence.\n\nInstruction:\n" +
-		         bind_data.instruction + "\n\nInput values:\n";
+		         "provided evidence. Return only the compacted evidence" +
+		         length + "\n\nInstruction:\n" + bind_data.instruction + "\n\nInput values:\n";
 	} else if (bind_data.kind == AiAggregateKind::SUMMARIZE) {
 		prompt =
 		    "Summarize the following SQL aggregate input values concisely. Return only the summary.\n\nInput values:\n";
@@ -4540,8 +4547,10 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 		auto next_bytes = std::accumulate(next_chunks.begin(), next_chunks.end(), idx_t(0),
 		                                  [](idx_t total, const std::string &chunk) { return total + chunk.size(); });
 		if (next_chunks.size() >= previous_chunk_count && next_bytes >= previous_bytes) {
-			throw InvalidInputException("AI aggregate hierarchical reduction made no progress at level %llu",
-			                            static_cast<unsigned long long>(level));
+			throw InvalidInputException("AI aggregate hierarchical reduction made no progress at level %llu, because the "
+			                            "model did not shorten the text. Raise max_context_chars (now %llu).",
+			                            static_cast<unsigned long long>(level),
+			                            static_cast<unsigned long long>(bind_data.max_context_chars));
 		}
 		chunks = std::move(next_chunks);
 	}

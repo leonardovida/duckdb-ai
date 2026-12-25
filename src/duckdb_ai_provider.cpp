@@ -2658,12 +2658,28 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 	}
 	if (config.provider == "ollama" &&
 	    (message.find("context length") != std::string::npos || message.find("context size") != std::string::npos)) {
+		// The message has the size that the request needs, as in "request (18257 tokens) exceeds". The answer needs
+		// room too.
+		uint64_t tokens = 0;
+		auto number = message.find("request (");
+		if (number != std::string::npos) {
+			for (auto i = number + 9; i < message.size() && StringUtil::CharacterIsDigit(message[i]) && tokens < 1000000;
+			     i++) {
+				tokens = tokens * 10 + static_cast<uint64_t>(message[i] - '0');
+			}
+		}
+		uint64_t context = 16384;
+		while (context < tokens + 1024) {
+			context *= 2;
+		}
+		auto size = std::to_string(context);
 		// Only a chat request can set num_ctx.
-		return std::string("\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=16384, or ") +
+		return "\nRaise the context: start Ollama with OLLAMA_CONTEXT_LENGTH=" + size + ", or " +
 		       (config.protocol == "ollama_chat"
-		            ? "pass request_options := '{\"options\":{\"num_ctx\":16384}}' to ai_complete."
-		            : "shorten the input.") +
-		       " A larger context needs more memory.";
+		            ? "pass request_options := '{\"options\":{\"num_ctx\":" + size +
+		                  "}}' to ai_complete or ai_agg. A larger context needs more memory. ai_agg can also split the "
+		                  "text: max_context_chars := 12000."
+		            : std::string("shorten the input. A larger context needs more memory."));
 	}
 	if (config.protocol == "ollama_embed" && message.find("not support embeddings") != std::string::npos) {
 		// Ollama passes on llama-server's advice to start it with --embeddings.
