@@ -1892,11 +1892,12 @@ CREATE OR REPLACE EXTERNAL MODEL "Written ""back""" WITH (
   provider = openai, model = 'it''s, a (model)', options = '{"max_input_tokens":2000}'
 );
 
-# A value can be any string literal or a name in double quotes. NULL is the same as no value.
+# A value can be any string literal or a name in double quotes. NULL is the same as no value. DuckDB allows a comma
+# behind the last entry of a list.
 statement ok
 CREATE EXTERNAL MODEL quoted_model WITH (
   provider = "openai", model = "gpt-5.6-luna", location = NULL, credential = null,
-  options = $${"max_input_tokens":1000}$$, capabilities = E'completion\x2Cjson_schema'
+  options = $${"max_input_tokens":1000}$$, capabilities = E'completion\x2Cjson_schema',
 );
 
 statement ok
@@ -1921,6 +1922,11 @@ statement error
 CREATE EXTERNAL MODEL IF NOT EXISTS quoted_model WITH (provider = 'openai', model = 'other');
 ----
 does not support IF NOT EXISTS. Use CREATE OR REPLACE EXTERNAL MODEL
+
+statement error
+CREATE EXTERNAL MODEL no_model WITH (provider = 'openai',, model = 'other');
+----
+Expected an external model option
 
 statement error
 DROP EXTERNAL MODEL IF EXISTS quoted_model;
