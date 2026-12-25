@@ -46,7 +46,8 @@ SET duckdb_ai_allowed_hosts = 'ai-gateway.internal,api.openai.com';
 ```
 
 Allowlist entries match URL hosts. Entries may be hostnames, `host:port`, full
-URLs, `*.example.com`, or `*`.
+URLs, `*.example.com`, or `*`. An entry with a port allows only that port, and an
+entry without one allows every port.
 
 The allowlist check runs before the HTTP request, including for usage-log
 endpoints.
