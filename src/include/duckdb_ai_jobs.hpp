@@ -52,7 +52,7 @@ CREATE MACRO ai_batch_status() AS TABLE
          config_hash, updated_at
   FROM main.ai_batch_jobs;
 CREATE MACRO ai_batch_retry(p_key) AS TABLE
-  SELECT j.model, j.task, list(item ORDER BY item.custom_id) AS inputs
+  SELECT j.model, j.task, list(item ORDER BY item.custom_id ASC) AS inputs
   FROM main.ai_batch_jobs j, unnest(j.inputs) AS staged(item)
   WHERE j.job_key = p_key AND item.custom_id IN
     (SELECT custom_id FROM ai_batch_results(p_key) WHERE error IS NOT NULL)

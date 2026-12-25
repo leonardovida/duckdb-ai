@@ -164,7 +164,7 @@ SELECT case_id,input,frequency,failures,labeled,last_seen_ns,example.trace_id AS
        coalesce(example.conversation_hash, 'trace:' || example.trace_id) AS group_id
 FROM questions
 WHERE strategy != 'failures' OR failures > 0
-ORDER BY CASE strategy WHEN 'common' THEN frequency WHEN 'failures' THEN failures ELSE 0 END DESC, case_id
+ORDER BY CASE strategy WHEN 'common' THEN frequency WHEN 'failures' THEN failures ELSE 0 END DESC, case_id ASC
 LIMIT CASE WHEN sample_size BETWEEN 1 AND 10000 AND sample_size=trunc(sample_size) AND strategy IN ('common','failures','uniform')
             AND since_ns >= 0 AND until_ns > since_ns AND trim(p_tenant)!='' AND trim(p_workflow)!=''
       THEN sample_size ELSE error('Expected tenant, workflow, valid time range, size 1 to 10000 and common, failures or uniform') END;
