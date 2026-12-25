@@ -84,6 +84,26 @@ FROM ai_chat_stream([{text: 'Hi'}]);
 ----
 <REGEX>:.*ai_chat_stream expects a list of messages.*
 
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM ai_chat_start([{role: 'user', content: 'Hi'}]));
+----
+chat_id	VARCHAR
+
+query II
+SELECT column_name, column_type FROM (DESCRIBE FROM ai_chat_read('id', position := 3));
+----
+text	VARCHAR
+position	BIGINT
+finished	BOOLEAN
+error	VARCHAR
+provider	VARCHAR
+model	VARCHAR
+
+statement error
+FROM ai_chat_read('id');
+----
+<REGEX>:.*no answer with this chat_id.*
+
 query I
 SELECT count(*) FROM ai_chat_stream(NULL);
 ----

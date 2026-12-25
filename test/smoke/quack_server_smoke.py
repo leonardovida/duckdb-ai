@@ -242,6 +242,14 @@ def check_tenants(duckdb):
             assert not rows(jobs, "globex")
             assert rows("SELECT count(value)::INTEGER AS n FROM srv.out;", "acme", connect=False) == [{"n": 3}]
 
+            # An answer is read with statements of their own, here from another client.
+            chat = rows("FROM ai_chat_start([{role: 'user', content: 'hello'}]);", "acme")[0]["chat_id"]
+            read = f"SELECT text, finished FROM ai_chat_read('{chat}');"
+            while not (answer := rows(read, "acme"))[0]["finished"]:
+                pass
+            assert answer == [{"text": "served remotely", "finished": True}], answer
+            fails("no answer with this chat_id", read, TENANTS["globex"])
+
             # The token that every server prints is no way in, because a client can start a server too.
             for token in (TOKEN, "token-of-acme"):
                 fails("Authentication failed", "SELECT 1;", token)
@@ -249,7 +257,7 @@ def check_tenants(duckdb):
             fails("Authentication failed", "SELECT 1;", TENANTS["acme"])
     finally:
         provider.close()
-    return 6
+    return 7
 
 
 def check_local_guards(duckdb):

@@ -167,8 +167,10 @@ provider.
 - Do not add `WHERE`, `ORDER BY` or a join. DuckDB then collects the pieces.
 - Clients that use the C API with `duckdb_fetch_chunk` need
   `SET streaming_buffer_size = '1 byte'` on the connection.
-- Through a [Quack server](../quack-server.md) or the DuckDB shell, the pieces
-  arrive together at the end. Stream only where DuckDB runs in your process.
+- Through a [Quack server](../quack-server.md#show-an-answer-while-it-is-written) or
+  the DuckDB shell, the pieces arrive together at the end. Use `ai_chat_start` and
+  `ai_chat_read` there. They also help when each request of the browser is a
+  separate call to your backend.
 - The fallback works until the first piece. After that, an error ends the stream,
   because the customer has already seen the beginning.
 

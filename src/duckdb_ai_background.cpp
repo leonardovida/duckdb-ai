@@ -1,4 +1,5 @@
-// Keeps track of work that does not depend on the client that started it: jobs of ai_enrich.
+// Keeps track of work that does not depend on the client that started it: jobs of ai_enrich and answers of
+// ai_chat_start.
 
 #include "duckdb_ai_background.hpp"
 

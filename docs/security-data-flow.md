@@ -85,7 +85,7 @@ connection.
 | Function family | Data sent |
 | --- | --- |
 | `ai_complete`, `ai_try_complete`, `ai_complete_json`, `ai_rerank`, task wrappers, aggregates, and SQL assistant functions | Prompt text, configured system prompt, model name, response-format hints, and provider options needed by the selected provider API. |
-| `ai_chat`, `ai_chat_stream` | Every message in the list, with its role, and the system prompt. Other fields of the message are not sent. |
+| `ai_chat`, `ai_chat_stream`, `ai_chat_start` | Every message in the list, with its role, and the system prompt. Other fields of the message are not sent. |
 | Any of these with `fallback` | The same data goes to each model in the list until one answers. |
 | `ai_complete_record`, `ai_extract_record`, `ai_complete_json` | Prompt or row text plus the supplied JSON Schema. |
 | `ai_decide`, `ai_jev`, and `ai_classify`/`ai_filter` with `typesafe` | Row text in `input`, `state` or the question record, plus labels, descriptions and instructions. TypeSafe batches up to 32 rows per request. Other providers receive one row by default. With `pack_rows := true`, every question shares the input records. Never pack across tenants or security boundaries. |
