@@ -126,6 +126,12 @@ def check_schemas(mock, run):
     # A gateway passes the schema on to Claude.
     body = ask("openrouter", json_call(record), model="anthropic/claude-sonnet-5-6")[1]
     assert "maxItems" not in json.dumps(body["response_format"]).replace("maxItems: 3", ""), body
+    # Bedrock serves GPT-5 and later with OpenAI's rules.
+    for schema, strict in ((record, True), (optional, False)):
+        mock.rule = lambda body: broken_rule("openai", body)
+        body = ask("bedrock", json_call(schema), model="openai.gpt-5.6-luna")[1]
+        assert body["response_format"]["json_schema"]["strict"] is strict, body
+    mock.rule = None
     # An object that a reference combines with other schemas has to allow their properties.
     base = {"type": "object", "properties": {"a": {"const": "x"}}, "required": ["a"]}
     named = {"properties": {"name": {"type": "string"}}, "required": ["name"]}
@@ -347,13 +353,41 @@ def main(duckdb):
         ("openai", "/v1?key=a/", "/v1/chat/completions?key=a/", "/v1/embeddings?key=a/"),
         ("openai", "/v1/chat/completions", "/v1/chat/completions", "/v1/embeddings"),
         ("openai", "/v1/embeddings/", "/v1/chat/completions", "/v1/embeddings"),
+        (
+            "bedrock",
+            "/bedrock-runtime.r.amazonaws.com",
+            "/bedrock-runtime.r.amazonaws.com/openai/v1/chat/completions",
+            None,
+        ),
+        ("bedrock", "/bedrock-mantle.r.api.aws", "/bedrock-mantle.r.api.aws/v1/chat/completions", None),
     ]:
         for query, path in (("ai_complete('hi')", chat_path), ("ai_embed('2')[1]::VARCHAR", embedding_path)):
             if path:
                 rows = run(f"SELECT {query} AS r;", provider, root + base_url)
                 assert rows[0]["r"] in ("ok", "2.0") and mock.paths == [path], (provider, base_url, rows, mock.paths)
+    # AWS answers a model on the wrong path with "isn't supported on this route".
+    for model, path in (
+        ("openai.gpt-5.6-luna", "/openai/v1"),
+        ("openai.gpt-6-astra", "/openai/v1"),
+        ("xai.grok-4.6", "/openai/v1"),
+        ("google.gemma-4-31b", "/openai/v1"),
+        ("google.gemma-3-12b-it", "/v1"),
+        ("openai.gpt-oss-120b", "/v1"),
+        ("openai.gpt-oss-safeguard-20b", "/v1"),
+        ("zai.glm-5", "/v1"),
+    ):
+        for host, base_url, expected in (
+            ("bedrock-mantle.r.api.aws", "", path),
+            ("bedrock-mantle.r.api.aws", "/openai/v1", "/openai/v1"),
+            ("bedrock-runtime.r.amazonaws.com", "", "/openai/v1"),
+            ("gateway", "/v1", "/v1"),
+        ):
+            run(f"SELECT ai_complete('hi', model := '{model}') AS r;", "bedrock", f"{root}/{host}{base_url}")
+            assert mock.paths == [f"/{host}{expected}/chat/completions"], (model, base_url, mock.paths)
     for provider, base_url, expected in [
         ("groq", "https://api.groq.com", "https://api.groq.com/openai/v1"),
+        ("bedrock", "us-east-1", "https://bedrock-mantle.us-east-1.api.aws/v1"),
+        ("bedrock", "https://bedrock-runtime.r.amazonaws.com/v1", "https://bedrock-runtime.r.amazonaws.com/openai/v1"),
         ("cerebras", "https://api.cerebras.ai/", "https://api.cerebras.ai/v1"),
         ("gemini", "https://generativelanguage.googleapis.com/v1beta", None),
         ("openai", "https://gateway.example.com", "https://gateway.example.com"),

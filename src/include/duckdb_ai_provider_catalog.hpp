@@ -37,6 +37,9 @@ std::string GetEnv(const std::string &name);
 ProviderConfig ProviderDefaults(const std::string &provider_input);
 //! Turn a host, region, account or gateway URL into the base URL the provider's API expects.
 std::string NormalizeBaseUrlForProvider(const std::string &provider, const std::string &base_url);
+//! The bedrock-mantle endpoint serves GPT-5 and later, Grok and Gemma 4 only under /openai/v1, and other models only
+//! under /v1.
+std::string BedrockModelBaseUrl(const std::string &base_url, const std::string &model);
 
 //! Resolve one field from the environment, then the catalog default.
 std::string ResolveBaseUrl(const ProviderConfig &config);

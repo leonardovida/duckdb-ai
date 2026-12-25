@@ -75,6 +75,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - DeepSeek, MiMo, MiniMax, SiliconFlow and Z.ai get `response_schema` in the system prompt. Their APIs have no parameter for it, so `ai_complete()` and `ai_score()` failed or ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 - `temperature` is left out of requests to OpenAI's reasoning models, such as the default `gpt-5.6-luna`, which reject it. Calls with `temperature` failed with HTTP 400. With `request_options := '{"reasoning_effort":"none"}'` it is sent. Azure, Bedrock and `openai_compatible` follow the same rule. [#207](https://github.com/leonardovida/duckdb-ai/pull/207)
 - `openai_compatible` and Bedrock send `max_tokens` as `max_completion_tokens` to OpenAI's reasoning models, which only accept that name. [#207](https://github.com/leonardovida/duckdb-ai/pull/207)
+- GPT-5 and later, Grok and Gemma 4 work on Amazon Bedrock. AWS serves them under `/openai/v1` and rejected the requests, which always went to `/v1`. [#208](https://github.com/leonardovida/duckdb-ai/pull/208)
+- A `BASE_URL` with Bedrock's `bedrock-runtime` endpoint works, as in `https://bedrock-runtime.us-east-1.amazonaws.com`. The path of its OpenAI-compatible API was missing. [#208](https://github.com/leonardovida/duckdb-ai/pull/208)
+- `response_schema` with an optional property works with GPT-5 and later on Bedrock. They follow the rules of OpenAI. [#208](https://github.com/leonardovida/duckdb-ai/pull/208)
 - `response_schema` works on llama.cpp servers from before December 2026, which ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 - `max_tokens` and `temperature` work with GPT-5 and GPT-6 deployments on Azure, which answered them with HTTP 400. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 

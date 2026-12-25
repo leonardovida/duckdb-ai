@@ -47,9 +47,15 @@ SchemaRules RulesFor(const std::string &provider, const std::string &model) {
 	auto is_one_of = [&](std::initializer_list<const char *> names) {
 		return std::find(names.begin(), names.end(), provider) != names.end();
 	};
+	auto name = LowerAscii(model);
+	auto has_name = [&](const char *part) {
+		return name.find(part) != std::string::npos;
+	};
 	// Gateways pass the schema on, so the rules of Claude depend on the model.
-	auto claude = provider == "anthropic" || LowerAscii(model).find("claude-") != std::string::npos;
-	if (claude || provider == "bedrock") {
+	auto claude = provider == "anthropic" || has_name("claude-");
+	// Bedrock has models of OpenAI's own API next to the open gpt-oss.
+	auto bedrock_gpt = provider == "bedrock" && has_name("openai.gpt-") && !has_name("gpt-oss");
+	if (claude || (provider == "bedrock" && !bedrock_gpt)) {
 		rules.closed_objects = true;
 		rules.one_item = true;
 		rules.formats = {"date-time", "time", "date", "duration", "email", "hostname", "uri", "ipv4", "ipv6", "uuid"};
@@ -59,8 +65,8 @@ SchemaRules RulesFor(const std::string &provider, const std::string &model) {
 		if (provider == "bedrock") {
 			add_limits({"minLength", "maxLength"});
 		}
-	} else if (is_one_of({"openai", "azure", "groq", "openrouter", "vercel", "snowflake", "huggingface",
-	                      "openai_compatible"})) {
+	} else if (bedrock_gpt || is_one_of({"openai", "azure", "groq", "openrouter", "vercel", "snowflake", "huggingface",
+	                                     "openai_compatible"})) {
 		rules.closed_objects = true;
 		rules.openai_strict = true;
 		add_rare_limits();

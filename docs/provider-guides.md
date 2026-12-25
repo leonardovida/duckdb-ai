@@ -1451,7 +1451,8 @@ Embeddings are not configured for this provider.
 
 Bedrock's OpenAI-compatible endpoint is regional. Set either a full base URL or
 a region; the extension derives `https://bedrock-mantle.<region>.api.aws/v1`
-from the region.
+from the region. AWS serves GPT-5 and later, Grok and Gemma 4 under `/openai/v1`
+of the same host, so the extension uses that path for these models.
 
 ```sh
 export AWS_BEARER_TOKEN_BEDROCK='...'
@@ -1472,6 +1473,16 @@ SELECT ai_complete(
     'Summarize why governed enterprise inference matters.',
     secret := 'bedrock_ai'
 ) AS answer;
+```
+
+AWS recommends its `bedrock-runtime` endpoint for new applications. Set it as the
+base URL, and use the model ID that the
+[model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-cards.html)
+lists for this endpoint. It can differ from the ID for `bedrock-mantle`:
+
+```sh
+export BEDROCK_BASE_URL='https://bedrock-runtime.us-east-1.amazonaws.com'
+export BEDROCK_MODEL='us.openai.gpt-5.6-luna'
 ```
 
 Aliases `bedrock`, `aws_bedrock`, `amazon_bedrock`, and `bedrock_mantle`

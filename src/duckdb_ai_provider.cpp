@@ -2718,7 +2718,8 @@ std::string RequestEndpointPath(const ProviderConfig &config, const std::string 
 	if (config.protocol == "anthropic_messages") {
 		return base_url + "/messages";
 	}
-	return OpenAIBaseUrl(base_url) + "/chat/completions";
+	auto base = config.provider == "bedrock" ? BedrockModelBaseUrl(base_url, config.model) : base_url;
+	return OpenAIBaseUrl(base) + "/chat/completions";
 }
 
 //! Where to send a request. A query in the base URL, such as "?api-version=...", stays at the end.
