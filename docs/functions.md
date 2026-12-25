@@ -882,6 +882,11 @@ constraints. Encountered unresolved or external references fail validation.
 Non-progressing reference cycles and more than 128 active references also fail;
 nullable unions keep accepting JSON null. References do not fetch remote schemas.
 
+The JSON can be in a code fence or between sentences. Mistakes that leave no
+doubt about the value are corrected: a backslash before punctuation, as in
+`first\_name`, a line break inside a string, a comma after the last entry and
+comments. Any other reply that is not valid JSON is an error.
+
 Example:
 
 ```sql
@@ -928,7 +933,8 @@ and returns a typed `STRUCT` projected from the top-level object properties in
 type. Fields follow the order of the schema properties. Local `$ref`/`$defs`
 are followed and an `anyOf`/`oneOf` with one non-null branch maps like that
 branch, so pydantic-generated schemas work. A property with several types
-becomes `VARCHAR`. JSON inside a code fence or after a sentence is accepted.
+becomes `VARCHAR`. JSON inside a code fence or after a sentence is accepted, with
+the [same corrections](#ai_complete_jsonprompt-model-provider) as in `ai_complete_json()`.
 References with array indices retain their existing projection types while
 their constraints are validated.
 
@@ -1525,8 +1531,8 @@ and a last row with the `error`.
 #### `ai_sql(question[, schema_context[, model[, provider]]])`
 
 Description: Calls a completion model to generate one DuckDB `SELECT` statement,
-strips common markdown code fences, and rejects output that is not one read-only
-`SELECT`. When `schema_context` is omitted, the function builds local catalog
+strips common markdown code fences and escapes such as `first\_name`, and rejects
+output that is not one read-only `SELECT`. When `schema_context` is omitted, the function builds local catalog
 context from `ai_schema_prompt()`. With `fix_attempts := N` (0 to 5, default 0),
 the function verifies the generated SQL binds against the current catalog and,
 when it does not, feeds the bind error back to the model for up to `N`

@@ -2828,17 +2828,76 @@ size_t JsonValueEnd(const std::string &text, size_t start) {
 	return std::string::npos;
 }
 
+//! Returns JSON from a model reply without the mistakes that leave no doubt about its value: a backslash before
+//! punctuation as in Markdown ("first\_name"), a line break inside a string, a comma after the last entry and comments.
+//! Returns an empty string for any other invalid escape: "\d" is common in regular expressions and "\U" in file paths.
+std::string CorrectJson(const std::string &json) {
+	const std::string valid_escapes = "\"\\/bfnrtu";
+	const std::string markdown_escapes = "_*#~'`$&<>!|+-%";
+	std::string result;
+	bool in_string = false;
+	for (size_t i = 0; i < json.size(); i++) {
+		auto c = json[i];
+		const auto next = i + 1 < json.size() ? json[i + 1] : '\0';
+		if (in_string && c == '\\') {
+			if (valid_escapes.find(next) != std::string::npos) {
+				result += c;
+			} else if (markdown_escapes.find(next) == std::string::npos) {
+				return "";
+			}
+			result += next;
+			i++;
+		} else if (in_string || c == '"') {
+			if (c == '"') {
+				in_string = !in_string;
+			}
+			result += static_cast<unsigned char>(c) < 0x20 ? JsonEscapeSqlText(std::string(1, c)) : std::string(1, c);
+		} else if (c == '/' && (next == '/' || next == '*')) {
+			auto end = next == '/' ? json.find('\n', i) : json.find("*/", i + 2);
+			if (end == std::string::npos) {
+				break;
+			}
+			i = next == '/' ? end - 1 : end + 1;
+			// "1/* one */2" is not 12.
+			result += ' ';
+		} else if (c != '\\' || (next != '{' && next != '}' && next != '[' && next != ']')) {
+			if (c == '}' || c == ']') {
+				auto last = result.find_last_not_of(" \t\r\n");
+				if (last != std::string::npos && result[last] == ',') {
+					result.erase(last);
+				}
+			}
+			result += c;
+		}
+	}
+	return result;
+}
+
+//! Returns whether the text is JSON, with corrections where it needs them.
+bool AcceptJson(std::string &json) {
+	std::string error;
+	if (duckdb_ai::ValidateJsonDocument(json, error)) {
+		return true;
+	}
+	auto corrected = CorrectJson(json);
+	if (!duckdb_ai::ValidateJsonDocument(corrected, error)) {
+		return false;
+	}
+	json = std::move(corrected);
+	return true;
+}
+
 // Finds the JSON value in a reply. Models often wrap it in a ```json fence or put a sentence before or after it.
 std::string JsonPayloadFromReply(const std::string &output) {
 	auto text = TrimJsonWhitespace(StripMarkdownJsonFence(output));
-	std::string error;
-	if (text.empty() || ((text[0] == '{' || text[0] == '[') && duckdb_ai::ValidateJsonDocument(text, error))) {
+	if (text.empty() || ((text[0] == '{' || text[0] == '[') && AcceptJson(text))) {
 		return text;
 	}
 	auto fence = text[0] == '{' || text[0] == '[' ? std::string::npos : text.find("```");
 	if (fence != std::string::npos) {
 		auto fenced = StripMarkdownJsonFence(text.substr(fence));
 		if (!fenced.empty() && (fenced[0] == '{' || fenced[0] == '[')) {
+			AcceptJson(fenced);
 			return fenced;
 		}
 	}
@@ -2852,7 +2911,7 @@ std::string JsonPayloadFromReply(const std::string &output) {
 			return text;
 		}
 		auto candidate = text.substr(open, end - open);
-		if (duckdb_ai::ValidateJsonDocument(candidate, error)) {
+		if (AcceptJson(candidate)) {
 			auto kind = candidate[0] == '{' ? 0 : 1;
 			found[kind] = std::move(candidate);
 			matches[kind]++;
@@ -3628,7 +3687,7 @@ std::string BuildScorePrompt(const std::string &input, const std::string &criter
 bool ParseStructuredScore(const std::string &input, double &score) {
 	std::vector<duckdb_ai::JsonExtractedValue> fields;
 	std::string error;
-	if (!duckdb_ai::ExtractJsonObjectFields(StripMarkdownJsonFence(input), {"score"}, fields, error) ||
+	if (!duckdb_ai::ExtractJsonObjectFields(JsonPayloadFromReply(input), {"score"}, fields, error) ||
 	    fields.size() != 1 || fields[0].kind != duckdb_ai::JsonExtractedKind::NUMBER ||
 	    !std::isfinite(fields[0].number_value) || fields[0].number_value < 0 || fields[0].number_value > 1) {
 		return false;
@@ -6042,58 +6101,118 @@ std::string DollarQuoteTag(const std::string &sql, size_t start) {
 	return sql.substr(start, end - start + 1);
 }
 
+//! Returns the position after the string, quoted name or comment that starts at the position. Without one, returns the
+//! position itself. One that is not closed ends with the text.
+size_t SkipQuotedSql(const std::string &sql, size_t start) {
+	auto i = start;
+	auto c = sql[i];
+	if (c == '\'' || c == '"') {
+		// In E'it\'s', a backslash escapes the quote.
+		const bool escapes = c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') &&
+		                     (i == 1 || !(StringUtil::CharacterIsAlphaNumeric(sql[i - 2]) || sql[i - 2] == '_'));
+		for (i++; i < sql.size(); i++) {
+			if (escapes && sql[i] == '\\') {
+				i++;
+			} else if (sql[i] == c) {
+				if (i + 1 >= sql.size() || sql[i + 1] != c) {
+					return i + 1;
+				}
+				i++;
+			}
+		}
+		return sql.size();
+	}
+	if (c == '$') {
+		auto tag = DollarQuoteTag(sql, i);
+		if (tag.empty()) {
+			return start;
+		}
+		auto close = sql.find(tag, i + tag.size());
+		return close == std::string::npos ? sql.size() : close + tag.size();
+	}
+	if (sql.compare(i, 2, "--") == 0) {
+		return MinValue(sql.find('\n', i), sql.size());
+	}
+	if (sql.compare(i, 2, "/*") == 0) {
+		// Comments nest.
+		idx_t depth = 1;
+		for (i += 2; i < sql.size(); i++) {
+			if (sql.compare(i, 2, "/*") == 0) {
+				depth++;
+				i++;
+			} else if (sql.compare(i, 2, "*/") == 0) {
+				i++;
+				if (--depth == 0) {
+					return i + 1;
+				}
+			}
+		}
+		return sql.size();
+	}
+	return start;
+}
+
 //! Returns the position of the first ';' outside quotes and comments, or npos.
 size_t FirstStatementEnd(const std::string &sql) {
 	for (size_t i = 0; i < sql.size(); i++) {
-		auto c = sql[i];
-		if (c == '\'' || c == '"') {
-			// In E'it\'s', a backslash escapes the quote.
-			const bool escapes = c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') &&
-			                     (i == 1 || !(StringUtil::CharacterIsAlphaNumeric(sql[i - 2]) || sql[i - 2] == '_'));
-			for (i++; i < sql.size(); i++) {
-				if (escapes && sql[i] == '\\') {
-					i++;
-				} else if (sql[i] == c) {
-					if (i + 1 >= sql.size() || sql[i + 1] != c) {
-						break;
-					}
-					i++;
-				}
-			}
-		} else if (c == '$') {
-			auto tag = DollarQuoteTag(sql, i);
-			if (tag.empty()) {
-				continue;
-			}
-			auto close = sql.find(tag, i + tag.size());
-			if (close == std::string::npos) {
-				return std::string::npos;
-			}
-			i = close + tag.size() - 1;
-		} else if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-') {
-			i = sql.find('\n', i);
-			if (i == std::string::npos) {
-				return std::string::npos;
-			}
-		} else if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*') {
-			// Comments nest.
-			idx_t depth = 1;
-			for (i += 2; i < sql.size(); i++) {
-				if (sql.compare(i, 2, "/*") == 0) {
-					depth++;
-					i++;
-				} else if (sql.compare(i, 2, "*/") == 0) {
-					i++;
-					if (--depth == 0) {
-						break;
-					}
-				}
-			}
-		} else if (c == ';') {
+		auto end = SkipQuotedSql(sql, i);
+		if (end > i) {
+			i = end - 1;
+		} else if (sql[i] == ';') {
 			return i;
 		}
 	}
 	return std::string::npos;
+}
+
+//! Returns SQL without the backslashes that some models write before punctuation, as in Markdown: "first\_name" or
+//! "COUNT(\*)". Outside strings, DuckDB has no use for a backslash. In a string, a pattern such as '\d' or '\*' can
+//! need it, so only "\_" changes there, unless the query names the backslash as its ESCAPE character. Returns the text
+//! between two positions of the query, which can be one line of it.
+std::string UnescapeSql(const std::string &sql, size_t start, size_t end) {
+	const std::string punctuation = "_*'\"`#~$&<>=!|+-%.,;:()[]{}/";
+	const std::string quoted_punctuation = StringUtil::Contains(LowerAscii(sql), "escape") ? "" : "_";
+	std::string result;
+	std::vector<size_t> unescaped;
+	size_t quoted_end = 0;
+	char escaped_quote = 0;
+	for (size_t i = 0; i < end; i++) {
+		if (i >= quoted_end) {
+			quoted_end = SkipQuotedSql(sql, i);
+			escaped_quote = 0;
+		}
+		if (i >= start && sql[i] == '\\' && i + 1 < end) {
+			auto next = sql[i + 1];
+			if (next == '\\') {
+				// The two in a pattern such as '\\_' stand for one backslash.
+				result += sql[i++];
+			} else if (i >= quoted_end && punctuation.find(next) != std::string::npos) {
+				// In \'\d+\', the string starts and ends with an escaped quote.
+				quoted_end = SkipQuotedSql(sql, ++i);
+				escaped_quote = next;
+				unescaped.push_back(result.size());
+			} else if (i < quoted_end &&
+			           (next == escaped_quote || quoted_punctuation.find(next) != std::string::npos)) {
+				i++;
+			}
+		}
+		result += sql[i];
+	}
+	// Where strings start can be clear only now, as in \$\$a\*b\$\$. A changed pattern would find other rows.
+	quoted_end = 0;
+	size_t quoted_start = 0;
+	for (auto position : unescaped) {
+		while (quoted_end <= position) {
+			quoted_start = quoted_end;
+			quoted_end = MaxValue(SkipQuotedSql(result, quoted_start), quoted_start + 1);
+		}
+		auto quote = result[quoted_start];
+		if (position > quoted_start && quote != '-' && quote != '/' && quote != result[position] &&
+		    quoted_punctuation.find(result[position]) == std::string::npos) {
+			return sql.substr(start, end - start);
+		}
+	}
+	return result.substr(start);
 }
 
 std::string FirstStatement(const std::string &sql) {
@@ -6206,7 +6325,7 @@ std::string StatementBeforeProse(std::string text, size_t &error_position) {
 //! Finds the query in a model reply: a fenced block, otherwise the text after a "SQL:" label or a line of prose. Text
 //! after the first statement, such as an explanation, is dropped. A statement that is not a query is returned whole, so
 //! that the caller rejects it: the last lines of a DELETE can also be a valid query.
-std::string ExtractGeneratedSql(const std::string &input) {
+std::string FindGeneratedSql(const std::string &input) {
 	auto output = FindSqlBlock(input);
 	auto colon = output.find(':');
 	if (colon != std::string::npos && colon <= 12) {
@@ -6254,6 +6373,18 @@ std::string ExtractGeneratedSql(const std::string &input) {
 		}
 	}
 	return FirstStatement(output);
+}
+
+//! Finds the query in a model reply, also when it only parses without the backslashes of Markdown.
+std::string ExtractGeneratedSql(const std::string &input) {
+	auto sql = FindGeneratedSql(input);
+	if (StringUtil::Contains(sql, "\\") && ParseStatementType(sql) == StatementType::INVALID_STATEMENT) {
+		auto unescaped = FindGeneratedSql(UnescapeSql(sql, 0, sql.size()));
+		if (ParseStatementType(unescaped) != StatementType::INVALID_STATEMENT) {
+			return unescaped;
+		}
+	}
+	return sql;
 }
 
 std::string BuildPromptSqlSystemPrompt(const std::string &schema_context) {
@@ -8130,25 +8261,18 @@ std::string BuildPromptFixLinePrompt(const std::string &sql, const std::string &
 	return prompt;
 }
 
-std::string ReplaceSqlLine(const std::string &sql, idx_t one_based_line_number, const std::string &replacement) {
-	std::string output;
-	idx_t current_line = 1;
-	size_t line_start = 0;
-	while (line_start <= sql.size()) {
-		auto line_end = sql.find('\n', line_start);
-		auto has_newline = line_end != std::string::npos;
-		auto line = sql.substr(line_start, has_newline ? line_end - line_start : std::string::npos);
-		if (!output.empty()) {
-			output += '\n';
-		}
-		output += current_line == one_based_line_number ? replacement : line;
-		if (!has_newline) {
-			break;
-		}
-		line_start = line_end + 1;
-		current_line++;
+//! Returns the position where a line of the query starts.
+size_t SqlLineStart(const std::string &sql, idx_t one_based_line_number) {
+	size_t start = 0;
+	for (idx_t line = 1; line < one_based_line_number; line++) {
+		start = sql.find('\n', start) + 1;
 	}
-	return output;
+	return start;
+}
+
+std::string ReplaceSqlLine(std::string sql, idx_t one_based_line_number, const std::string &replacement) {
+	auto start = SqlLineStart(sql, one_based_line_number);
+	return sql.replace(start, MinValue(sql.find('\n', start), sql.size()) - start, replacement);
 }
 
 std::string GeneratePromptFixupSql(const std::string &sql, const std::string &schema_context,
@@ -8810,6 +8934,11 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 				if (replacement.empty()) {
 					// The query without this line can be valid too, for example without its WHERE clause.
 					throw InvalidInputException("ai_fix_sql expected a corrected SQL line, got: %s", response.text);
+				}
+				auto query = ReplaceSqlLine(bind_data.sql, line_number, replacement);
+				if (!ValidateReadOnlySql(query, other_error)) {
+					auto start = SqlLineStart(query, line_number);
+					replacement = UnescapeSql(query, start, start + replacement.size());
 				}
 				if (!ValidateReadOnlySql(ReplaceSqlLine(bind_data.sql, line_number, replacement), other_error)) {
 					throw InvalidInputException("AI corrected SQL line does not produce a single read-only SELECT "
