@@ -4,6 +4,7 @@
     python3 test/smoke/run_all.py                    # everything, like `make smoke`
     python3 test/smoke/run_all.py quickstart spend   # only these suites
     python3 test/smoke/run_all.py --list
+    python3 test/smoke/run_all.py --extension ai.duckdb_extension   # in the CLI of `pip install duckdb-cli`
 """
 
 import argparse
@@ -14,7 +15,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+import host_cli
+
 ROOT = Path(__file__).resolve().parents[2]
+DUCKDB = ROOT / "build/release/duckdb"
 LIBRARY = ROOT / "build/release/src" / ("libduckdb.dylib" if sys.platform == "darwin" else "libduckdb.so")
 
 # Slowest first, so a long suite never starts last. Each name is test/smoke/<name>_smoke.py.
@@ -83,14 +87,24 @@ LIBRARY_SUITES = {
 }
 # These assert on elapsed time, so they run alone after the others.
 TIMED_SUITES = {"execution_deadline", "failover", "fair_workers"}
+# Left out with --extension: these need libduckdb, assert on elapsed time or only test a release script.
+LOCAL_SUITES = {"enrich_jobs", "chat_reads", "fair_workers", "tenants", "extension_upload"} | TIMED_SUITES
 # Not part of the default run: it needs a separate sanitizer build.
 SEPARATE_SUITES = {"sanitizer"}
+# Each mock server looks up the name of 127.0.0.1 when it starts, which takes 35 seconds on GitHub's Macs.
+RUN_WITHOUT_LOOKUP = """
+import os, runpy, socket, sys
+socket.getfqdn = str
+del sys.argv[0]
+sys.path[0] = os.path.dirname(sys.argv[0])
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
 
 
-def run_suite(name):
-    command = [sys.executable, str(ROOT / f"test/smoke/{name}_smoke.py")]
-    if name in LIBRARY_SUITES:
-        command += ["--library", str(LIBRARY)]
+def run_suite(name, library):
+    command = [sys.executable, "-c", RUN_WITHOUT_LOOKUP, str(ROOT / f"test/smoke/{name}_smoke.py")]
+    if library and name in LIBRARY_SUITES:
+        command += ["--library", str(library)]
     # A coding agent's environment switches the DuckDB CLI to another output format.
     env = {**os.environ, "DUCKDB_AGENT_MODE": "0"}
     start = time.monotonic()
@@ -106,6 +120,7 @@ def main():
     parser.add_argument("--list", action="store_true", help="print the suite names and exit")
     default_jobs = max(2, min(6, (os.cpu_count() or 2) // 2))
     parser.add_argument("-j", "--jobs", type=int, default=default_jobs, help=f"parallel suites ({default_jobs})")
+    parser.add_argument("--extension", type=Path, help="test this extension file instead of the local build")
     args = parser.parse_args()
 
     on_disk = {path.name[: -len("_smoke.py")] for path in (ROOT / "test/smoke").glob("*_smoke.py")}
@@ -118,10 +133,15 @@ def main():
     unknown = set(args.suites) - set(SUITES)
     if unknown:
         parser.error(f"unknown suites: {', '.join(sorted(unknown))}. Use --list to see the names")
-    if not (ROOT / "build/release/duckdb").exists():
+    if args.extension:
+        host_cli.install(DUCKDB, args.extension)
+    elif not DUCKDB.exists():
         parser.error("build/release/duckdb does not exist; run `GEN=ninja make release` first")
 
     selected = [name for name in SUITES if not args.suites or name in args.suites]
+    if args.extension:
+        selected = [name for name in selected if name not in LOCAL_SUITES]
+    library = None if args.extension else LIBRARY
     failures = []
     start = time.monotonic()
 
@@ -132,11 +152,12 @@ def main():
             print(output.rstrip(), flush=True)
 
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for future in as_completed([pool.submit(run_suite, name) for name in selected if name not in TIMED_SUITES]):
+        parallel = [name for name in selected if name not in TIMED_SUITES]
+        for future in as_completed([pool.submit(run_suite, name, library) for name in parallel]):
             report(*future.result())
     for name in selected:
         if name in TIMED_SUITES:
-            report(*run_suite(name))
+            report(*run_suite(name, library))
     print(f"{len(selected) - len(failures)} of {len(selected)} smoke suites passed in {time.monotonic() - start:.0f}s")
     if failures:
         print(f"Rerun the failures: python3 test/smoke/run_all.py {' '.join(sorted(failures))}")

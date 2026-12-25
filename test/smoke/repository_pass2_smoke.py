@@ -230,6 +230,10 @@ SET duckdb_ai_timeout_seconds = 5;
                     time.sleep(0.5)
                     assert process.poll() is None, "second request did not wait for its token window"
                     assert len(Provider.requests) - requests_before == 1, "system/schema tokens were not reserved"
+                    if os.name == "nt":
+                        # Windows cannot send Ctrl-C to one process, so only the wait is tested there.
+                        checks += 1
+                        continue
                     process.send_signal(signal.SIGINT)
                     process.wait(timeout=5)
                     error = process.stderr.read()

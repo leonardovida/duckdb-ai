@@ -6,9 +6,10 @@
 # SQL is executed by the mock smoke suite. The function reference is included
 # because docs_coverage_smoke.py checks it against the registered functions.
 # The chaining cookbook is included because chaining_smoke.py runs its SQL.
-# macOS/Windows and owned-code sanitizers run on every change; the full
-# distribution matrix remains manual. The quickstart smoke runs the README,
-# introductory guides and the homepage SQL against a local provider.
+# The macOS and Windows builds, their smokes and owned-code sanitizers run on
+# every change; the full distribution matrix remains manual. The quickstart
+# smoke runs the README, introductory guides and the homepage SQL against a
+# local provider.
 #
 name: CI
 
@@ -239,14 +240,50 @@ jobs:
       duckdb_version: v2.0.1
       ci_tools_version: v2.0-cyanoptera
       extension_name: ai
-      reduced_ci_mode: 'enabled'
+      # The reduced mode has no macOS. The list below leaves macOS and Windows.
+      reduced_ci_mode: 'disabled'
       exclude_archs: 'linux_amd64;linux_arm64;linux_amd64_musl;linux_arm64_musl;osx_amd64;windows_arm64;windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads'
       artifact_postfix: '-platform-check'
+
+  platform-smoke:
+    name: Smoke tests on ${{ matrix.platform }}
+    needs: platform-checks
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: osx_arm64
+            runner: macos-15
+          - platform: windows_amd64
+            runner: windows-2025
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: ai-v2.0.1-extension-${{ matrix.platform }}-platform-check
+          path: extension
+
+      - name: Run mock-provider smoke tests in the official CLI
+        shell: bash
+        run: |
+          python -m pip install duckdb-cli==2.0.1
+          python test/smoke/run_all.py --extension extension/ai.duckdb_extension
 
   repository-checks:
     name: Repository checks
     if: always()
-    needs: [format-check, tidy-check, build-test, platform-checks]
+    needs: [format-check, tidy-check, build-test, platform-checks, platform-smoke]
     runs-on: ubuntu-24.04
     steps:
       - name: Require every validation job to pass
