@@ -9,6 +9,7 @@ import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 LIMITS = {"dashscope": 10, "cohere": 96, "gemini": 100, "cloudflare": 100, "openai": 512}
@@ -285,6 +286,21 @@ def main(duckdb):
     assert row["value"] is None and "contained only reasoning" in row["error"], row
 
     check_schemas(mock, run)
+
+    # A port in an allowlist entry counts.
+    port = urlsplit(mock.url).port
+    allowed = ["127.0.0.1", "http://127.0.0.1", mock.url, f"example.com, 127.0.0.1:{port}/v1", "127.0.0.1:*"]
+    allowed += [f"*.0.0.1:{port}", f"*:{port}"]
+    blocked = ["127.0.0.1:1", "http://127.0.0.1:1/v1", "*.0.0.1:1", "*:1", "[::1]", f":{port}"]
+    mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+    query = "SELECT ai_try_complete('hi', allowed_hosts := '{}').error AS error;"
+    errors = [row["error"] for row in run("".join(map(query.format, allowed + blocked)), "openai")]
+    message = f'AI provider host "127.0.0.1:{port}" is not allowed by duckdb_ai_allowed_hosts'
+    assert errors == [None] * len(allowed) + [message] * len(blocked), errors
+    assert len(mock.requests) == len(allowed), mock.requests
+    for entry, sent in ((f"127.0.0.1:{port}", 1), ("127.0.0.1:1", 0)):
+        run("SELECT ai_try_complete('hi');", "openai", DUCKDB_AI_ALLOWED_HOSTS=entry)
+        assert len(mock.requests) == sent, entry
 
     # Each provider's documented maximum number of texts per embedding request.
     embed = "SELECT count(*) AS n FROM (SELECT i, ai_embed(i::VARCHAR) AS v FROM range({}) t(i)) WHERE v[1] = i;"

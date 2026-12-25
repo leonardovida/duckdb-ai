@@ -146,8 +146,9 @@ SELECT ai_complete(
 ```
 
 Allowlist entries match the URL host. Entries may be hostnames, `host:port`,
-full URLs, `*.example.com`, or `*`. The same control applies to outbound usage
-log endpoints.
+full URLs, `*.example.com`, or `*`. An entry with a port allows only that port,
+so `localhost:11434` keeps requests away from other services on the same
+machine. The same control applies to outbound usage log endpoints.
 
 ## Preview requests before calling providers
 

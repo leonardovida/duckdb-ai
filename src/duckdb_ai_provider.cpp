@@ -313,6 +313,13 @@ bool TryReadEnvDouble(const std::string &name, double &target, double min_value,
 	}
 }
 
+//! The part of a URL between the scheme and the path: a host and maybe a port.
+std::string UrlAuthority(const std::string &url) {
+	auto start = url.find("://") + 3;
+	auto end = url.find_first_of("/?#", start);
+	return url.substr(start, end == std::string::npos ? end : end - start);
+}
+
 std::string UrlHost(const std::string &url) {
 	auto scheme_end = url.find("://");
 	if (scheme_end == std::string::npos) {
@@ -328,10 +335,7 @@ std::string UrlHost(const std::string &url) {
 			throw InvalidInputException("AI provider URL contains prohibited characters");
 		}
 	}
-	auto host_start = scheme_end + 3;
-	auto path_start = url.find_first_of("/?#", host_start);
-	auto authority =
-	    url.substr(host_start, path_start == std::string::npos ? std::string::npos : path_start - host_start);
+	auto authority = UrlAuthority(url);
 	auto at_pos = authority.rfind('@');
 	if (at_pos != std::string::npos) {
 		throw InvalidInputException("AI provider URL must not include credentials");
@@ -361,60 +365,78 @@ std::string UrlHost(const std::string &url) {
 	return LowerAscii(host);
 }
 
-bool HostMatchesAllowedPattern(const std::string &host, const std::string &pattern) {
-	if (pattern.empty()) {
-		return false;
+//! The port that an authority names, without leading zeros. Empty when it names none.
+std::string AuthorityPort(const std::string &authority) {
+	auto separator = authority.rfind(':');
+	// The colons of an IPv6 address are inside brackets.
+	if (separator == std::string::npos || authority.find(']', separator) != std::string::npos) {
+		return "";
 	}
-	if (pattern == "*") {
-		return true;
-	}
-	if (pattern.size() > 2 && pattern[0] == '*' && pattern[1] == '.') {
-		auto suffix = pattern.substr(1);
-		return host.size() > suffix.size() && host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0;
-	}
-	return host == pattern;
+	auto port = authority.substr(separator + 1);
+	auto first_digit = port.find_first_not_of('0');
+	return first_digit == std::string::npos ? port.substr(0, 1) : port.substr(first_digit);
 }
 
-std::string NormalizeAllowedHostPattern(std::string token) {
-	token = LowerAscii(std::move(token));
-	if (token == "*" || (token.size() > 2 && token[0] == '*' && token[1] == '.')) {
-		return token;
+//! The port that a request to this URL uses.
+std::string UrlPort(const std::string &url) {
+	auto port = AuthorityPort(UrlAuthority(url));
+	if (!port.empty()) {
+		return port;
 	}
-	if (token.find("://") != std::string::npos) {
-		return UrlHost(token);
-	}
-	auto slash = token.find('/');
-	if (slash != std::string::npos) {
-		token = token.substr(0, slash);
-	}
-	if (!token.empty() && token.front() == '[') {
-		auto bracket_end = token.find(']');
-		if (bracket_end != std::string::npos) {
-			return token.substr(1, bracket_end - 1);
-		}
-	}
-	auto colon = token.find(':');
-	if (colon != std::string::npos && token.find(':', colon + 1) == std::string::npos) {
-		token = token.substr(0, colon);
-	}
-	return token;
+	return LowerAscii(url.substr(0, url.find("://"))) == "https" ? "443" : "80";
 }
 
-std::vector<std::string> SplitCommaList(const std::string &input) {
-	std::vector<std::string> values;
-	size_t pos = 0;
-	while (pos <= input.size()) {
-		auto comma = input.find(',', pos);
-		auto token = TrimAscii(input.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos));
-		if (!token.empty()) {
-			values.push_back(NormalizeAllowedHostPattern(std::move(token)));
+struct AllowedHost {
+	std::string host;
+	//! Empty when the entry allows every port.
+	std::string port;
+
+	bool Matches(const std::string &url_host, const std::string &url_port) const {
+		if (!port.empty() && port != url_port) {
+			return false;
 		}
-		if (comma == std::string::npos) {
-			break;
+		if (host == "*") {
+			return true;
 		}
-		pos = comma + 1;
+		if (host.size() > 2 && host[0] == '*' && host[1] == '.') {
+			auto suffix = host.substr(1);
+			return url_host.size() > suffix.size() && StringUtil::EndsWith(url_host, suffix);
+		}
+		return !host.empty() && url_host == host;
 	}
-	return values;
+};
+
+AllowedHost ParseAllowedHost(const std::string &entry) {
+	AllowedHost result;
+	auto is_url = entry.find("://") != std::string::npos;
+	auto authority = LowerAscii(is_url ? UrlAuthority(entry) : entry.substr(0, entry.find('/')));
+	if (is_url) {
+		result.host = UrlHost(entry);
+	} else if (StringUtil::StartsWith(authority, "[")) {
+		result.host = authority.substr(1, authority.find(']') - 1);
+	} else if (authority.find(':') != authority.rfind(':')) {
+		// An IPv6 address without brackets. None of its colons starts a port.
+		result.host = authority;
+		return result;
+	} else {
+		result.host = authority.substr(0, authority.find(':'));
+	}
+	auto port = AuthorityPort(authority);
+	if (port != "*") {
+		result.port = port;
+	}
+	return result;
+}
+
+std::vector<AllowedHost> ParseAllowedHosts(const std::string &input) {
+	std::vector<AllowedHost> result;
+	for (auto &entry : StringUtil::Split(input, ',')) {
+		auto trimmed = TrimAscii(entry);
+		if (!trimmed.empty()) {
+			result.push_back(ParseAllowedHost(trimmed));
+		}
+	}
+	return result;
 }
 
 std::string AllowedHosts(const CompletionOptions &options) {
@@ -424,18 +446,13 @@ std::string AllowedHosts(const CompletionOptions &options) {
 	return GetEnv("DUCKDB_AI_ALLOWED_HOSTS");
 }
 
-//! An empty list allows every host.
-bool HostAllowedByList(const std::string &host, const std::string &allowed_hosts) {
-	auto patterns = SplitCommaList(allowed_hosts);
-	if (patterns.empty()) {
-		return true;
-	}
-	for (auto &pattern : patterns) {
-		if (HostMatchesAllowedPattern(host, pattern)) {
-			return true;
-		}
-	}
-	return false;
+//! An empty list allows every URL.
+bool UrlAllowedByList(const std::string &url, const std::string &allowed_hosts) {
+	auto entries = ParseAllowedHosts(allowed_hosts);
+	auto host = UrlHost(url);
+	auto port = UrlPort(url);
+	return entries.empty() || std::any_of(entries.begin(), entries.end(),
+	                                      [&](const AllowedHost &entry) { return entry.Matches(host, port); });
 }
 
 //! Honor the same switch that blocks httpfs, COPY and file readers, including its allowed_directories and
@@ -457,14 +474,16 @@ void EnforceAllowedHost(const std::string &url, const CompletionOptions &options
 	auto host = UrlHost(url);
 	// Every outbound request passes through here.
 	EnforceExternalAccess(url, host, options);
-	if (!HostAllowedByList(host, AllowedHosts(options))) {
-		throw InvalidInputException("AI provider host \"%s\" is not allowed by duckdb_ai_allowed_hosts", host);
+	if (!UrlAllowedByList(url, AllowedHosts(options))) {
+		throw InvalidInputException("AI provider host \"%s\" is not allowed by duckdb_ai_allowed_hosts",
+		                            LowerAscii(UrlAuthority(url)));
 	}
 	// The environment allowlist belongs to whoever started the process. A session can narrow it with
 	// duckdb_ai_allowed_hosts but never widen it, so it holds for remote clients of a shared server.
-	if (!HostAllowedByList(host, GetEnv("DUCKDB_AI_ALLOWED_HOSTS"))) {
+	if (!UrlAllowedByList(url, GetEnv("DUCKDB_AI_ALLOWED_HOSTS"))) {
 		throw InvalidInputException(
-		    "AI provider host \"%s\" is not allowed by the DUCKDB_AI_ALLOWED_HOSTS environment variable", host);
+		    "AI provider host \"%s\" is not allowed by the DUCKDB_AI_ALLOWED_HOSTS environment variable",
+		    LowerAscii(UrlAuthority(url)));
 	}
 }
 
@@ -1674,24 +1693,9 @@ public:
 //! scheme://host:port with the scheme's default port filled in, so origins compare by value.
 std::string UrlOrigin(const std::string &url) {
 	auto host = UrlHost(url);
-	auto scheme_end = url.find("://");
-	auto scheme = LowerAscii(url.substr(0, scheme_end));
-	auto host_start = scheme_end + 3;
-	auto path_start = url.find_first_of("/?#", host_start);
-	auto authority =
-	    url.substr(host_start, path_start == std::string::npos ? std::string::npos : path_start - host_start);
-	auto bracketed = !authority.empty() && authority.front() == '[';
-	auto port_separator = bracketed ? authority.find("]:") : authority.rfind(':');
-	std::string port;
-	if (port_separator != std::string::npos) {
-		port = authority.substr(port_separator + (bracketed ? 2 : 1));
-	}
-	auto first_digit = port.find_first_not_of('0');
-	port = first_digit == std::string::npos ? std::string() : port.substr(first_digit);
-	if (port.empty()) {
-		port = scheme == "https" ? "443" : "80";
-	}
-	return scheme + "://" + (bracketed ? "[" + host + "]" : host) + ":" + port;
+	auto scheme = LowerAscii(url.substr(0, url.find("://")));
+	auto is_ipv6 = host.find(':') != std::string::npos;
+	return scheme + "://" + (is_ipv6 ? "[" + host + "]" : host) + ":" + UrlPort(url);
 }
 
 HttpResponse HttpPost(const std::string &url, const std::string &payload, const std::vector<std::string> &headers,
@@ -3549,7 +3553,7 @@ void EnforceCredentialHost(const ProviderConfig &config, const std::string &endp
 		return;
 	}
 	auto operator_hosts = GetEnv("DUCKDB_AI_ALLOWED_HOSTS");
-	if (!operator_hosts.empty() && HostAllowedByList(UrlHost(endpoint), operator_hosts)) {
+	if (!operator_hosts.empty() && UrlAllowedByList(endpoint, operator_hosts)) {
 		return;
 	}
 	auto source = options.api_key.empty() ? std::string("the API key from the environment")

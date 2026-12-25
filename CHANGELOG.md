@@ -93,6 +93,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - With `GOOGLE_CLOUD_LOCATION` set to a region, `us` or `eu`, requests to Vertex AI go to the host that Google documents for it, such as `europe-west4-aiplatform.googleapis.com`. They went to the host of the global location. If you use `duckdb_ai_allowed_hosts`, add the new host. [#214](https://github.com/leonardovida/duckdb-ai/pull/214)
 - `VERTEX_BASE_URL` can be the endpoint of a model that you deployed yourself on Vertex AI. The extension added `/endpoints/openapi` to it, which is an address that does not exist. [#214](https://github.com/leonardovida/duckdb-ai/pull/214)
 - `DATABRICKS_HOST` can be the address of the workspace from the browser, with its `?o=123`. [#214](https://github.com/leonardovida/duckdb-ai/pull/214)
+- An entry with a port in `duckdb_ai_allowed_hosts`, `allowed_hosts` or `DUCKDB_AI_ALLOWED_HOSTS` allows only that port. The port was ignored, so `localhost:11434` allowed every service on the machine. The error now names the port, too. [#215](https://github.com/leonardovida/duckdb-ai/pull/215)
 
 ## 0.13.1 - 2026-12-24
 

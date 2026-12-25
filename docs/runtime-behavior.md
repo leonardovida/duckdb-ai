@@ -465,7 +465,7 @@ SELECT ai_complete(
 ```
 
 Entries can be hostnames, `host:port`, full URLs, wildcard subdomains such as
-`*.example.com`, or `*`.
+`*.example.com`, or `*`. An entry with a port allows only that port.
 
 The allowlist check runs before the HTTP request, so disallowed hosts fail
 without sending a provider request. When the `DUCKDB_AI_ALLOWED_HOSTS`
