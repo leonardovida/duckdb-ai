@@ -1176,7 +1176,8 @@ Result: `VARCHAR`
 
 Description: Classifies text into exactly one label from `labels`. `labels` can
 be a list or fixed-size array (`['billing', 'support']`, also per row from a
-column), a comma-separated string, a JSON array, or a constant
+column), a comma-separated string, a JSON array, the text of a list
+(`'[billing, support]'`, as in a CSV file), or a constant
 `MAP {'label': 'description', ...}` whose descriptions are added to the prompt.
 Numbers and booleans in a JSON array count as their text, such as the ratings
 `[1, 2, 3]`. Use a list when labels may contain commas. Use constant
