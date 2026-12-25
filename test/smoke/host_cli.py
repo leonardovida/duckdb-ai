@@ -35,8 +35,10 @@ def main():
         literal = lambda value: 'L"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
         source = Path(__file__).with_name("windows_launcher.c")
         defines = [f"-DHOST={literal(host)}", f"-DLOAD={literal(load)}"]
-        subprocess.run(["gcc", "-O1", *defines, str(source), "-o", str(target.with_suffix(".exe"))], check=True)
-        target.write_text("The CLI is duckdb.exe\n")
+        built = target.with_suffix(".exe")
+        subprocess.run(["gcc", "-O1", *defines, str(source), "-o", str(built)], check=True)
+        # Windows also starts a program without the ending, which is the name that the suites use.
+        built.rename(target)
     else:
         command = " ".join(shlex.quote(value) for value in (str(host), "-unsigned", "-cmd", load))
         target.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
