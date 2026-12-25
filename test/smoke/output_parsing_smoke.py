@@ -275,12 +275,79 @@ def run(duckdb_path):
             '{"labels": ["other"], "warnings": []}',
             '{"category": "other", "warnings": []}',
             "No label applies: billing, technical",
-            "- [x] billing~NL~- [ ] technical",
-            "- [ ] billing~NL~- [ ] technical",
+            # An unknown label between remarks, and a sentence that starts with several labels.
+            "billing: the invoice, other: the order",
+            "- billing: no, other: yes~NL~- technical: yes",
+            "billing (the invoice), other (the order)",
+            '- "billing": the invoice~NL~- "other": the order',
+            "Billing and technical do not apply.",
+            "billing / technical / other",
+            "- billing~NL~~NL~Another label that could apply:~NL~- technical",
+            '{"billing": 0.9, "technical": 0.1}',
+            '{"billing": true, "other": true}',
+            '[{"label": "billing", "score": 0.9}, {"label": "technical", "score": 0.1}]',
         ):
             query(f"SELECT ai_classify_labels({reply(text)}, {labels});", error="outside the allowed label set")
-        text = "billing: no, it is paid~NL~technical: yes, a crash"
-        query(f"SELECT ai_classify_labels({reply(text)}, {labels});", error="expected a JSON array of labels")
+        query(f"SELECT ai_classify_labels({reply(' ')}, {labels});", error="empty reply instead of a label")
+        # "other" can be a remark or a label here.
+        query(f"SELECT ai_classify_labels({reply('billing: no, other')}, {labels});", error="expected a JSON array")
+
+        # An explanation below a list, remarks with commas, and details below an item.
+        for text, expected in [
+            ("- billing~NL~- technical~NL~~NL~Both apply, as the text mentions them.", "[billing, technical]"),
+            ("- billing~NL~- technical~NL~~NL~Sales is not mentioned.", "[billing, technical]"),
+            ("- billing~NL~~NL~Technical is not mentioned.", "[billing]"),
+            ("billing~NL~technical~NL~~NL~Both apply.", "[billing, technical]"),
+            ("- billing~NL~~NL~Reasons:~NL~- billing: the invoice is wrong", "[billing]"),
+            ("- billing~NL~~NL~Not mentioned:~NL~- technical", "[billing]"),
+            ("- billing: the invoice is wrong, twice~NL~- technical: a crash", "[billing, technical]"),
+            ("billing (invoice, refund), technical (crash)", "[billing, technical]"),
+            ("1. Billing~NL~   - The invoice is wrong.~NL~2. Technical~NL~   - It crashes.", "[billing, technical]"),
+            ("**Labels:** - billing~NL~- technical", "[billing, technical]"),
+            ("Based on the text, the labels are: billing, technical", "[billing, technical]"),
+            # What the reply says about each label.
+            ("- billing: no, it is paid~NL~- technical: yes, a crash", "[technical]"),
+            ("- billing: yes~NL~- technical: not mentioned", "[billing]"),
+            ("- billing: no, unrelated~NL~- technical: yes, clearly", "[technical]"),
+            ("**billing** (no, unrelated)~NL~**technical** (yes)", "[technical]"),
+            ("- ❌ billing, unrelated~NL~- ✅ technical", "[technical]"),
+            ("billing: applies~NL~technical: does not apply", "[billing]"),
+            ("Here are the labels:~NL~~NL~- billing: [0]~NL~- technical: [1]", "[technical]"),
+            ("billing -> yes~NL~technical -> no", "[billing]"),
+            ("- [x] billing~NL~- [ ] technical", "[billing]"),
+            ("- [ ] billing~NL~- [ ] technical", "[]"),
+            ("✅ billing~NL~❌ technical", "[billing]"),
+            ('{"billing": true, "technical": false}', "[billing]"),
+            ('{"labels": {"billing": 1, "technical": 0}}', "[billing]"),
+            ('{"billing": "no", "technical": "yes", "reason": "it crashes"}', "[technical]"),
+            # Other JSON, and backslashes from Markdown.
+            ('["billing", []]', "[billing]"),
+            ('[{"label": "billing", "reason": "the invoice, twice"}, {"label": "technical"}]', "[billing, technical]"),
+            ("Here is the answer:~NL~~NL~\\[ [] \\]", "[]"),
+            ('\\[ {"billing": null, "technical": null} ]', "[]"),
+            ("[]~NL~~NL~The text does not mention billing.", "[]"),
+        ]:
+            assert value(f"ai_classify_labels({reply(text)}, {labels})::VARCHAR") == expected, text
+        for text in ("bug\\_report, slow\\_query", '["bug\\_report", "slow\\_query"]'):
+            named = value(f"ai_classify_labels({reply(text)}, ['bug_report', 'slow_query'])::VARCHAR")
+            assert named == "[bug_report, slow_query]", (text, named)
+        assert value(f"ai_classify({reply('a\\_b')}, ['a\\_b', 'a_b'])") == "a\\_b"
+        # ai_classify reads the same replies when they name one label.
+        for text, expected in [
+            ("Here is the label:~NL~- billing: the invoice", "billing"),
+            ("Based on the text, the category is: billing", "billing"),
+            ("billing: no~NL~technical: yes", "technical"),
+            ('{"billing": false, "technical": true}', "technical"),
+            ('["billing", []]', "billing"),
+            ("billing\\_issue", "billing_issue"),
+        ]:
+            assert value(f"ai_classify({reply(text)}, ['billing', 'technical', 'billing_issue'])") == expected, text
+        for text in (
+            "Billing is not the topic.",
+            "billing: no~NL~technical: no",
+            "None of these fits, not even: billing",
+        ):
+            query(f"SELECT ai_classify({reply(text)}, {labels});", error="outside the allowed label set")
 
         # Booleans: punctuation, markdown, quotes and a reason after the answer.
         for text, expected in [
