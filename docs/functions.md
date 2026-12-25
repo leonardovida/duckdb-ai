@@ -2945,6 +2945,7 @@ not from direct API key arguments.
 | `model` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider model name. |
 | `provider` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider name or alias. |
 | `profile`, `secret`, `secret_name` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | DuckDB secret name or profile. |
+| `eval`, `eval_run` | `VARCHAR` | `ai_complete` and `ai_decide` with `model := 'auto'` | The name of an evaluation whose qualified model answers, and the approved run to pin. See [`ai_auto`](#ai_autoeval_name-input-run_id). |
 | `temperature` | `DOUBLE` | Completion, SQL assistant, aggregate | Optional sampling temperature between 0 and 2. When omitted, the provider or model default is used. It is left out for models that reject it, such as [OpenAI's reasoning models](provider-guides.md#openai), Claude 4.7 and later, and [current Kimi models](provider-guides.md#moonshot-ai--kimi). |
 | `system_prompt` | `VARCHAR` | Completion, SQL assistant, aggregate | Optional system message for providers that support chat-style payloads. |
 | `max_tokens` | `BIGINT` | Completion, SQL assistant, aggregate | Maximum provider output tokens. Must be greater than 0. OpenAI, Azure, Cloudflare, MiniMax, Moonshot/Kimi, Xiaomi MiMo, and Snowflake requests emit the current `max_completion_tokens` API field; other compatible providers retain `max_tokens`. |
@@ -2965,12 +2966,14 @@ not from direct API key arguments.
 | `cache_namespace` | `VARCHAR` | Model calls and generated SQL | Separate local cache keys by job or revision. Up to 256 bytes. Does not enable caching or change the outgoing body. |
 | `cache_ttl_seconds` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Optional response-cache expiration from 0 to 31536000 seconds. `0` means entries do not expire by age. The `DUCKDB_AI_CACHE_TTL_SECONDS` environment variable sets the default. |
 | `cache_max_entries` | `BIGINT` | Completion, embedding, SQL assistant, aggregate | Maximum in-memory response-cache entries from 0 to 1000000. `0` disables response-cache storage. The `DUCKDB_AI_CACHE_MAX_ENTRIES` environment variable sets the default. |
-| `prompt_cache` | `BOOLEAN` | Completion, task wrappers, and SQL assistant | Emits provider-side prompt-cache controls where supported. OpenAI requests include a stable `prompt_cache_key`; GPT-5.6 and GPT-6 requests also mark the stable system-message prefix with an explicit cache breakpoint. Anthropic requests attach ephemeral cache control to the system prompt; xAI requests send `x-grok-conv-id`. The `DUCKDB_AI_PROMPT_CACHE` environment variable enables this by default. |
+| `prompt_cache` | `BOOLEAN` | Completion, task wrappers, SQL assistant, aggregate | Emits provider-side prompt-cache controls where supported. OpenAI requests include a stable `prompt_cache_key`; GPT-5.6 and GPT-6 requests also mark the stable system-message prefix with an explicit cache breakpoint. Anthropic requests attach ephemeral cache control to the system prompt; xAI requests send `x-grok-conv-id`. The `DUCKDB_AI_PROMPT_CACHE` environment variable enables this by default. |
 | `allowed_hosts` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Comma-separated provider/logging host allowlist. Entries may be hostnames, `host:port`, full URLs, `*.example.com`, or `*`. An entry with a port allows only that port. |
 | `on_error` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Error handling mode: `fail`, `null`, or `capture`. `capture` is used by `ai_try_complete`; scalar/table functions that cannot return an error field use `NULL` behavior. |
 | `fail_on_error` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Compatibility alias: `true` maps to `on_error := 'fail'`, `false` maps to `on_error := 'null'`. |
 | `response_format` | `VARCHAR` | Completion, SQL assistant, aggregate | `text`, `json_object`, or `json_schema`. Poe's Chat Completions API ignores this field, so non-text formats are rejected for that provider. |
 | `response_schema`, `json_schema` | `VARCHAR` | Completion, SQL assistant, aggregate | JSON Schema object for provider-enforced structured output where supported, including OpenAI-compatible APIs, Anthropic, Cohere, llama.cpp, and Ollama. The extension [adapts it to the provider](provider-guides.md#response-schemas). `ai_complete_json`, `ai_complete_record` and `ai_extract_record` also validate the response locally; `ai_complete`, `ai_try_complete` and `ai_agg` return the text as received. Poe is excluded because its Chat Completions API ignores `response_format`. |
+| `api` | `VARCHAR` | `ai_provider_call` | The API of the provider that receives the JSON body, `chat` by default. See [native provider JSON](#native-provider-json). |
+| `request_options` | `VARCHAR` | Completion, SQL assistant, aggregate | JSON object with provider-native fields, such as `reasoning_effort`, that the extension adds to the request. See [native provider JSON](#native-provider-json). |
 | `input_token_price_per_million` | `DOUBLE` | Completion, embedding, SQL assistant, aggregate | Manual input-token price for cost estimation. |
 | `output_token_price_per_million` | `DOUBLE` | Completion, SQL assistant, aggregate | Manual output-token price for cost estimation. |
 | `use_builtin_model_prices` | `BOOLEAN` | Completion, embedding, SQL assistant, aggregate | Enables lookup from `ai_model_prices()` when manual prices are not supplied. |
@@ -3144,8 +3147,8 @@ highest precedence:
 
 | Setting | Applies to |
 | --- | --- |
-| `duckdb_ai_completion_model` | `ai_complete`, `ai_complete_json`, `ai_complete_record`, `ai_completion_request_json`, `ai_rerank`, `ai_score` |
-| `duckdb_ai_task_model` | `ai_summarize`, `ai_sentiment`, `ai_fix_grammar`, `ai_redact`, `ai_translate`, `ai_classify`, `ai_classify_labels`, `ai_classify_result`, `ai_extract`, `ai_filter`, classifier labeling and fallback |
+| `duckdb_ai_completion_model` | `ai_complete`, `ai_try_complete`, `ai_complete_json`, `ai_complete_record`, `ai_extract_record`, `ai_chat`, `ai_chat_stream`, `ai_chat_start`, `ai_completion_request_json`, `ai_rerank`, `ai_score` |
+| `duckdb_ai_task_model` | `ai_summarize`, `ai_sentiment`, `ai_fix_grammar`, `ai_redact`, `ai_translate`, `ai_classify`, `ai_classify_labels`, `ai_classify_result`, `ai_extract`, `ai_filter`, `ai_prep_search` with `enrich := true`, classifier labeling and fallback |
 | `duckdb_ai_aggregate_model` | `ai_agg`, `ai_summarize_agg` |
 | `duckdb_ai_sql_assistant_model` | `ai_sql`, `ai_query_data`, `ai_explain_sql`, `ai_fix_sql` |
 | `duckdb_ai_embedding_model` | `ai_embed`, `ai_embedding_request_json`, `ai_similarity`, `ai_build_classifier`, `ai_classify_optimized` |

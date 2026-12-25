@@ -42,7 +42,7 @@ Avoid these patterns:
 | --- | --- | --- |
 | `(ai_try_complete(x)).response, (ai_try_complete(x)).error` | Two calls per row. | Call once in a subquery and read both fields outside it. |
 | `SELECT ai_redact(x) AS clean, ai_summarize(clean)` | Binder error: an alias with side effects cannot be reused in the same `SELECT`. | Compute `clean` in a subquery or an earlier step table. |
-| `ai_summarize(coalesce(x, ''))` | An empty string still sends a paid request (only `ai_complete` raises an error for it). | Pass NULL through. NULL inputs make no call. |
+| `ai_summarize(coalesce(x, ''))` | The task functions, such as `ai_summarize` and `ai_classify`, still send a paid request for an empty string. `ai_complete`, `ai_extract_record`, `ai_chat` and `ai_embed` raise an error for it. | Pass NULL through. NULL inputs make no call. |
 | `ai_filter(x, ...)` in the same `WHERE` as a join, `IN (SELECT ...)`, `EXISTS` or a scalar subquery | DuckDB can filter a table before it joins it, so the model also sees rows that the join drops. | Join in a `WITH ... AS MATERIALIZED` step and call the model on its result. |
 | `... LIMIT 100 OFFSET 1000` on the outer query | `OFFSET` can still call the model for the skipped rows. | Page inside the input subquery. |
 | Rerunning a `CREATE OR REPLACE TABLE ... AS SELECT ai_...` | Every row is sent again. | Insert only rows missing from the step table, as below. |
@@ -223,8 +223,8 @@ history, as in [usage and cost monitoring](usage-cost-observability.md).
   session settings (`SET duckdb_ai_retry_count = 2`).
 - Options that differ by step go on the call. To change them without editing
   the query, read them from a variable: run `SET VARIABLE summary_tokens = 120;`
-  first, then pass `max_tokens := getvariable('summary_tokens')`. An unset
-  variable is NULL, and `max_tokens` rejects NULL.
+  first, then pass `max_tokens := getvariable('summary_tokens')`. An unset or
+  misspelled variable is NULL. The option then keeps its default, without an error.
 - `CREATE EXTERNAL MODEL` profiles bundle a provider, model and credential under
   one name, so each step can use `profile := 'small_model'` or
   `profile := 'large_model'`.

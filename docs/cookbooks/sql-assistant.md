@@ -32,8 +32,7 @@ The model receives table names, column names and types. With
 sample data, `internal_note` contains an email address, so leave that column
 out before you send sample rows.
 
-`ai_schema_prompt` reads tables, not views. Copy the columns you want to share
-into a table:
+Sample rows come only from tables. Copy the columns you want to share into one:
 
 ```sql
 CREATE OR REPLACE TABLE tickets_for_sql AS
@@ -41,7 +40,9 @@ SELECT * EXCLUDE (internal_note)
 FROM support_tickets;
 ```
 
-For sensitive tables, omit `sample_rows`. The model then sees only the schema.
+For sensitive tables, omit `sample_rows`. The model then sees only the schema. In
+that case, a view with the same `SELECT` works too: name it in `include_tables`, and
+the model receives its column names and types without its definition (from 0.13.0).
 
 ## Inspect the schema prompt
 

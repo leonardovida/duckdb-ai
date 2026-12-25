@@ -154,9 +154,9 @@ FROM job_input;
 JSON parsing for that field:
 `ai_decide(body, {urgency_score: ['Routine', 'Minor', 'Degraded', 'Severe', 'Production down']}, provider := 'ollama', on_error := 'null')`
 returns `urgency_score DOUBLE` (a level from 0 to 4, so add 1 for the 1 to 5
-scale) and `urgency_score_confidence`.
-`ai_decide` has no capture mode, so treat a NULL result as rejected. See
-[route rows by decision confidence](decision-routing.md). Keep `ai_try_complete`
+scale) and `urgency_score_confidence`. A failed row is NULL. To keep the reason,
+pass `return_result := true` instead of `on_error`, and read `r.value` and `r.error`.
+See [route rows by decision confidence](decision-routing.md). Keep `ai_try_complete`
 for free-text fields such as `summary`.
 
 ## Split successes and rejected rows

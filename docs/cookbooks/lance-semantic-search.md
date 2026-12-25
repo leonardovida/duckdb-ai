@@ -80,7 +80,7 @@ COPY (
         ticket_id,
         customer_id,
         priority,
-            subject,
+        subject,
         body,
         search_text,
         embedding::FLOAT[1536] AS embedding
