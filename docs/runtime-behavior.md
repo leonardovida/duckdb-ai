@@ -385,10 +385,9 @@ all other functions with `duckdb_ai_fallback` or `DUCKDB_AI_FALLBACK`.
 
 ## HTTP connection behavior
 
-The extension initializes libcurl once per process, reuses a thread-local easy
-handle for provider requests, and attaches those handles to a shared libcurl
-connection cache. This allows libcurl to reuse connections across provider
-worker threads where the provider and libcurl build support it.
+The extension initializes libcurl once per process. Each worker thread keeps a
+libcurl handle and reuses its connections for later requests. The handles share
+DNS results and TLS sessions.
 
 Provider calls use the configured `timeout_seconds` for the total request
 (default 120 seconds, or `DUCKDB_AI_TIMEOUT_SECONDS`). The
