@@ -277,6 +277,7 @@ def run(duckdb_path):
             "No label applies: billing, technical",
             # An unknown label between remarks, and a sentence that starts with several labels.
             "billing: the invoice, other: the order",
+            "- billing: no, other: yes~NL~- technical: yes",
             "billing (the invoice), other (the order)",
             '- "billing": the invoice~NL~- "other": the order',
             "Billing and technical do not apply.",
@@ -288,6 +289,8 @@ def run(duckdb_path):
         ):
             query(f"SELECT ai_classify_labels({reply(text)}, {labels});", error="outside the allowed label set")
         query(f"SELECT ai_classify_labels({reply(' ')}, {labels});", error="empty reply instead of a label")
+        # "other" can be a remark or a label here.
+        query(f"SELECT ai_classify_labels({reply('billing: no, other')}, {labels});", error="expected a JSON array")
 
         # An explanation below a list, remarks with commas, and details below an item.
         for text, expected in [
@@ -305,6 +308,9 @@ def run(duckdb_path):
             # What the reply says about each label.
             ("- billing: no, it is paid~NL~- technical: yes, a crash", "[technical]"),
             ("- billing: yes~NL~- technical: not mentioned", "[billing]"),
+            ("- billing: no, unrelated~NL~- technical: yes, clearly", "[technical]"),
+            ("**billing** (no, unrelated)~NL~**technical** (yes)", "[technical]"),
+            ("- ❌ billing, unrelated~NL~- ✅ technical", "[technical]"),
             ("billing: applies~NL~technical: does not apply", "[billing]"),
             ("Here are the labels:~NL~~NL~- billing: [0]~NL~- technical: [1]", "[technical]"),
             ("billing -> yes~NL~technical -> no", "[billing]"),

@@ -5667,8 +5667,9 @@ bool LooksLikeLabel(const std::string &part) {
 }
 
 //! Reads a line that is only labels, each with or without a remark: "billing, technical", "- billing: the invoice is
-//! wrong, twice", "billing: no; technical: yes" or "[x] billing". Returns false when it has another text.
-bool ReadLabelLine(const LabelSet &labels, const std::string &line, NamedLabels &named) {
+//! wrong, twice", "billing: no; technical: yes" or "[x] billing". Returns false when it has another text. Without
+//! "one_per_line", a single word after an answer can be another label, as in "billing: yes, other".
+bool ReadLabelLine(const LabelSet &labels, const std::string &line, bool one_per_line, NamedLabels &named) {
 	auto item = TrimAscii(line);
 	auto unmarked = StripListMarker(line);
 	auto mark = TakeLabelMark(unmarked);
@@ -5704,23 +5705,24 @@ bool ReadLabelLine(const LabelSet &labels, const std::string &line, NamedLabels 
 			in_remark = !remark.empty();
 			after_answer = answer != LabelAnswer::OTHER;
 		} else if (in_line.unknown.empty()) {
-			const bool is_label = (in_remark || !in_line.labels.empty()) && LooksLikeLabel(piece);
-			if (!in_remark || is_label || (after_answer && CountWords(piece) == 1)) {
+			const bool is_label = (in_remark || in_line.denied || !in_line.labels.empty()) && LooksLikeLabel(piece);
+			if (!in_remark || is_label || (after_answer && !one_per_line && CountWords(piece) == 1)) {
 				in_line.unknown = piece;
 				in_line.unknown_is_label = is_label;
 			}
 		}
 	}
+	named.denied = named.denied || in_line.denied;
 	if (in_line.unknown.empty() && (in_line.denied || !in_line.labels.empty())) {
 		for (auto &label : in_line.labels) {
 			named.Add(label, LabelAnswer::YES);
 		}
-		named.denied = named.denied || in_line.denied;
 		return true;
 	}
-	// "- billing because the invoice is wrong".
-	if (IsListItem(line) && in_line.labels.empty() && LeadingLabel(labels, unmarked, canonical)) {
-		named.Add(canonical, mark);
+	// "- billing because the invoice is wrong", or "- [ ] billing, unrelated".
+	if (IsListItem(line) && in_line.labels.empty() && !in_line.unknown_is_label &&
+	    LeadingLabel(labels, unmarked, canonical)) {
+		named.Add(canonical, in_line.denied ? LabelAnswer::NO : mark);
 		return true;
 	}
 	// The labels before "or" and an unknown text count too: "billing, technical or other".
@@ -5780,7 +5782,15 @@ bool OnlyExplains(const LabelSet &labels, const std::string &text, NamedLabels &
 //! Reads a reply that is a list of labels, with an explanation below it. "indent" is the number of spaces before its
 //! first line. Returns false when another text can be a label too.
 bool ReadLabelList(const LabelSet &labels, const std::string &answer, size_t indent, NamedLabels &named) {
-	const bool is_list = IsListItem(answer.substr(0, answer.find('\n')));
+	auto newline = answer.find('\n');
+	const bool is_list = IsListItem(answer.substr(0, newline));
+	bool one_per_line = is_list;
+	if (!one_per_line && newline != std::string::npos) {
+		auto below = TrimAscii(answer.substr(newline));
+		auto parts = SplitLabelLine(labels, below.substr(0, below.find('\n')));
+		std::string canonical;
+		one_per_line = !parts.empty() && NamesListedLabel(labels, parts[0], canonical);
+	}
 	bool has_labels = false;
 	size_t position = 0;
 	while (position < answer.size()) {
@@ -5790,7 +5800,7 @@ bool ReadLabelList(const LabelSet &labels, const std::string &answer, size_t ind
 			// Below an item, a line with more spaces before it gives details.
 			const bool is_detail = is_list && has_labels && line.find_first_not_of(' ') > indent;
 			NamedLabels details;
-			if (!ReadLabelLine(labels, line, is_detail ? details : named)) {
+			if (!ReadLabelLine(labels, line, one_per_line, is_detail ? details : named)) {
 				if (!is_detail) {
 					break;
 				}
@@ -5927,7 +5937,7 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 	}
 	if (text.empty()) {
 		error = "model returned an empty reply instead of a label";
-	} else if (named.denied) {
+	} else if (named.denied && !named.unknown_is_label) {
 		error = "expected a JSON array of labels, got: " + text;
 	} else {
 		error =
