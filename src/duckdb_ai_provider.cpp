@@ -3737,6 +3737,16 @@ std::string ResponseStopReason(const ProviderConfig &config, duckdb_yyjson::yyjs
 		YyjsonDirectString(root, "done_reason", reason);
 	} else if (config.protocol == "responses") {
 		YyjsonDirectString(root, "status", reason);
+	} else if (config.protocol == "gemini_decisions") {
+		// A filter blocked the input, so there are no answers.
+		auto feedback = YyjsonObjectGet(root, "prompt_feedback");
+		std::string detail;
+		if (YyjsonDirectString(feedback, "block_reason", reason) && !reason.empty()) {
+			reason = "content_filter: " + reason;
+			if (YyjsonDirectString(feedback, "block_reason_message", detail) && !detail.empty()) {
+				reason += ": " + TruncateErrorBody(detail);
+			}
+		}
 	} else {
 		auto choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
 		auto message = YyjsonObjectGet(choice, "message");
@@ -4126,7 +4136,7 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 			if (!duckdb_yyjson::yyjson_is_arr(answers)) {
 				throw IOException("OpenAI decision response must contain an answers array");
 			}
-		} else if (!duckdb_yyjson::yyjson_is_obj(answers)) {
+		} else if (!duckdb_yyjson::yyjson_is_obj(answers) && ResponseStopReason(config, root).empty()) {
 			throw IOException("Decision model response must contain an answers object");
 		}
 	}
@@ -4231,10 +4241,7 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 }
 
 //! Reported as an error after parsing so the usage event keeps the tokens the provider charged for.
-void RequireCompleteAnswer(const CompletionResult &result, bool native) {
-	if (native) {
-		return;
-	}
+void RequireCompleteAnswer(const CompletionResult &result) {
 	auto error = IncompleteAnswerError(result.finish_reason);
 	if (!error.empty()) {
 		throw IOException("%s", error);
@@ -5452,7 +5459,10 @@ CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config
 		parsed = true;
 		// Another model would stop at the same max_tokens.
 		outcome.try_next = result.finish_reason != "length" && result.finish_reason != "max_tokens";
-		RequireCompleteAnswer(result, native);
+		// The caller of ai_provider_call gets the whole reply and checks it.
+		if (request_options.function_name != "ai_provider_call") {
+			RequireCompleteAnswer(result);
+		}
 		outcome.try_next = false;
 		if (validate_result) {
 			validate_result(result);
@@ -6182,7 +6192,7 @@ void ReadBatchAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *bo
 	CompletionResult result;
 	result.finish_reason = ResponseStopReason(config, body);
 	result.text = ExtractCompletionText(config, body, response);
-	RequireCompleteAnswer(result, false);
+	RequireCompleteAnswer(result);
 	if (result.text.empty()) {
 		throw IOException("Missing or incomplete batch completion");
 	}

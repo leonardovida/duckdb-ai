@@ -114,6 +114,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - An answer that an OpenAI model declined keeps its token counts and cost in `ai_usage()`, like a declined answer of Claude or Gemini. Next to a refusal, empty content is an error and no longer an empty answer. [#234](https://github.com/leonardovida/duckdb-ai/pull/234)
 - `OLLAMA_HOST=ollama.com` leads to Ollama's cloud at `https://ollama.com`, as in Ollama itself. Requests went to `http://ollama.com:11434`, where no server answers. `http://0.0.0.0:11434` is reached through `127.0.0.1`, because Windows cannot connect to `0.0.0.0`. [#235](https://github.com/leonardovida/duckdb-ai/pull/235)
 - `ai_batch_submit()` and `ai_batch_resume()` accept a base URL that ends with `/chat/completions` or `/embeddings`, as the other functions do. They failed with HTTP 404. [#235](https://github.com/leonardovida/duckdb-ai/pull/235)
+- `ai_decide()` with Gemini says why Google blocked an input and keeps its token counts. It said that the reply had no answers. [#236](https://github.com/leonardovida/duckdb-ai/pull/236)
 
 ## 0.13.1 - 2026-12-24
 

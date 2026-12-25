@@ -86,6 +86,9 @@ def run(duckdb_path):
                     "answers": answers,
                     "usage": {"total_input_tokens": 120, "total_output_tokens": 0, "total_tokens": 120},
                 }
+                if marker == "blocked":
+                    del result["answers"]
+                    result["prompt_feedback"] = {"block_reason": "blocklist", "block_reason_message": "Listed term"}
             elif "input" in body:
                 # The OpenAI wire format uses arrays and echoes names. Reverse order to check lookup by name.
                 answers = []
@@ -434,6 +437,21 @@ def run(duckdb_path):
         )
         assert json.loads(rows[0]["r"])["answers"]["q0"]["choice"] == "technical", rows
         assert requests[-1][0] == "/v1beta/decisions", requests
+
+        # A blocked input has a reason instead of answers. The tokens still count.
+        rows = query(
+            """CREATE TEMP TABLE blocked AS
+            SELECT ai_decide('blocked', {u: 'Urgent?'}, provider := 'gemini', return_result := true) AS r;
+            SELECT r.value AS value, r.error AS error, total_tokens FROM blocked CROSS JOIN ai_usage();"""
+        )
+        assert "declined to answer (content_filter: blocklist: Listed term)" in rows[0].pop("error"), rows
+        assert rows == [{"value": None, "total_tokens": 120}], rows
+        body = json.dumps({**requests[-1][2], "input": "blocked"})
+        rows = query(
+            f"""SELECT ai_provider_call('{body}', provider := 'gemini', api := 'decisions',
+                                        base_url := '{base}/v1beta/decisions') AS r;"""
+        )
+        assert json.loads(rows[0]["r"])["prompt_feedback"]["block_reason"] == "blocklist", rows
 
         # OpenAI has a separate decisions endpoint and price from chat using the same model.
         requests.clear()
