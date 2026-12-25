@@ -39,6 +39,19 @@ FROM ai_eval('examples',models:=['openai/gpt-6-luna','anthropic/claude-haiku-5-5
 max_calls exceeded	6	0	false
 max_calls exceeded	6	0	false
 
+# Prices accept the same provider aliases as the models.
+query TT
+SELECT provider, reason
+FROM ai_eval('examples', models:=['claude/claude-haiku-5-5'], cost_per_1000:=MAP {'claude/claude-haiku-5-5':1.5},
+             dry_run:=true);
+----
+anthropic	dry run
+
+statement error
+FROM ai_eval('examples', models:=['openai/gpt-6-luna'], cost_per_1000:=MAP {'gpt-6-luna':1}, dry_run:=true);
+----
+cost_per_1000 needs a candidate ID
+
 query III
 SELECT count(*), count(DISTINCT dataset_hash), countif(selected) FROM ai_eval_history('examples');
 ----

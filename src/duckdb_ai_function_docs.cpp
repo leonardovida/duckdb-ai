@@ -106,7 +106,8 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
      "Table function: builds RAG-ready chunks with titles, headings and page numbers attached for embedding.",
      "SELECT * FROM ai_prep_search('# Billing' || chr(10) || 'Invoices are sent monthly.', title := 'Guide');"},
     {"ai_parse_document", "Table function: parses a PDF or other file (BLOB) through a remote document parser.",
-     "SELECT * FROM ai_parse_document(read_blob('document.pdf').content, 'application/pdf', 'documents');"},
+     "SET VARIABLE pdf = (SELECT content FROM read_blob('document.pdf')); "
+     "SELECT * FROM ai_parse_document(getvariable('pdf'), 'application/pdf', 'documents');"},
     {"ai_sql",
      "Writes one read-only DuckDB SELECT that answers a question about your tables and returns it as text.\n"
      "With fix_attempts := N it checks that the SQL binds and lets the model correct bind errors.",

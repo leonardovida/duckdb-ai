@@ -110,9 +110,9 @@ One case stays sequential: DuckDB finishes the groups one by one when the
 aggregate has its own `ORDER BY`. For many groups, collect the text first:
 
 ```sql
-SELECT customer, ai_complete('Summarize these notes:\n' || notes) AS summary
+SELECT customer, ai_complete('Summarize these notes:' || chr(10) || notes) AS summary
 FROM (
-    SELECT customer, string_agg(note, '\n' ORDER BY created_at) AS notes
+    SELECT customer, string_agg(note, chr(10) ORDER BY created_at) AS notes
     FROM customer_notes GROUP BY customer
 );
 ```
