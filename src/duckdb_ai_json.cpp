@@ -5,6 +5,7 @@
 
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
+#include "duckdb/common/stack_checker.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "re2/re2.h"
 
@@ -912,6 +913,8 @@ struct SchemaExpansion {
 };
 
 constexpr idx_t MAX_SCHEMA_COLUMN_PROPERTIES = 10000;
+//! As many levels as a schema without references can have.
+constexpr idx_t MAX_SCHEMA_COLUMN_LEVELS = MAX_JSON_NESTING_DEPTH / 2;
 
 void ExtractSchemaPropertyList(const JsonValue &root, const JsonValue &schema_p,
                                std::vector<JsonSchemaProperty> &properties, SchemaExpansion &expansion) {
@@ -924,8 +927,9 @@ void ExtractSchemaPropertyList(const JsonValue &root, const JsonValue &schema_p,
 		return;
 	}
 	// A recursive schema has no finite column type. Leave the property without children so it maps to JSON text;
-	// response validation still follows the reference.
-	if (std::find(expansion.active.begin(), expansion.active.end(), &schema) != expansion.active.end()) {
+	// response validation still follows the reference. DuckDB walks a type recursively, so its levels are limited too.
+	if (expansion.active.size() >= MAX_SCHEMA_COLUMN_LEVELS ||
+	    std::find(expansion.active.begin(), expansion.active.end(), &schema) != expansion.active.end()) {
 		return;
 	}
 	expansion.active.push_back(&schema);
@@ -974,7 +978,13 @@ struct SchemaValidationContext {
 	std::vector<std::pair<const JsonValue *, const JsonValue *>> references;
 	//! A problem of the schema itself. It is reported even when "not" or "anyOf" would turn it into a match.
 	std::string schema_error;
+	//! How many schemas are being checked inside each other.
+	idx_t stack_depth;
 };
+
+//! The threads of macOS have a stack of 512 KB, and each schema inside another takes up to 832 bytes of it. A reference
+//! at each level of a nested reply can lead through several of them, such as "anyOf" and "allOf".
+constexpr idx_t MAX_SCHEMA_STACK_DEPTH = 512;
 
 //! Returns false for an invalid pattern too, and then sets the schema error.
 bool RegexMatches(const std::string &value, const std::string &pattern, const std::string &path,
@@ -1018,6 +1028,12 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 	}
 	if (schema.type != JsonValueType::OBJECT) {
 		return true;
+	}
+	StackChecker<SchemaValidationContext> level(context, 1);
+	if (context.stack_depth > MAX_SCHEMA_STACK_DEPTH) {
+		context.schema_error = path + " has an excessively nested schema";
+		error = context.schema_error;
+		return false;
 	}
 	auto ref = ObjectField(schema, "$ref");
 	if (ref) {
@@ -1524,7 +1540,7 @@ bool ValidateJsonAgainstSchema(const std::string &input, const std::string &sche
 		error = "schema must be a JSON object";
 		return false;
 	}
-	SchemaValidationContext context {schema_value, {}, {}};
+	SchemaValidationContext context {schema_value, {}, {}, 0};
 	auto valid = ValidateJsonValueAgainstSchema(value, schema_value, "$", error, context);
 	if (!context.schema_error.empty()) {
 		error = context.schema_error;
