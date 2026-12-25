@@ -4844,11 +4844,29 @@ void AiAggregateFinalize(Vector &states, AggregateFinalizeInputData &input, Vect
 
 std::string TrimAscii(const std::string &input);
 
-//! A JSON array of labels (a JSON value or a string such as '["a","b"]') is shown like a label list, not as raw JSON.
+//! Reads a list as DuckDB writes it when it becomes text, for example in a CSV file: [billing, technical].
+bool LabelsFromListText(const std::string &parameter, std::vector<std::string> &labels) {
+	auto text = TrimAscii(parameter);
+	if (text.empty() || text.front() != '[') {
+		return false;
+	}
+	auto list = Value(text).DefaultTryCastAs(LogicalType::LIST(LogicalType::VARCHAR));
+	if (!list) {
+		return false;
+	}
+	labels.clear();
+	for (auto &label : ListValue::GetChildren(*list)) {
+		labels.push_back(label.IsNull() ? "" : StringValue::Get(label));
+	}
+	return true;
+}
+
+//! A JSON array or a list as text is shown like a label list, not as it was written.
 std::string ClassificationLabelsForPrompt(const std::string &parameter) {
 	std::vector<std::string> labels;
 	std::string error;
-	if (duckdb_ai::ExtractJsonLabels(parameter, labels, error) && error.empty()) {
+	if (duckdb_ai::ExtractJsonLabels(parameter, labels, error) ? error.empty()
+	                                                           : LabelsFromListText(parameter, labels)) {
 		return FormatClassificationLabels(vector<std::string>(labels.begin(), labels.end()));
 	}
 	return parameter;
@@ -4931,12 +4949,13 @@ std::string TrimAscii(const std::string &input) {
 	return input.substr(start, end - start);
 }
 
-//! Quoted labels as FormatClassificationLabels() writes them, a JSON array, or text with commas between the labels.
+//! Quoted labels as FormatClassificationLabels() writes them, a JSON array, a list as text, or text with commas between
+//! the labels.
 std::vector<std::string> ClassificationLabelsFromParameter(const std::string &parameter, std::string &error) {
 	std::vector<std::string> labels;
 	std::string parse_error;
 	if (duckdb_ai::ExtractJsonStringArray("[" + parameter + "]", labels, parse_error) ||
-	    duckdb_ai::ExtractJsonLabels(parameter, labels, error)) {
+	    duckdb_ai::ExtractJsonLabels(parameter, labels, error) || LabelsFromListText(parameter, labels)) {
 		return labels;
 	}
 	for (idx_t start = 0; start <= parameter.size();) {
@@ -4950,6 +4969,13 @@ std::vector<std::string> ClassificationLabelsFromParameter(const std::string &pa
 			break;
 		}
 		start = separator + 1;
+	}
+	for (auto brackets : {"[]", "{}"}) {
+		if (!labels.empty() && labels.front().front() == brackets[0] &&
+		    labels.front().find(brackets[1]) == std::string::npos) {
+			error = std::string("labels that start with ") + brackets[0] + " must be a complete list or JSON array";
+			labels.clear();
+		}
 	}
 	return labels;
 }

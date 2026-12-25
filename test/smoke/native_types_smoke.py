@@ -208,6 +208,13 @@ def run(duckdb_path):
             assert '\\"' not in request["messages"][0]["content"], request
             assert value(f"SELECT ai_classify('x', {labels}) AS r;") == first, labels
             assert value(f"SELECT ai_classify_labels('x', {labels})[1] AS r;") == first, labels
+        # DuckDB writes a list like this when it becomes text, for example in a CSV file.
+        for labels in ("'[billing, tech]'", "['billing', 'tech']::VARCHAR", """' [''billing'', "tech"]'"""):
+            request = last_request(f"SELECT ai_classify('x', {labels});")
+            assert 'labels: "billing", "tech". ' in request["messages"][0]["content"], request
+            assert value(f"SELECT ai_classify('x', {labels}) AS r;") == "billing", labels
+            assert value(f"SELECT ai_classify_labels('x', {labels}) AS r;") == ["billing"], labels
+            query(f"SELECT ai_build_classifier(x, {labels}) FROM (VALUES ('x')) t(x);")
         rows = query(
             "SELECT ai_classify('x', j->'$[*]') AS r FROM (VALUES (1, '[\"a\", \"b\"]'::JSON), (2, NULL), "
             "(3, '[\"c\"]'::JSON)) t(i, j) ORDER BY i;"
@@ -257,6 +264,9 @@ def run(duckdb_path):
         requests.clear()
         query("SELECT ai_classify('x', ['billing', NULL]);", error="must not contain empty or NULL values")
         query("SELECT ai_classify('x', []::VARCHAR[]);", error="must not be empty")
+        query("SELECT ai_classify('x', '[billing, NULL]');", error="must not contain empty or NULL values")
+        query("""SELECT ai_classify('x', '["billing", "tech"');""", error="[ must be a complete list or JSON array")
+        query("SELECT ai_classify_labels('x', '{billing, tech}');", error="{ must be a complete list or JSON array")
         assert value("SELECT ai_classify('x', ['billing', NULL], on_error := 'null') AS r;") is None
         assert requests == [], requests
 
