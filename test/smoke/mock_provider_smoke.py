@@ -2707,6 +2707,8 @@ def run_duckdb_aggregate_rows(duckdb_path: Path, base_url: str):
                       ORDER BY i)
         FROM (SELECT i, 'Order ' || i || ' total ' || (i * i * 1117) || ' EUR' AS value FROM range(1, 41) t(i));
         SELECT ai_agg(value, 'Read the note', max_context_chars := 150) FROM (SELECT '{note}' AS value);
+        SELECT ai_agg(value, 'Read the amounts', max_context_chars := 150, separator := ',')
+        FROM (VALUES (repeat('1,000,', 40)), (repeat(',', 200))) amounts(value);
     """
     result = subprocess.run(
         [str(duckdb_path), "-bail", "-c", sql],
@@ -2719,18 +2721,20 @@ def run_duckdb_aggregate_rows(duckdb_path: Path, base_url: str):
     )
     if result.returncode != 0:
         raise AssertionError(f"duckdb aggregate rows smoke exited with {result.returncode}\n{result.stdout}")
-    portions, answers = [], []
+    portions, amounts, answers = [], [], []
     for request in MockProviderHandler.completion_requests:
         prompt = request["messages"][-1]["content"]
         values = prompt.split("\n\nInput values:\n", 1)[1]
         final = "Input row count: " in prompt
-        if final != ("response_format" in request) and "Read the note" not in prompt:
+        if final != ("response_format" in request) and "Add the totals" in prompt:
             raise AssertionError(f"only the final request may have the row count and the answer schema: {request}")
         if final:
             answers.append(values)
         elif "Order" in values or "word" in values:
             portions.append(values)
-    if len(answers) != 2 or not answers[0].endswith("Input row count: 40"):
+        elif set(values) <= set("1,0"):
+            amounts.append(values)
+    if len(answers) != 3 or not answers[0].endswith("Input row count: 40"):
         raise AssertionError(f"expected one final request for each group, got {answers}")
     if max(len(portion) for portion in portions) > 150:
         raise AssertionError(f"a request is longer than max_context_chars: {portions}")
@@ -2740,6 +2744,8 @@ def run_duckdb_aggregate_rows(duckdb_path: Path, base_url: str):
     words = [word for portion in portions if "word" in portion for word in portion.split()]
     if sorted(words) != sorted(note.split()):
         raise AssertionError(f"a long row must be split between words: {words}")
+    if sorted("".join(amounts)) != sorted("1,000," * 40 + "," * 200):
+        raise AssertionError(f"a separator inside a row belongs to the row: {amounts}")
 
 
 def run_duckdb_optimized_classifier(duckdb_path: Path, base_url: str) -> str:

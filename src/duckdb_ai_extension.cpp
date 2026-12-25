@@ -4331,13 +4331,23 @@ void AiAggregateAppendBytes(AiAggregateState &state, ArenaAllocator &allocator, 
 	state.size += size;
 }
 
-void AiAggregateAppend(AiAggregateState &state, ArenaAllocator &allocator, const char *data, idx_t size,
-                       const AiAggregateBindData &bind_data) {
+//! Rows are stored with their size, because a row can contain the separator.
+void AiAggregateAppend(AiAggregateState &state, ArenaAllocator &allocator, const char *data, idx_t size) {
 	state.row_count++;
-	if (state.size > 0 && !bind_data.separator.empty()) {
-		AiAggregateAppendBytes(state, allocator, bind_data.separator.c_str(), bind_data.separator.size());
-	}
+	AiAggregateAppendBytes(state, allocator, const_char_ptr_cast(&size), sizeof(size));
 	AiAggregateAppendBytes(state, allocator, data, size);
+}
+
+std::vector<std::string> AiAggregateRows(const AiAggregateState &state) {
+	std::vector<std::string> rows;
+	rows.reserve(state.row_count);
+	for (idx_t offset = 0; offset < state.size;) {
+		auto size = Load<idx_t>(const_data_ptr_cast(state.dataptr + offset));
+		offset += sizeof(size);
+		rows.emplace_back(state.dataptr + offset, size);
+		offset += size;
+	}
+	return rows;
 }
 
 std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const std::string &values, idx_t row_count,
@@ -4373,41 +4383,32 @@ idx_t CharacterCount(const std::string &text) {
 	return NumericCast<idx_t>(duckdb_ai::Utf8CharacterCount(text));
 }
 
-//! Splits text into pieces of at most max_chars characters. Rows stay whole, so that no fact ends up in two requests.
-//! Only a row that is too long itself is split, between two words if possible and never inside a UTF-8 character.
-std::vector<std::string> SplitAggregateValues(const std::string &values, const std::string &separator,
-                                              idx_t max_chars) {
+//! Splits a value that is too long for one request, between two words if possible and never inside a UTF-8 character.
+std::vector<std::string> SplitAggregateValue(const std::string &value, idx_t max_chars) {
 	std::vector<std::string> chunks;
 	idx_t start = 0;
-	while (start < values.size()) {
+	while (start < value.size()) {
 		auto end = start;
-		for (idx_t characters = 0; end < values.size(); end++) {
-			if ((static_cast<unsigned char>(values[end]) & 0xc0U) != 0x80 && characters++ == max_chars) {
+		for (idx_t characters = 0; end < value.size(); end++) {
+			if ((static_cast<unsigned char>(value[end]) & 0xc0U) != 0x80 && characters++ == max_chars) {
 				break;
 			}
 		}
-		auto next = end;
-		if (end < values.size()) {
-			// The separator may start right after the last character that fits.
-			auto window = values.substr(start, end - start + separator.size());
-			auto row_end = separator.empty() ? std::string::npos : window.rfind(separator);
-			auto word_end = window.find_last_of(" \t\r\n", end - start - 1);
-			if (row_end != std::string::npos) {
-				end = start + row_end;
-				next = end + separator.size();
-			} else if (word_end != std::string::npos && word_end >= (end - start) / 2) {
-				end = start + word_end + 1;
-				next = end;
+		if (end < value.size()) {
+			auto middle = start + (end - start) / 2;
+			auto word_end = end;
+			while (word_end > middle && !StringUtil::CharacterIsSpace(value[word_end - 1])) {
+				word_end--;
 			}
+			end = word_end > middle ? word_end : end;
 		}
-		if (end > start) {
-			chunks.push_back(values.substr(start, end - start));
-		}
-		start = next;
+		chunks.push_back(value.substr(start, end - start));
+		start = end;
 	}
 	return chunks;
 }
 
+//! Joins values to pieces of at most max_chars characters. A value is only split when it is longer than that itself.
 std::vector<std::string> PackAggregateValues(const std::vector<std::string> &values, const std::string &separator,
                                              idx_t max_chars) {
 	std::vector<std::string> chunks;
@@ -4422,7 +4423,7 @@ std::vector<std::string> PackAggregateValues(const std::vector<std::string> &val
 				packed.clear();
 				packed_chars = 0;
 			}
-			auto split = SplitAggregateValues(value, separator, max_chars);
+			auto split = SplitAggregateValue(value, max_chars);
 			chunks.insert(chunks.end(), std::make_move_iterator(split.begin()), std::make_move_iterator(split.end()));
 			continue;
 		}
@@ -4444,24 +4445,17 @@ std::vector<std::string> PackAggregateValues(const std::vector<std::string> &val
 	return chunks;
 }
 
-std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const std::string &values, idx_t row_count) {
+std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const std::vector<std::string> &rows) {
 	// Every group has operations of its own, also when a query has several aggregates.
 	static std::atomic<uint64_t> next_aggregate {1};
 	auto root_operation_id = bind_data.options.query_id + ":aggregate:" + std::to_string(next_aggregate++);
-	auto input_chars = CharacterCount(values);
-	if (input_chars <= bind_data.max_context_chars) {
-		auto options = bind_data.options;
-		options.parent_operation_id = root_operation_id;
-		options.operation_id = root_operation_id + ":final";
-		return duckdb_ai::Complete(BuildAiAggregatePrompt(bind_data, values, row_count, false), options).text;
-	}
-	if (bind_data.overflow_policy == "error") {
+	auto chunks = PackAggregateValues(rows, bind_data.separator, bind_data.max_context_chars);
+	if (chunks.size() > 1 && bind_data.overflow_policy == "error") {
+		auto input = PackAggregateValues(rows, bind_data.separator, NumericLimits<idx_t>::Maximum());
 		throw InvalidInputException("AI aggregate input has %llu characters, exceeding max_context_chars=%llu",
-		                            static_cast<unsigned long long>(input_chars),
+		                            static_cast<unsigned long long>(CharacterCount(input[0])),
 		                            static_cast<unsigned long long>(bind_data.max_context_chars));
 	}
-
-	auto chunks = SplitAggregateValues(values, bind_data.separator, bind_data.max_context_chars);
 	for (idx_t level = 0; chunks.size() > 1; level++) {
 		if (level >= 32) {
 			throw InvalidInputException("AI aggregate hierarchical reduction did not converge after 32 levels");
@@ -4488,7 +4482,7 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 		}
 		RunProviderJobs(jobs, [&](ProviderStringJob &job) {
 			job.output =
-			    duckdb_ai::Complete(BuildAiAggregatePrompt(bind_data, job.input, row_count, true), job.options).text;
+			    duckdb_ai::Complete(BuildAiAggregatePrompt(bind_data, job.input, rows.size(), true), job.options).text;
 		});
 		std::vector<std::string> partials;
 		partials.reserve(jobs.size());
@@ -4516,7 +4510,8 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 	auto options = bind_data.options;
 	options.parent_operation_id = root_operation_id;
 	options.operation_id = root_operation_id + ":final";
-	return duckdb_ai::Complete(BuildAiAggregatePrompt(bind_data, chunks[0], row_count, false), options).text;
+	auto values = chunks.empty() ? std::string() : chunks[0];
+	return duckdb_ai::Complete(BuildAiAggregatePrompt(bind_data, values, rows.size(), false), options).text;
 }
 
 struct AiAggregateOperation {
@@ -4530,8 +4525,7 @@ struct AiAggregateOperation {
 
 	template <class INPUT_TYPE, class STATE, class OP>
 	static void Operation(STATE &state, const INPUT_TYPE &input, AggregateUnaryInput &unary_input) {
-		auto &bind_data = unary_input.input.bind_data->Cast<AiAggregateBindData>();
-		AiAggregateAppend(state, unary_input.input.allocator, input.GetData(), input.GetSize(), bind_data);
+		AiAggregateAppend(state, unary_input.input.allocator, input.GetData(), input.GetSize());
 	}
 
 	template <class INPUT_TYPE, class STATE, class OP>
@@ -4544,20 +4538,8 @@ struct AiAggregateOperation {
 
 	template <class STATE, class OP>
 	static void Combine(const STATE &source, STATE &target, AggregateInputData &aggr_input_data) {
-		if (!source.dataptr) {
-			target.row_count += source.row_count;
-			return;
-		}
-		auto &bind_data = aggr_input_data.bind_data->Cast<AiAggregateBindData>();
-		if (target.row_count == 0) {
-			target.row_count = source.row_count;
-			AiAggregateAppend(target, aggr_input_data.allocator, source.dataptr, source.size, bind_data);
-			target.row_count = source.row_count;
-		} else {
-			auto before_count = target.row_count;
-			AiAggregateAppend(target, aggr_input_data.allocator, source.dataptr, source.size, bind_data);
-			target.row_count = before_count + source.row_count;
-		}
+		target.row_count += source.row_count;
+		AiAggregateAppendBytes(target, aggr_input_data.allocator, source.dataptr, source.size);
 	}
 
 	static bool IgnoreNull() {
@@ -4597,11 +4579,7 @@ void AiAggregateFinalize(Vector &states, AggregateFinalizeInputData &input, Vect
 		jobs.push_back(std::move(job));
 	}
 	RunProviderJobs(jobs, [&](AggregateGroupJob &job) {
-		std::string values;
-		if (job.state->dataptr && job.state->size > 0) {
-			values.assign(job.state->dataptr, job.state->size);
-		}
-		job.output = RunHierarchicalAggregate(bind_data, values, job.state->row_count);
+		job.output = RunHierarchicalAggregate(bind_data, AiAggregateRows(*job.state));
 	});
 	for (auto &job : jobs) {
 		if (job.exception && job.fail_on_error) {
