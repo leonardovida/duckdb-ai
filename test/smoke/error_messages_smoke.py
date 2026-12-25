@@ -110,6 +110,11 @@ def check_errors(duckdb, url):
     Handler.status, Handler.body = 400, json.dumps({"error": message})
     text = query(duckdb, setup + "SELECT ai_complete_json('a');", ok=False)
     expect(text, message, """Pass a response_schema, such as '{"type": "object"}'.""")
+    # Some of Alibaba's models think by default.
+    message = "Json mode response is not supported when enable_thinking is true"
+    Handler.body = json.dumps({"error": {"message": message}})
+    text = query(duckdb, setup + "SELECT ai_score('a', 'b');", ok=False)
+    expect(text, message, """Turn thinking off: request_options := '{"enable_thinking": false}'.""")
 
     # A wrong base_url often leads to a web page or a redirect.
     calls = (
