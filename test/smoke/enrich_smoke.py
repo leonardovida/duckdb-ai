@@ -102,7 +102,7 @@ class Mock:
             content = json.dumps([label])
         elif "of these labels" in system:
             content = label if label in system else "neutral"
-        elif "true or false" in system:
+        elif "only yes or no" in system:
             content = "true"
         elif "decimal number" in system:
             content = "0.5"
