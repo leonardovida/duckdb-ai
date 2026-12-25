@@ -1247,15 +1247,17 @@ zero-based Unicode code points and `end_offset` is exclusive. IDs are stable for
 the same source text, source ID, strategy, size, overlap, and chunk index. Empty
 and `NULL` input return zero rows. Every chunk adds new text. If a recursive
 split would repeat only the previous paragraph or page ending, the next
-chunk starts after that break.
+chunk starts after that break. A Markdown table row, a line that starts with
+`|`, stays whole when it fits in a chunk.
 
 When upgrading to 0.10.0, refresh stored chunks and vectors together for
 documents with overlap-only chunks or old platform-specific IDs. Generated
 hashes now have exactly 16 lowercase hex digits. Older Linux builds could
 produce 32 digits and older builds could format overlap differently under
 a non-English numeric locale. From 0.13.1, paragraphs also end at empty lines
-with Windows line endings. Refresh the stored chunks and vectors of those
-documents.
+with Windows line endings, and after 0.13.1 table rows stay whole. Refresh the
+stored chunks and vectors of documents with such line endings or tables. Other
+documents keep their chunks and IDs.
 
 Example:
 
@@ -1288,8 +1290,9 @@ Result columns: `source_id`, `chunk_id`, `chunk_index`, `start_offset`,
 Description: Builds retrieval-ready rows from text or Markdown. It keeps the
 original chunk in `chunk_to_retrieve`, adds title and the active Markdown
 heading to `chunk_to_embed`, preserves page numbers separated by form-feed page
-breaks, and carries JSON metadata. Line-aware recursive boundaries keep
-Markdown table rows intact when a row fits the configured chunk size.
+breaks, and carries JSON metadata. Headings are lines that start with 1 to 6
+`#` marks and a space. The chunks are those of `ai_generate_chunks()`, so a
+Markdown table row stays whole when it fits the configured chunk size.
 
 `enrich := false` is fully local and deterministic. `enrich := true` makes one
 model call for concise document-level context and captures a row-level error

@@ -1394,6 +1394,27 @@ ORDER BY chunk_index;
 0	0	12
 1	12	28
 
+# A Markdown table row that fits in a chunk stays whole, also when a sentence ends inside it.
+query IT
+SELECT chunk_index, replace(chunk, chr(10), '/')
+FROM ai_generate_chunks(replace('| a | One. Two. |/| b | One. Two three. |/| c | x |/End. More.', '/', chr(10)),
+                        chunk_size := 28, overlap_percent := 0)
+ORDER BY chunk_index;
+----
+0	| a | One. Two. |/
+1	| b | One. Two three. |/
+2	| c | x |/End. More.
+
+# A row that is longer than the chunk is still split at a sentence or word.
+query IT
+SELECT chunk_index, replace(chunk, ' ', '_')
+FROM ai_generate_chunks('| a | One. Two three four |', chunk_size := 14, overlap_percent := 0)
+ORDER BY chunk_index;
+----
+0	|_a_|_One.
+1	_Two_three_
+2	four_|
+
 # Existing IDs remain stable when the chunk sequence is unchanged.
 query T
 SELECT chunk_id FROM ai_generate_chunks('é🙂abc', chunk_size := 2, overlap_percent := 0, strategy := 'fixed')
@@ -1451,6 +1472,21 @@ FROM ai_prep_search(replace('# Setup|```sh|# install it|make|```|text|# Use|~~~|
                     chunk_size := 4, overlap_percent := 0, strategy := 'fixed');
 ----
 Setup,Use
+
+# Headings in the forms that Markdown allows: indented, with a tab, and with closing marks.
+query IT
+SELECT id, max(c.heading)
+FROM (VALUES (1, '   ## Setup'), (2, '#' || chr(9) || 'Setup'), (3, '## Setup ##'), (4, '# About C#'), (5, '    # code'),
+             (6, '#hashtag'), (7, '####### seven')) d(id, body), ai_prep_search(d.body) c
+GROUP BY id ORDER BY id;
+----
+1	Setup
+2	Setup
+3	Setup
+4	About C#
+5	NULL
+6	NULL
+7	NULL
 
 # Overlapping chunks retain the heading and page at their start offset.
 query ITI

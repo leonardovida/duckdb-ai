@@ -37,6 +37,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_enrich()` counts a failed attempt when a model reply or a provider message only quotes words such as "HTTP 500". It sent such a row again in every run, and "HTTP 401" made every run fail. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
 - `ai_enrich()` does not give rows up because of a missing model, or a wrong Gemini or xAI key. After 3 failed runs it skipped them, also once the model or the key was there. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
 - `ai_enrich()` applies `max_concurrent_requests` when `eval` picks the model. It had no effect. [#190](https://github.com/leonardovida/duckdb-ai/pull/190)
+- `ai_generate_chunks()` and `ai_prep_search()` keep a Markdown table row whole when it fits in a chunk, as documented. A sentence inside the row could split it. Refresh the stored chunks of documents with such tables. [#191](https://github.com/leonardovida/duckdb-ai/pull/191)
+- `ai_prep_search()` finds headings that are indented by up to 3 spaces or have a tab after the `#`, and leaves the closing marks of `## Title ##` out of `heading`. [#191](https://github.com/leonardovida/duckdb-ai/pull/191)
 
 ## 0.13.1 - 2026-12-24
 
