@@ -4636,23 +4636,51 @@ std::string CleanLabelReply(const std::string &reply) {
 			text = TrimAscii(text.substr(0, text.size() - 1));
 			changed = true;
 		}
+		// Typographic quotes: double, single, angle and corner.
+		for (std::string quote : {"\xE2\x80\x9C", "\xE2\x80\x9D", "\xE2\x80\x98", "\xE2\x80\x99", "\xC2\xAB",
+		                          "\xC2\xBB", "\xE3\x80\x8C", "\xE3\x80\x8D"}) {
+			if (StringUtil::StartsWith(text, quote)) {
+				text = TrimAscii(text.substr(quote.size()));
+				changed = true;
+			}
+			if (StringUtil::EndsWith(text, quote)) {
+				text = TrimAscii(text.substr(0, text.size() - quote.size()));
+				changed = true;
+			}
+		}
 	}
 	return text;
 }
 
-//! Removes a short leading label such as "Label:", "Category:" or "Relevance score:" from a reply.
-std::string StripReplyLabel(const std::string &reply) {
+//! Returns whether a line says that something does not apply, such as "None of these labels fit:".
+bool HasNegation(const std::string &line) {
+	auto words = " " + LowerAscii(line);
+	for (std::string negation : {" no ", " not ", " none ", "n't "}) {
+		if (StringUtil::Contains(words, negation)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Position after a short leading label such as "Label:", "Category:" or "Relevance score:", or 0 without one.
+size_t ReplyLabelEnd(const std::string &reply) {
 	auto colon = reply.find(':');
-	if (colon == std::string::npos || colon == 0 || colon > 30) {
-		return reply;
+	if (colon == std::string::npos || colon == 0 || colon > 30 || HasNegation(reply.substr(0, colon))) {
+		return 0;
 	}
 	for (idx_t i = 0; i < colon; i++) {
 		auto c = static_cast<unsigned char>(reply[i]);
 		if (!std::isalpha(c) && c != ' ' && c != '_' && c != '*') {
-			return reply;
+			return 0;
 		}
 	}
-	return CleanLabelReply(reply.substr(colon + 1));
+	return colon + 1;
+}
+
+std::string StripReplyLabel(const std::string &reply) {
+	auto end = ReplyLabelEnd(reply);
+	return end == 0 ? reply : CleanLabelReply(reply.substr(end));
 }
 
 bool MatchClassificationLabel(const std::vector<std::string> &labels, const std::string &candidate,
@@ -4700,6 +4728,234 @@ bool ContinuesWord(const std::string &text, size_t position) {
 	}
 }
 
+//! Removes a list marker such as "- ", "* " or "2. " from the start of a line.
+std::string StripListMarker(const std::string &line) {
+	auto text = TrimAscii(line);
+	for (std::string marker : {"- ", "* ", "\xE2\x80\xA2 "}) {
+		if (StringUtil::StartsWith(text, marker)) {
+			return TrimAscii(text.substr(marker.size()));
+		}
+	}
+	size_t digits = 0;
+	while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
+		digits++;
+	}
+	if (digits > 0 && digits + 1 < text.size() && (text[digits] == '.' || text[digits] == ')') &&
+	    text[digits + 1] == ' ') {
+		return TrimAscii(text.substr(digits + 2));
+	}
+	return text;
+}
+
+//! Returns whether a part of a reply names a label: the label alone, or the label and a remark after a colon, an equals
+//! sign, a dash or a parenthesis, also in full width. "Billing is not involved" is a sentence that only starts with a
+//! label.
+bool NamesLabel(const std::vector<std::string> &labels, const std::string &part, std::string &canonical,
+                std::string *remark = nullptr) {
+	for (auto &text : {part, StripReplyLabel(part)}) {
+		if (MatchClassificationLabel(labels, text, canonical)) {
+			return true;
+		}
+		// The longest label wins, as "billing" can also be the start of the label "billing: overdue".
+		size_t label_end = 0;
+		for (std::string separator :
+		     {":", "=", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
+			for (auto position = text.find(separator); position != std::string::npos;
+			     position = text.find(separator, position + 1)) {
+				std::string match;
+				if (position <= label_end ||
+				    !MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), match)) {
+					continue;
+				}
+				canonical = std::move(match);
+				label_end = position;
+				if (remark) {
+					*remark = StringUtil::Replace(text.substr(position + separator.size()), ")", "");
+					*remark = LowerAscii(CleanLabelReply(*remark));
+				}
+			}
+		}
+		if (label_end > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
+//! Length of the space or punctuation character at the position, or 0 for any other character. A symbol such as a cross
+//! can mean that a label does not apply.
+size_t PunctuationLength(const std::string &text, size_t position) {
+	if (std::string(" \t\r\n|+<>`").find(text[position]) != std::string::npos) {
+		return 1;
+	}
+	int length = 0;
+	auto codepoint = Utf8Proc::UTF8ToCodepoint(text.data() + position, length, text.size() - position);
+	if (codepoint < 0) {
+		return 0;
+	}
+	switch (utf8proc_category(codepoint)) {
+	case UTF8PROC_CATEGORY_PC:
+	case UTF8PROC_CATEGORY_PD:
+	case UTF8PROC_CATEGORY_PS:
+	case UTF8PROC_CATEGORY_PE:
+	case UTF8PROC_CATEGORY_PI:
+	case UTF8PROC_CATEGORY_PF:
+	case UTF8PROC_CATEGORY_PO:
+	case UTF8PROC_CATEGORY_ZS:
+		return static_cast<size_t>(length);
+	default:
+		return 0;
+	}
+}
+
+//! Reads a text that is only labels, with punctuation, list numbers or "and" between them: "billing; technical".
+//! Returns false when it has any other word, as the text can then be a sentence.
+bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string &reply,
+                       std::vector<std::string> &outputs) {
+	outputs.clear();
+	auto text = LowerAscii(TrimAscii(reply));
+	// An empty box says that a label does not apply: "[ ] billing".
+	for (std::string box : {"[ ]", "[]", "( )", "()"}) {
+		if (StringUtil::Contains(text, box)) {
+			return false;
+		}
+	}
+	// "billing: no" is an answer, also when "no" is one of the labels.
+	const std::set<std::string> answers = {"yes", "no", "true", "false", "1", "0", "none", "n/a"};
+	const std::set<std::string> answer_separators = {
+	    ":", "-", "(", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"};
+	bool after_label = false;
+	bool before_answer = false;
+	for (size_t position = 0; position < text.size();) {
+		// The longest label wins, as "terms" is also the start of "terms and conditions".
+		size_t length = 0;
+		std::string canonical;
+		for (auto &label : labels) {
+			auto key = LowerAscii(TrimAscii(label));
+			if (key.size() > length && text.compare(position, key.size(), key) == 0 &&
+			    !ContinuesWord(text, position + key.size())) {
+				length = key.size();
+				canonical = label;
+			}
+		}
+		if (length > 0) {
+			if (before_answer && answers.count(text.substr(position, length)) > 0) {
+				return false;
+			}
+			outputs.push_back(std::move(canonical));
+			position += length;
+			after_label = true;
+			before_answer = false;
+			continue;
+		}
+		// Labels can be in another language, and then this word often is too.
+		for (std::string word : {"and ", "or ", "and/or ", "et ", "ou ", "und ", "oder ", "y ", "o ", "e ", "en ",
+		                         "of ", "и ", "или ", "和", "与", "或", "と"}) {
+			if (text.compare(position, word.size(), word) == 0) {
+				length = word.size();
+			}
+		}
+		if (length == 0) {
+			length = PunctuationLength(text, position);
+			after_label = after_label && text[position] != '\n';
+			before_answer =
+			    after_label && (before_answer || answer_separators.count(text.substr(position, length)) > 0);
+		}
+		if (length == 0) {
+			auto rest = text.substr(position);
+			length = rest.size() - StripListMarker(rest).size();
+		}
+		if (length == 0) {
+			return false;
+		}
+		position += length;
+	}
+	return !outputs.empty();
+}
+
+//! Reads the labels from JSON in a reply: an array, or the one field of an object that holds labels, such as
+//! {"labels": ["billing"], "reason": "..."}. Returns false for any other JSON.
+bool LabelsFromJson(const std::vector<std::string> &labels, const std::string &reply,
+                    std::vector<std::string> &outputs) {
+	outputs.clear();
+	auto payload = JsonPayloadFromReply(reply);
+	auto doc = ParseSqlJson(payload);
+	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+	auto read = [&](duckdb_yyjson::yyjson_val *value, std::vector<std::string> &found) {
+		if (duckdb_yyjson::yyjson_is_str(value)) {
+			return ReadLabelSequence(labels, duckdb_yyjson::yyjson_get_str(value), found);
+		}
+		duckdb_yyjson::yyjson_val *item;
+		size_t index, count;
+		yyjson_arr_foreach(value, index, count, item) {
+			std::vector<std::string> named;
+			if (!duckdb_yyjson::yyjson_is_str(item) ||
+			    !ReadLabelSequence(labels, duckdb_yyjson::yyjson_get_str(item), named)) {
+				return false;
+			}
+			found.insert(found.end(), named.begin(), named.end());
+		}
+		return duckdb_yyjson::yyjson_is_arr(value);
+	};
+	if (duckdb_yyjson::yyjson_is_arr(root)) {
+		// Next to a label, "[ ]" is a box that is not ticked.
+		auto text = LowerAscii(reply);
+		return (duckdb_yyjson::yyjson_arr_size(root) > 0 ||
+		        std::none_of(labels.begin(), labels.end(),
+		                     [&](const std::string &label) {
+			                     return StringUtil::Contains(text, LowerAscii(TrimAscii(label)));
+		                     })) &&
+		       read(root, outputs);
+	}
+	// A field such as "labels" decides alone: {"labels": ["other"], "warnings": []} has no label of the list.
+	std::vector<duckdb_yyjson::yyjson_val *> fields;
+	bool has_label_field = false;
+	duckdb_yyjson::yyjson_val *key;
+	duckdb_yyjson::yyjson_val *value;
+	size_t index, count;
+	yyjson_obj_foreach(root, index, count, key, value) {
+		auto is_label_field =
+		    StringUtil::Contains(LowerAscii(std::string(duckdb_yyjson::yyjson_get_str(key))), "label");
+		if (is_label_field && !has_label_field) {
+			fields.clear();
+			has_label_field = true;
+		}
+		if (is_label_field == has_label_field) {
+			fields.push_back(value);
+		}
+	}
+	idx_t matches = 0;
+	bool has_other_text = false;
+	for (auto field : fields) {
+		std::vector<std::string> found;
+		if (read(field, found)) {
+			outputs = std::move(found);
+			matches++;
+		} else if (duckdb_yyjson::yyjson_is_arr(field)) {
+			return false;
+		} else if (duckdb_yyjson::yyjson_is_str(field)) {
+			has_other_text = true;
+		}
+	}
+	// Next to a text that names no label, an empty array can be any field.
+	return matches == 1 && !(outputs.empty() && has_other_text);
+}
+
+//! Removes "Labels:" or a first line such as "Here are the labels:" from a reply, unless the reply starts with a label.
+std::string StripIntroduction(const std::vector<std::string> &labels, const std::string &reply) {
+	auto start = LowerAscii(CleanLabelReply(reply));
+	for (auto &label : labels) {
+		auto key = LowerAscii(TrimAscii(label));
+		if (StringUtil::StartsWith(start, key) && !ContinuesWord(start, key.size())) {
+			return reply;
+		}
+	}
+	auto newline = MinValue(reply.find('\n'), reply.size());
+	auto line = TrimAscii(StringUtil::Replace(reply.substr(0, newline), "*", ""));
+	auto end = StringUtil::EndsWith(line, ":") && !HasNegation(line) ? newline : ReplyLabelEnd(reply);
+	return TrimAscii(reply.substr(end));
+}
+
 bool CanonicalClassificationLabel(const std::string &parameter, const std::string &candidate, std::string &canonical,
                                   std::string &error) {
 	auto labels = ClassificationLabelsFromParameter(parameter);
@@ -4708,6 +4964,11 @@ bool CanonicalClassificationLabel(const std::string &parameter, const std::strin
 	}
 	auto normalized = UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(candidate)));
 	if (MatchClassificationLabel(labels, normalized, canonical)) {
+		return true;
+	}
+	std::vector<std::string> listed;
+	if (LabelsFromJson(labels, normalized, listed) && listed.size() == 1) {
+		canonical = listed[0];
 		return true;
 	}
 	// Small models decorate a single label: "**Billing**", "Label: billing", "billing." or a trailing explanation.
@@ -4735,6 +4996,11 @@ bool CanonicalClassificationLabel(const std::string &parameter, const std::strin
 			return true;
 		}
 	}
+	// "Here is the classification:" can come first. The next line has to be the label then, as "Billing is not
+	// involved" is not an answer.
+	if (NamesLabel(labels, CleanLabelReply(StripIntroduction(labels, normalized)), canonical)) {
+		return true;
+	}
 	error = normalized.empty() ? "model returned an empty reply instead of a label"
 	                           : "model returned a label outside the allowed label set: " + normalized;
 	return false;
@@ -4761,24 +5027,25 @@ bool ValidateMultiClassificationLabels(const std::string &parameter, std::vector
 	return true;
 }
 
-//! Removes a list marker such as "- ", "* " or "2. " from the start of a line.
-std::string StripListMarker(const std::string &line) {
-	auto text = TrimAscii(line);
-	if (text.size() >= 2 && (text[0] == '-' || text[0] == '*') && text[1] == ' ') {
-		return TrimAscii(text.substr(2));
+//! Replaces the semicolons between labels with commas. The remark in "billing: invoice; unpaid" keeps its semicolon.
+std::string SemicolonsToCommas(const std::vector<std::string> &labels, const std::string &line) {
+	auto segments = StringUtil::Split(line, ';');
+	auto result = segments.empty() ? line : segments[0];
+	for (size_t i = 1; i < segments.size(); i++) {
+		auto comma = result.rfind(',');
+		auto item = StripListMarker(comma == std::string::npos ? result : result.substr(comma + 1));
+		auto next = segments[i].substr(0, segments[i].find(','));
+		std::string canonical;
+		std::string remark;
+		const bool in_remark = NamesLabel(labels, CleanLabelReply(item), canonical, &remark) && !remark.empty() &&
+		                       next.find(':') == std::string::npos &&
+		                       !NamesLabel(labels, CleanLabelReply(next), canonical);
+		result += (in_remark ? ";" : ",") + segments[i];
 	}
-	size_t digits = 0;
-	while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
-		digits++;
-	}
-	if (digits > 0 && digits + 1 < text.size() && (text[digits] == '.' || text[digits] == ')') &&
-	    text[digits + 1] == ' ') {
-		return TrimAscii(text.substr(digits + 2));
-	}
-	return text;
+	return result;
 }
 
-//! Splits a reply at newlines and commas. A label that contains commas stays in one piece.
+//! Splits a reply at newlines, commas and semicolons. A label that contains one of these stays in one piece.
 std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &labels, const std::string &reply) {
 	size_t max_commas = 0;
 	for (auto &label : labels) {
@@ -4786,17 +5053,25 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	}
 	// Chinese, Japanese and Arabic have commas of their own: "，", "、" and "،". Keep one that is part of a label.
 	auto text = reply;
+	auto in_label = [&](const std::string &separator) {
+		return std::any_of(labels.begin(), labels.end(),
+		                   [&](const std::string &label) { return StringUtil::Contains(label, separator); });
+	};
 	for (std::string comma : {"\xEF\xBC\x8C", "\xE3\x80\x81", "\xD8\x8C"}) {
-		if (std::none_of(labels.begin(), labels.end(),
-		                 [&](const std::string &label) { return label.find(comma) != std::string::npos; })) {
+		if (!in_label(comma)) {
 			text = StringUtil::Replace(text, comma, ",");
 		}
 	}
+	if (!in_label("\xEF\xBC\x9B")) {
+		text = StringUtil::Replace(text, "\xEF\xBC\x9B", ";");
+	}
+	const bool splits_at_semicolon = !in_label(";");
 	std::vector<std::string> pieces;
 	std::string canonical;
-	for (auto &line : StringUtil::Split(text, '\n')) {
+	for (auto &full_line : StringUtil::Split(text, '\n')) {
+		auto line = splits_at_semicolon ? SemicolonsToCommas(labels, full_line) : full_line;
 		// A line that is a label can itself start like a list item, such as "1. Low".
-		auto item = MatchClassificationLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
+		auto item = NamesLabel(labels, CleanLabelReply(line), canonical) ? line : StripListMarker(line);
 		auto parts = StringUtil::Split(item, ',');
 		for (size_t start = 0; start < parts.size();) {
 			auto length = MinValue<size_t>(max_commas + 1, parts.size() - start);
@@ -4806,7 +5081,8 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 				for (size_t i = 1; i < length; i++) {
 					piece += "," + parts[start + i];
 				}
-				if (length == 1 || MatchClassificationLabel(labels, CleanLabelReply(piece), canonical)) {
+				if (length == 1 || (NamesLabel(labels, CleanLabelReply(piece), canonical) &&
+				                    std::count(canonical.begin(), canonical.end(), ',') >= int64_t(length) - 1)) {
 					break;
 				}
 			}
@@ -4820,54 +5096,90 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	return pieces;
 }
 
-//! Returns whether a part of a reply names a label: the label alone, or the label and an explanation after a colon, a
-//! dash or a parenthesis, also in full width. "Billing is not involved" is a sentence that only starts with a label.
-bool NamesLabel(const std::vector<std::string> &labels, const std::string &part, std::string &canonical) {
-	for (auto &text : {part, StripReplyLabel(part)}) {
-		if (MatchClassificationLabel(labels, text, canonical)) {
+bool IsListItem(const std::string &line) {
+	return StripListMarker(line) != TrimAscii(line);
+}
+
+//! Returns whether one of the lines can be a label: a list item, or only one or two words.
+bool HasLabelLine(const std::string &text) {
+	for (auto &line : StringUtil::Split(text, '\n')) {
+		auto words = StringUtil::Split(TrimAscii(line), ' ').size();
+		if (IsListItem(line) || words == 1 || words == 2) {
 			return true;
-		}
-		for (std::string separator :
-		     {":", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
-			auto position = text.find(separator);
-			if (position != std::string::npos &&
-			    MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
-				return true;
-			}
 		}
 	}
 	return false;
+}
+
+//! Returns whether the text below the labels of a reply explains them.
+bool IsExplanation(const std::string &text) {
+	return !HasLabelLine(text) && StringUtil::EndsWith(TrimAscii(text), ".");
 }
 
 // Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
 bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply, std::vector<std::string> &outputs,
                           std::string &error) {
 	auto text = TrimAscii(StripMarkdownJsonFence(reply));
-	if (duckdb_ai::ExtractJsonStringArray(text, outputs, error)) {
+	auto labels = ClassificationLabelsFromParameter(parameter);
+	if (LabelsFromJson(labels, text, outputs)) {
 		return true;
 	}
-	auto labels = ClassificationLabelsFromParameter(parameter);
-	if (text.size() >= 2 && text.front() == '[' && text.back() == ']') {
+	const bool is_array = duckdb_ai::ExtractJsonStringArray(text, outputs, error);
+	const bool bracketed = !is_array && text.size() >= 2 && text.front() == '[' && text.back() == ']';
+	if (bracketed) {
 		text = text.substr(1, text.size() - 2);
-		outputs = SplitMultiLabelReply(labels, text);
-	} else {
-		outputs = SplitMultiLabelReply(labels, text);
-		std::string canonical;
-		std::string label_error;
-		std::set<std::string> named;
-		for (auto &output : outputs) {
-			if (NamesLabel(labels, output, canonical)) {
-				named.insert(canonical);
-			}
-		}
-		// With fewer than two labels, the rest of the reply is an explanation of the first one.
-		if (named.size() < 2 && CanonicalClassificationLabel(parameter, text, canonical, label_error)) {
-			outputs = {canonical};
-			return true;
+	}
+	std::string canonical;
+	auto answer = is_array ? (outputs.size() == 1 ? outputs[0] : std::string()) : StripIntroduction(labels, text);
+	auto first_line = answer.substr(0, answer.find('\n'));
+	auto other_lines = answer.substr(first_line.size());
+	if (LowerAscii(CleanLabelReply(first_line)) == "none" &&
+	    (TrimAscii(other_lines).empty() || IsExplanation(other_lines)) &&
+	    !MatchClassificationLabel(labels, "none", canonical) &&
+	    !MatchClassificationLabel(labels, first_line, canonical)) {
+		outputs.clear();
+		return true;
+	}
+	if (is_array || ReadLabelSequence(labels, answer, outputs)) {
+		return true;
+	}
+	// A list with a remark after some labels: "billing: the invoice is wrong", or "billing: no".
+	const std::vector<std::string> denials = {"no", "false", "0", "none", "n/a", "not applicable", "[ ]", "[]"};
+	std::vector<std::string> named;
+	bool denied = false;
+	idx_t others = 0;
+	auto items = SplitMultiLabelReply(labels, answer);
+	for (auto &item : items) {
+		std::string remark;
+		std::string denial;
+		if (!NamesLabel(labels, item, canonical, &remark)) {
+			others++;
+		} else if (NamesLabel(denials, remark.substr(0, remark.find(';')), denial)) {
+			denied = true;
+		} else {
+			named.push_back(canonical);
 		}
 	}
-	if (outputs.empty() && !TrimAscii(text).empty()) {
-		error = "expected a JSON array of strings, got: " + text;
+	if (others == 0 && !items.empty()) {
+		outputs = std::move(named);
+		return true;
+	}
+	// Labels in the first line, and then an explanation that names no other label.
+	if (IsExplanation(other_lines) && ReadLabelSequence(labels, first_line, outputs) &&
+	    outputs.size() >= named.size()) {
+		return true;
+	}
+	// With fewer than two labels, the rest of the reply is an explanation of the first one. In a list, or below an
+	// introduction, it can be another label.
+	const bool is_list = (IsListItem(first_line) || answer.size() < text.size()) && HasLabelLine(other_lines);
+	if (!bracketed && !denied && !is_list && std::set<std::string>(named.begin(), named.end()).size() < 2 &&
+	    CanonicalClassificationLabel(parameter, text, canonical, error)) {
+		outputs = {canonical};
+		return true;
+	}
+	outputs = SplitMultiLabelReply(labels, text);
+	if (denied || (outputs.empty() && !TrimAscii(text).empty())) {
+		error = "expected a JSON array of labels, got: " + text;
 		return false;
 	}
 	return true;
