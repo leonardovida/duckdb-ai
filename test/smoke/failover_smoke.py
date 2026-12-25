@@ -111,6 +111,20 @@ def fallback(duckdb):
         assert rows == [["backup-model", "ok", 6], ["claude-haiku-5-5", "error", 3]], rows
         assert modes(server, count) == ["503", "ok"] * 3 + ["ok"] * 3, modes(server, count)
 
+        # Only outages in a row count. An answer that is cut off ends them, because the provider is there again.
+        ask = "SELECT ai_complete('Hi ' || {0}, secret := 'first'{1}, on_error := 'null', retry_count := 0);"
+        count = len(server.calls)
+        models = model(server, "backup", "ok") + model(server, "first", "503,503,length,503,ok")
+        shell(duckdb, server, models + "".join(ask.format(i, backup) for i in range(5)))
+        assert modes(server, count) == ["503", "ok", "503", "ok", "length", "503", "ok", "ok"], modes(server, count)
+        assert server.calls[-1][2]["model"] == "first-model"
+        # A cached answer does not end them, because the provider can still be down.
+        count = len(server.calls)
+        models = model(server, "backup", "ok") + model(server, "first", "ok,503")
+        calls = "".join(ask.format(i, backup + ", cache := true") for i in (0, 1, 0, 2, 0, 3, 4, 5))
+        shell(duckdb, server, models + calls)
+        assert modes(server, count) == ["ok"] + ["503", "ok"] * 3 + ["ok"] * 2, modes(server, count)
+
         # The setting covers task functions and conversations, and a session can turn it off.
         sql = "SET duckdb_ai_fallback = 'broken, backup'; SELECT ai_summarize('Long text'); "
         sql += "SELECT ai_chat([{role: 'user', content: 'Hi'}]); SET duckdb_ai_fallback = '';" + ASK.format(

@@ -104,6 +104,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `CREATE EXTERNAL MODEL` keeps its options when DuckDB writes the statement back as text. It lost `OR REPLACE` and everything in `WITH (...)`. [#223](https://github.com/leonardovida/duckdb-ai/pull/223)
 - `ai_enrich()` creates the result table on the first run, also when the source has no rows or a request limit holds all of them back. The run said `done` or `partial`, and the next query on the table failed. A text that consists of tabs or line breaks is skipped like an empty one. [#224](https://github.com/leonardovida/duckdb-ai/pull/224)
 - `ai_sql()`, `ai_query_data()`, `ai_schema_prompt()` and the other functions that describe tables work while another attached database cannot be reached. They listed the tables of every attached database, although they only use the current one and temporary tables. [#225](https://github.com/leonardovida/duckdb-ai/pull/225)
+- During an outage, `fallback` skips the failing model after 3 calls also when other calls are answered from the cache. Each cached answer started the count again, so every new call waited for the provider that was down. An answer that is cut off at `max_tokens` now ends the outage. [#226](https://github.com/leonardovida/duckdb-ai/pull/226)
 
 ## 0.13.1 - 2026-12-24
 

@@ -327,7 +327,8 @@ SELECT ai_complete('Where is my order?', provider := 'openai', fallback := 'back
   8 seconds, the first of two models gets 4.
 - After three failures in a row (connection, timeout, HTTP 429 or 5xx), a model
   moves to the end of the list. Every 30 seconds one call tries it again. An
-  outage therefore slows down a few calls and not every call.
+  outage therefore slows down a few calls and not every call. Any other answer
+  of the provider starts the count again, but a cached answer does not.
 - Prompt, output limits and response format stay the same. `request_options` is
   not sent to the fallback, because its fields belong to one provider.
 - `return_result := true` returns the provider and model that answered. Each
