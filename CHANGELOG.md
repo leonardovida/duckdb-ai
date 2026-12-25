@@ -83,6 +83,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_embed()` with Together asks for a `model`. The default was a model that Together removed in September 2026, and it has no other embedding model for every account. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
 - `ai_embed()` works with more than one row on Gemini. Google leaves out `"index": 0` in its reply, so every batch failed with `AI provider embedding response mixed indexed and unindexed entries`. [#210](https://github.com/leonardovida/duckdb-ai/pull/210)
 - `ai_embed()` sends at most 64 texts in one request to Z.ai, which is the documented limit. It sent up to 512. [#210](https://github.com/leonardovida/duckdb-ai/pull/210)
+- `ai_decide()` accepts Google's newer decision model `gemini-decision-2`, and later ones. They failed with `Gemini decisions require model gemini-decision-1`. The default stays `gemini-decision-1`, because the two models give different probabilities. [#211](https://github.com/leonardovida/duckdb-ai/pull/211)
 - `response_schema` works on llama.cpp servers from before December 2026, which ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 - `max_tokens` and `temperature` work with GPT-5 and GPT-6 deployments on Azure, which answered them with HTTP 400. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 

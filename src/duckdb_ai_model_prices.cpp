@@ -212,6 +212,8 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	    {"cloudflare", "clairic-flash", "fields", 0.10, 0,
 	     "https://developers.cloudflare.com/workers-ai/models/clairic-flash/", "typed fields via native decisions API",
 	     "2026-12-12"},
+	    {"gemini", "gemini-decision-2", "decision", 0.10, 0,
+	     "https://aistudio.google.com/docs/models/gemini-decision-2", "decision input tokens only", "2026-12-25", true},
 	    {"gemini", "gemini-decision-1", "decision", 0.10, 0,
 	     "https://aistudio.google.com/docs/models/gemini-decision-1", "decision input tokens only", "2026-12-13", true},
 	    {"openai", "gpt-6-luna", "decision", 0.10, 0, "https://developers.openai.com/api/docs/guides/decisions",

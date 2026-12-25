@@ -30,6 +30,17 @@ def answer_for(question, marker, include_type):
             "legend": {str(i): level for i, level in enumerate(question["criteria"])},
             "probabilities": {"0": 0.1, "1": 0.55, "2": 0.35},
         }
+    if marker == "full-range":
+        # Gemini Decision 2 uses the whole range from 0 to 1. Its confidence in a score is not the top probability.
+        answer = {
+            "noul": {"noul": 1.0, "confidence": 1.0},
+            "choice": {**answer, "confidence": 0.99} if kind == "choice" else None,
+            "score": {
+                "score": 1.12,
+                "confidence": 0.73,
+                "probabilities": {"0": 0.03, "1": 0.83, "2": 0.15},
+            },
+        }[kind]
     if marker == "bad-map" and kind == "choice":
         answer["probabilities"][labels[0]] = 1.1
     if marker == "no-map":
@@ -54,7 +65,7 @@ def run(duckdb_path):
             if self.path.endswith("/v1beta/decisions"):
                 assert self.headers.get("x-goog-api-key") == "gemini-mock-key"
                 assert not self.headers.get("Authorization")
-                assert "state" not in body and body["model"] == "gemini-decision-1"
+                assert "state" not in body and body["model"] in ("gemini-decision-1", "gemini-decision-2")
                 marker = body["input"]
                 answers = {
                     name: answer_for(question, marker, include_type=marker != "missing-type")
@@ -257,6 +268,7 @@ def run(duckdb_path):
         # Preview is one row, never calls a model, and represents exactly the body of a one-row call.
         for provider, model in (
             ("gemini", "gemini-decision-1"),
+            ("gemini", "gemini-decision-2"),
             ("cloudflare", "clef-2"),
             ("cloudflare", "clef-omni"),
             ("perplexity", "pplx-decider-v1.3"),
@@ -359,6 +371,16 @@ def run(duckdb_path):
             error="missing or mismatched answer",
         )
         assert "criteria" not in requests[-1][2]["questions"]["q0"]
+        rows = query(
+            f"""CREATE TEMP TABLE newer AS
+            SELECT ai_decide('full-range', {questions}, provider := 'gemini', model := 'gemini-decision-2',
+                             use_builtin_model_prices := true) AS d;
+            SELECT d.urgent AS urgent, d.severity AS severity, d.severity_confidence AS confidence, model,
+                   estimated_cost_usd AS cost
+            FROM newer CROSS JOIN ai_usage();"""
+        )
+        assert len(rows) == 1 and abs(rows[0].pop("cost") - 0.000012) < 1e-12, rows
+        assert rows == [{"urgent": 1, "severity": 1.12, "confidence": 0.73, "model": "gemini-decision-2"}], rows
         rows = query(
             f"""SELECT ai_provider_call('{json.dumps(body)}', provider := 'gemini',
                 api := 'decisions', base_url := '{base}/v1beta/decisions') AS r;"""
@@ -486,7 +508,7 @@ def run(duckdb_path):
         )
         query(
             "SELECT ai_decide('x', {u:'Urgent?'}, provider := 'gemini', model := 'gemini-3.8-flash');",
-            error="require model gemini-decision-1",
+            error="Gemini decisions require a decision model, such as gemini-decision-2",
         )
         query("SELECT ai_decide('x', {u: MAP {'one':'One'}}, provider := 'gemini');", error="at least two choices")
         query("SELECT ai_decide('x', {u:['one','']}, provider := 'gemini');", error="nonempty score levels")

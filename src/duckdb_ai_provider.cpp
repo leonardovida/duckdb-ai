@@ -2608,10 +2608,18 @@ void ApplyDecisionProtocol(ProviderConfig &config, const CompletionOptions &opti
 	if (config.provider == "openai" || config.provider == "gemini") {
 		config.protocol = config.provider + "_decisions";
 		config.model = DecisionModel(config, options);
+		if (config.provider == "gemini") {
+			// Google adds decision models over time, and chat models cannot answer on this endpoint.
+			if (!StartsWith(config.model, "gemini-decision-")) {
+				throw InvalidInputException("Gemini decisions require a decision model, such as gemini-decision-2 or "
+				                            "gemini-decision-1. \"%s\" is not one.",
+				                            config.model);
+			}
+			return;
+		}
 		auto supported = DefaultDecisionModel(config.provider);
 		if (config.model != supported) {
-			throw InvalidInputException("%s decisions require model %s",
-			                            config.provider == "openai" ? "OpenAI" : "Gemini", supported);
+			throw InvalidInputException("OpenAI decisions require model %s", supported);
 		}
 		return;
 	}

@@ -211,6 +211,12 @@ SELECT ai_estimate_cost('google', 'gemini-decision-1', 'decision', 1000000, 0) =
 ----
 true	true
 
+query II
+SELECT ai_estimate_cost('gemini', 'gemini-decision-2', 'decision', 1000000, 0) = 0.10,
+       ai_estimate_cost('gemini', 'gemini-decision-2', 'completion', 1000000, 0) IS NULL;
+----
+true	true
+
 statement error
 SELECT ai_estimate_cost('gemini', 'gemini-decision-1', 'decision', 120, 0, 20);
 ----
