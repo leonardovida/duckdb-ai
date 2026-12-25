@@ -327,9 +327,13 @@ SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
   ('FROM remove_grammar_extension(''x'')'),
   ('FROM MD_DELETE_FLIGHT(''x'')'),
   ('FROM ducklake_expire_snapshots(''lake'')'),
+  ('FROM dbgen(sf := 1)'), ('FROM start_ui()'), ('FROM s3_delete_bucket(''b'')'), ('FROM quack_stop(''quack:host'')'),
+  ('FROM set_iceberg_table_properties(''t'', {''a'': ''b''})'), ('FROM __aws__s3__bucket__destroy()'),
+  ('SELECT mssql_exec(''db'', ''DROP TABLE t'')'), ('SELECT odbc_commit(1)'), ('FROM adbc_execute(''db'', ''DROP TABLE t'')'),
+  ('FROM t PIVOT (sum(b) FOR nextval(''s'') IN (1, 2))'), ('FROM t AT (VERSION => nextval(''s''))'),
   ('FROM query(''SELECT 1'')')) t(q)) GROUP BY ok;
 ----
-false	13
+false	24
 
 query II
 SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
@@ -337,9 +341,38 @@ SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
   ('SELECT a, sum(b) OVER (PARTITION BY a) FROM t QUALIFY row_number() OVER () = 1 ORDER BY ALL'),
   ('FROM t PIVOT (count(*) FOR a IN (1, 2))'), ('SUMMARIZE t'), ('DESCRIBE SELECT 1'), ('VALUES (1)'), ('TABLE t'),
   ('SELECT * FROM t, LATERAL (SELECT t.a + 1) LIMIT (SELECT 3)'), ('SELECT [x + 1 FOR x IN [1, 2]]'),
+  ('FROM t PIVOT (sum(b) FOR (a % 2) IN (0, 1))'), ('FROM t AT (VERSION => 3)'), ('FROM iceberg_load_table_response(''t'')'),
+  ('FROM md_get_flight_run(''x'')'), ('FROM s3_bucket_tags(''b'')'), ('SELECT struct_update({''a'': 1}, a := 2)'),
   ('SELECT ai_complete(''hi''), (SELECT max(a) FROM t) FROM a.b.c')) t(q)) GROUP BY ok;
 ----
-true	10
+true	16
+
+# Functions that send SQL to another database take one read-only SELECT, as a plain string.
+query II
+SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
+  ('FROM postgres_query(''db'', ''SELECT * FROM t'')'), ('FROM postgres_query(''db'', ''SELECT 1'', params := row(1))'),
+  ('FROM mysql_query(database := ''db'', sql := ''SELECT `a b` FROM t'')'), ('FROM snowflake_query(''SELECT 1'', ''secret'')'),
+  ('FROM odbc_query(getvariable(''c''), ''SELECT 1'')'), ('FROM odbc_query(connection = ''c'', query = ''SELECT 1'')')
+  ) t(q)) GROUP BY ok;
+----
+true	6
+
+query II
+SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
+  ('FROM postgres_query(''db'', ''DELETE FROM t RETURNING *'')'), ('FROM sqlite_query(''db'', ''DROP TABLE t'')'),
+  ('FROM postgres_query(''db'', ''WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x'')'),
+  ('FROM postgres_query(''db'', ''SELECT 1; DELETE FROM t'')'), ('FROM postgres_query(''db'', ''SELECT 1;'' || '' DELETE FROM t'')'),
+  ('FROM postgres_query(sql := ''DROP TABLE t'', database := ''SELECT 1'')'), ('FROM postgres_query(''db'', getvariable(''q''))'),
+  ('FROM snowflake_query(''DROP TABLE t'', ''SELECT 1'')'), ('FROM quack_query(''quack:host'', ''FROM query(''''SELECT 1'''')'')'),
+  ('FROM odbc_query(connection = ''c'', query = ''SELECT 1'', query = ''DROP TABLE t'')'), ('FROM mysql_query(''db'')')
+  ) t(q)) GROUP BY ok;
+----
+false	11
+
+statement error
+SELECT ai_validate_read_only_sql('FROM postgres_query(''db'', ''DELETE FROM t RETURNING *'')');
+----
+postgres_query() can only run one read-only SELECT statement here: expected a SELECT statement, got DELETE
 
 query I
 SELECT ai_validate_read_only_sql('SELECT 42');
