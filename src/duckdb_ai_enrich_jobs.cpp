@@ -56,7 +56,13 @@ public:
 	}
 
 	void Start(const std::shared_ptr<Job> &self, std::function<string(EnrichJob &)> run) {
-		thread = std::thread([self, run]() { self->Run(run); });
+		try {
+			thread = std::thread([self, run]() { self->Run(run); });
+		} catch (...) {
+			// Nothing else would end this job, and the database waits for its end when it closes.
+			Finish("failed", ErrorData("The thread of the job could not start"));
+			throw;
+		}
 	}
 
 	void Cancel() override {
@@ -145,6 +151,10 @@ private:
 		} catch (...) { // LCOV_EXCL_LINE
 			failure = ErrorData("Unknown error");
 		}
+		Finish(std::move(end), std::move(failure));
+	}
+
+	void Finish(string end, ErrorData failure) {
 		unique_ptr<Connection> closing;
 		{
 			std::lock_guard<std::mutex> guard(mutex);
