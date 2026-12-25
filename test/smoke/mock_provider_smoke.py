@@ -360,6 +360,10 @@ class MockProviderHandler(BaseHTTPRequestHandler):
             if request.get("parser_profile") == "error-only":
                 self._send_json({"document_id": "document-error", "error": "remote parser failed"})
                 return
+            if request.get("parser_profile") == "partial":
+                elements = [{"page": 1, "element_index": 0, "text": "Page 1"}]
+                self._send_json({"document_id": "partial", "elements": elements, "error": "page 2 is unreadable"})
+                return
             self._send_json(
                 {
                     "document_id": "document-1",
@@ -2868,6 +2872,9 @@ def run_duckdb_control_plane(duckdb_path: Path, base_url: str) -> str:
         FROM ai_parse_document('abc'::BLOB, 'text/plain', 'malformed', fail_on_error := false);
         SELECT document_id, error
         FROM ai_parse_document('abc'::BLOB, 'text/plain', 'error-only', fail_on_error := false);
+        SELECT string_agg(coalesce(text, error), ' and ')
+        FROM ai_parse_document('abc'::BLOB, 'text/plain', 'partial', fail_on_error := false);
+        SELECT document_id FROM ai_parse_document('abc'::BLOB, 'text/plain', 'partial');
     """
     env = os.environ.copy()
     env.update(
@@ -2882,12 +2889,14 @@ def run_duckdb_control_plane(duckdb_path: Path, base_url: str) -> str:
         env=env,
         text=True,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stderr=subprocess.PIPE,
         check=False,
     )
-    if result.returncode != 0:
-        raise AssertionError(f"duckdb control-plane smoke exited with {result.returncode}\n{result.stdout}")
-    return result.stdout
+    output = result.stdout + result.stderr
+    # The last query is meant to fail.
+    if result.returncode != 1:
+        raise AssertionError(f"duckdb control-plane smoke exited with {result.returncode}\n{output}")
+    return output
 
 
 def assert_control_plane(output: str):
@@ -2905,6 +2914,8 @@ def assert_control_plane(output: str):
         "AI document parser response must contain an elements array",
         "document-error",
         "remote parser failed",
+        "Page 1 and page 2 is unreadable",
+        "AI document parser returned an error: page 2 is unreadable",
     ):
         if expected not in output:
             raise AssertionError(f"control-plane output missing {expected!r}\n{output}")
@@ -2913,12 +2924,10 @@ def assert_control_plane(output: str):
         "/v1/endpoints/provision",
         "/v1/endpoints/status",
         "/v1/endpoints/deprovision",
-        "/v1/documents/parse",
-        "/v1/documents/parse",
-        "/v1/documents/parse",
+        *["/v1/documents/parse"] * 5,
     ]:
         raise AssertionError(f"unexpected control-plane requests: {MockProviderHandler.control_plane_requests}")
-    if MockProviderHandler.control_plane_authorization_headers != ["Bearer control-token"] * 6:
+    if MockProviderHandler.control_plane_authorization_headers != ["Bearer control-token"] * 8:
         raise AssertionError(
             f"unexpected control-plane authorization: {MockProviderHandler.control_plane_authorization_headers}"
         )

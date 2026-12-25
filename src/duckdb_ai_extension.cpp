@@ -9810,19 +9810,12 @@ void LoadDocumentElements(const DocumentParseBindData &bind_data, DocumentParseS
 		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
 		auto document_id = SqlJsonString(root, "document_id");
 		auto root_error = SqlJsonString(root, "error");
+		if (!root_error.empty() && bind_data.options.fail_on_error) {
+			throw IOException("AI document parser returned an error: %s", root_error);
+		}
 		auto elements =
 		    root && duckdb_yyjson::yyjson_is_obj(root) ? duckdb_yyjson::yyjson_obj_get(root, "elements") : nullptr;
-		if (!elements || !duckdb_yyjson::yyjson_is_arr(elements)) {
-			if (!root_error.empty()) {
-				DocumentElement result;
-				result.document_id = document_id;
-				result.error = root_error;
-				state.elements.push_back(std::move(result));
-				return;
-			}
-			throw IOException("AI document parser response must contain an elements array");
-		}
-		if (elements && duckdb_yyjson::yyjson_is_arr(elements)) {
+		if (duckdb_yyjson::yyjson_is_arr(elements)) {
 			duckdb_yyjson::yyjson_val *element;
 			size_t index;
 			size_t max;
@@ -9845,8 +9838,11 @@ void LoadDocumentElements(const DocumentParseBindData &bind_data, DocumentParseS
 				result.has_confidence = SqlJsonDouble(element, "confidence", result.confidence);
 				state.elements.push_back(std::move(result));
 			}
+		} else if (root_error.empty()) {
+			throw IOException("AI document parser response must contain an elements array");
 		}
-		if (state.elements.empty()) {
+		// A parser can also stop after some of the elements.
+		if (state.elements.empty() || !root_error.empty()) {
 			DocumentElement result;
 			result.document_id = document_id;
 			result.error = root_error.empty() ? "AI document parser returned no elements" : root_error;

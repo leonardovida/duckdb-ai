@@ -3727,7 +3727,8 @@ std::string StripReasoning(const std::string &text, const std::string &prompt, b
 	return text;
 }
 
-std::string NativeResponseJson(const std::string &body) {
+std::string NativeResponseJson(const ProviderConfig &config, const HttpResponse &response) {
+	auto &body = response.body;
 	std::string error;
 	auto doc = ReadYyjsonDocument(body, error);
 	if (doc) {
@@ -3755,7 +3756,9 @@ std::string NativeResponseJson(const std::string &body) {
 		auto event_error = YyjsonObjectGet(root, "error");
 		if (type == "error" || type == "response.failed" ||
 		    (event_error && !duckdb_yyjson::yyjson_is_null(event_error))) {
-			throw IOException("Provider event stream returned an error");
+			auto failure = response;
+			failure.body = data;
+			throw IOException("%s", ProviderErrorDetail(config, failure));
 		}
 		if (type == "message_stop" || type == "response.completed" || type == "response.incomplete") {
 			done = true;
@@ -3886,7 +3889,7 @@ int64_t CheckedTokenSum(std::initializer_list<int64_t> counts) {
 CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpResponse &response, bool native = false,
                                        const std::string &prompt = std::string()) {
 	std::string error;
-	auto body = native ? NativeResponseJson(response.body) : response.body;
+	auto body = native ? NativeResponseJson(config, response) : response.body;
 	auto doc = ReadYyjsonDocument(body, error);
 	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
 
@@ -3898,7 +3901,7 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 		// Workers AI wraps model output in {"result": ..., "success": ..., "errors": [...]}.
 		auto success = YyjsonObjectGet(root, "success");
 		if (success && duckdb_yyjson::yyjson_is_false(success)) {
-			throw IOException("Cloudflare Workers AI response reported success=false");
+			throw IOException("%s", ProviderErrorDetail(config, response));
 		}
 		auto inner = YyjsonObjectGet(root, "result");
 		if (inner && duckdb_yyjson::yyjson_is_obj(inner)) {

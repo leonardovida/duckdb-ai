@@ -53,6 +53,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_is_read_only_sql()` and the SQL functions reject more functions that change something, such as `dbgen()`, `s3_delete_bucket()`, `iceberg_expire_snapshots()` and `mssql_exec()`, and `nextval()` in the `FOR` of a `PIVOT`. They passed as read-only. [#197](https://github.com/leonardovida/duckdb-ai/pull/197)
 - `postgres_query()`, `sqlite_query()`, `odbc_query()` and similar functions only count as read-only when the SQL that they send is a plain string with one read-only `SELECT`. `postgres_query('db', 'DELETE FROM t RETURNING *')` passed. [#197](https://github.com/leonardovida/duckdb-ai/pull/197)
 - Usage logs in the `otlp_json` format have a time, a severity number and `ai.cache_hit`. Some collectors, such as Quickwit, drop a record without a time, and the tokens of a cached answer looked like new ones. [#198](https://github.com/leonardovida/duckdb-ai/pull/198)
+- `ai_parse_document()` no longer hides the error of a partly parsed document. By default the query fails, and `fail_on_error := false` returns the parsed elements and a row with the error. [#199](https://github.com/leonardovida/duckdb-ai/pull/199)
+- A failed event stream in `ai_provider_call()` and a failed Cloudflare decision tell the provider's reason. [#199](https://github.com/leonardovida/duckdb-ai/pull/199)
 
 ## 0.13.1 - 2026-12-24
 

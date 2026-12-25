@@ -122,7 +122,10 @@ def run(duckdb_path):
                     answers = {}
                 result = {"model": body["model"], "answers": answers, "usage": {"input_tokens": 40, "output_tokens": 0}}
             if cloudflare:
-                result = {"result": result, "success": marker != "cf-failure", "errors": [], "messages": []}
+                result = {"result": result, "success": True, "errors": [], "messages": []}
+                if marker == "cf-failure":
+                    errors = [{"code": 7009, "message": "Upstream service unavailable"}]
+                    result.update({"result": None, "success": False, "errors": errors})
             data = json.dumps(result).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -460,7 +463,7 @@ def run(duckdb_path):
         rows = decide("'bad-label'", ", provider := 'perplexity', on_error := 'null'")
         assert rows == [dict.fromkeys(expected)], rows
         decide_error = "SELECT ai_decide('cf-failure', {u: MAP {'true': 'y', 'false': 'n'}}, provider := 'cloudflare');"
-        query(decide_error, error="success=false")
+        query(decide_error, error="Upstream service unavailable")
         query(
             "SELECT ai_decide('missing-answer', {u: MAP {'true': 'y', 'false': 'n'}}, provider := 'ollama');",
             error="missing or mismatched answer",

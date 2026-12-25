@@ -1348,6 +1348,10 @@ FROM ai_parse_document(
 Result columns: `document_id`, `page`, `element_index`, `element_type`, `text`,
 `markdown`, `bbox`, `confidence`, `metadata`, `error`.
 
+When the parser reports an error for the document, the query fails. With
+`fail_on_error := false`, the function returns the elements that were parsed
+and a last row with the `error`.
+
 ## SQL assistant functions
 
 #### `ai_sql(question[, schema_context[, model[, provider]]])`
