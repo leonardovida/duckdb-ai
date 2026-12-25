@@ -32,6 +32,12 @@ public:
 	    : tenant(std::move(tenant)), session_id(std::move(session_id)) {
 	}
 
+	//! A statement that was prepared before the lock still has the tenant and the limits of that time.
+	RebindQueryInfo OnRebindPreparedStatement(ClientContext &, BindPreparedStatementCallbackInfo &,
+	                                          RebindQueryInfo) override {
+		return RebindQueryInfo::ATTEMPT_TO_REBIND;
+	}
+
 	const std::string tenant;
 	//! The Quack session of this connection, or empty.
 	const std::string session_id;

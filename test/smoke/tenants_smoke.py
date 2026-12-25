@@ -2,6 +2,7 @@
 """A connection with a locked tenant cannot use another tenant, raise its limits or see what others do."""
 
 import argparse
+import ctypes
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -122,6 +123,25 @@ def one_tenant(library):
             db.run("FROM ai_eval('labeled', models := ['openai/gpt-5.6-luna'])", acme)
 
 
+def prepared_before_the_lock(library):
+    with Database(library) as db:
+        connection = db.connect()
+        api, statement, result = db.client.db, ctypes.c_void_p(), db.client.Result()
+        for name, options in (("other", ", " + OTHER), ("free", "")):
+            db.run(f"PREPARE {name} AS SELECT ai_complete('x'{options})", connection)
+        sql = f"SELECT ai_complete('x', {OTHER})".encode()
+        assert api.duckdb_prepare(connection, sql, ctypes.byref(statement)) == 0
+        db.run("PRAGMA ai_lock_tenant('acme')", connection)
+        with fails('belongs to the tenant "acme"'):
+            db.run("EXECUTE other", connection)
+        assert api.duckdb_execute_prepared(statement, ctypes.byref(result)) != 0
+        assert b'belongs to the tenant "acme"' in api.duckdb_result_error(ctypes.byref(result))
+        db.client.finish(result)
+        api.duckdb_destroy_prepare(ctypes.byref(statement))
+        db.run("EXECUTE free", connection)
+        db.holds("(SELECT list(tenant) FROM ai_usage()) = ['acme']")
+
+
 def limits(library):
     with Database(library, "slow") as db, ThreadPoolExecutor(4) as pool:
         ask = "SELECT ai_complete('q ' || i{}) FROM range(8) t(i)"
@@ -218,7 +238,7 @@ if __name__ == "__main__":
     # The database reads its defaults from the environment of this process.
     for name in [name for name in os.environ if name.startswith("DUCKDB_AI_")]:
         del os.environ[name]
-    for check in (one_tenant, limits, quack_hooks):
+    for check in (one_tenant, prepared_before_the_lock, limits, quack_hooks):
         started = time.monotonic()
         check(args.library)
         print(f"ok {check.__name__} ({time.monotonic() - started:.1f}s)")
