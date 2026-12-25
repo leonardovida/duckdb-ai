@@ -17,18 +17,25 @@ LIMITS = {"dashscope": 10, "cohere": 96, "gemini": 100, "cloudflare": 100, "open
 # What the providers' documentation says about schemas. A request that breaks one of these rules gets HTTP 400.
 NUMBERS = {"minimum", "maximum", "multipleOf"}
 LENGTHS = {"minLength", "maxLength"}
+ITEMS = {"minItems", "maxItems", "uniqueItems"}
+COMBINED = {"oneOf", "allOf", "not", "patternProperties"}
 UNSUPPORTED = {
-    "openai": {"oneOf", "allOf", "uniqueItems"},
-    "groq": {"oneOf", "allOf", "uniqueItems"},
-    "azure": {"oneOf", "allOf", "pattern", "format", "minItems", "maxItems", "uniqueItems", *NUMBERS, *LENGTHS},
+    "openai": {"uniqueItems", *COMBINED},
+    "groq": {"uniqueItems", *COMBINED},
+    "azure": {"pattern", "format", *COMBINED, *ITEMS, *NUMBERS, *LENGTHS},
     "anthropic": {"oneOf", "maxItems", "uniqueItems", *NUMBERS},
     "bedrock": {"oneOf", "maxItems", "uniqueItems", *NUMBERS, *LENGTHS},
-    "cerebras": {"oneOf", "pattern", "format", "minItems", "maxItems"},
-    "cohere": {"oneOf", "allOf", "minItems", "maxItems", "uniqueItems", *NUMBERS, *LENGTHS},
+    "cerebras": {"pattern", "format", *COMBINED, *ITEMS, *LENGTHS},
+    "volcengine": {"not", "patternProperties", "pattern", "format", *ITEMS, *NUMBERS, *LENGTHS},
+    "dashscope": {"patternProperties", "multipleOf", "uniqueItems"},
+    "cohere": {"oneOf", "allOf", *ITEMS, *NUMBERS, *LENGTHS},
 }
 CLOSED_OBJECTS = {"openai", "groq", "azure", "anthropic", "bedrock", "cerebras"}
-# With "strict": true.
 ALL_REQUIRED = {"openai", "groq", "azure"}
+NOTHING_OPEN = {"cerebras", *ALL_REQUIRED}
+# These providers have no rules without "strict": true.
+STRICT_ONLY = {"volcengine", *NOTHING_OPEN}
+MODELS = {"groq": "openai/gpt-oss-20b"}
 JSON_MODE_ONLY = ("deepseek", "mimo", "siliconflow", "zai")
 # These take a schema, but {"type": "json_object"} is an error or has no effect.
 NO_JSON_MODE = {
@@ -57,7 +64,7 @@ def broken_rule(provider, body):
             body["response_format"]["json_schema"]["schema"],
             body["response_format"]["json_schema"]["strict"],
         )
-    if provider in ALL_REQUIRED and not strict:
+    if provider in STRICT_ONLY and not strict:
         return None
     for part in subschemas(schema):
         if UNSUPPORTED[provider] & set(part):
@@ -66,8 +73,12 @@ def broken_rule(provider, body):
             return "'additionalProperties' is required to be supplied and to be false"
         if provider in ALL_REQUIRED and set(part.get("required", [])) != set(part.get("properties", {})):
             return "'required' is required to be supplied and to be an array including every key in properties"
-        if provider in ALL_REQUIRED and not {"type", "anyOf", "$ref"} & set(part):
+        if provider in NOTHING_OPEN and not {"type", "anyOf", "$ref"} & set(part):
             return "schema must have a 'type' key"
+        if provider in NOTHING_OPEN and part.get("type") == "object" and part.get("additionalProperties") is not False:
+            return "a free-form object is not permitted"
+        if provider == "cerebras" and part.get("$ref") == "#":
+            return "recursive schemas are not supported"
         if provider in ALL_REQUIRED and "$ref" in part and len(part) > 1:
             return f"$ref cannot have keywords {set(part) - {'$ref'}}"
         if provider in ALL_REQUIRED and part.get("format") == "uri":
@@ -92,7 +103,8 @@ def check_json_mode(mock, ask, schema_call, schema):
 
     mock.rule = json_mode_rule
     option = "response_format := 'json_object'"
-    for provider, model in (*NO_JSON_MODE.items(), ("openai", "m"), ("deepseek", "m"), ("openrouter", "claude-m")):
+    other = (("openai", "m"), ("deepseek", "m"), ("openrouter", "claude-m"), ("dashscope", "qwen-plus"))
+    for provider, model in (*NO_JSON_MODE.items(), *other):
         api_has_mode = provider not in NO_JSON_MODE
         for call, instructed in (
             (f"ai_complete('x', {option})", True),
@@ -105,26 +117,38 @@ def check_json_mode(mock, ask, schema_call, schema):
             assert system_text(body).count("Return only valid JSON.") == instructed, (provider, call, body)
             assert ("Be brief." in system_text(body)) == ("brief" in call), (provider, call, body)
         assert "response_format" not in ask(provider, "ai_complete('x')", model=model)[1], provider
-    # Databricks turns a schema into a forced tool call, which newer Claude models reject. Snowflake's other models
-    # ignore the schema.
+    # Databricks turns a schema into a forced tool call, which newer Claude models reject. Other models have JSON mode
+    # only, or they ignore the schema.
     for provider, model, sent, instructed in (
-        ("databricks", "databricks-claude-sonnet-4-5", True, False),
-        ("databricks", "databricks-claude-opus-5", True, False),
-        ("databricks", "databricks-claude-haiku-5-5", False, True),
-        ("databricks", "system.ai.claude-fable-5-1", False, True),
-        ("databricks", "databricks-gpt-oss-120b", True, False),
-        ("snowflake", "claude-sonnet-4-5", True, False),
-        ("snowflake", "openai-gpt-5.2", True, False),
-        ("snowflake", "llama4-maverick", True, True),
+        ("databricks", "databricks-claude-sonnet-4-5", "json_schema", False),
+        ("databricks", "databricks-claude-opus-5", "json_schema", False),
+        ("databricks", "databricks-claude-haiku-5-5", None, True),
+        ("databricks", "system.ai.claude-fable-5-1", None, True),
+        ("databricks", "databricks-gpt-oss-120b", "json_schema", False),
+        ("snowflake", "claude-sonnet-4-5", "json_schema", False),
+        ("snowflake", "openai-gpt-5.2", "json_schema", False),
+        ("snowflake", "llama4-maverick", "json_schema", True),
+        ("groq", "openai/gpt-oss-20b", "json_schema", False),
+        ("groq", "llama-3.3-70b-versatile", "json_object", True),
+        ("dashscope", "qwen-plus", "json_schema", True),
+        ("qianfan", "ernie-5.1", "json_object", True),
+        ("qianfan", "ernie-5.5-flash-preview", "json_schema", False),
+        ("qianfan", "ernie-x1-turbo-32k", None, True),
+        ("qianfan", "deepseek-v4-flash", "json_schema", False),
     ):
         body = ask(provider, schema_call, model=model)[1]
-        assert ("response_format" in body) == sent, (provider, model, body)
-        assert not sent or body["response_format"]["type"] == "json_schema", (provider, model, body)
+        assert body.get("response_format", {}).get("type") == sent, (provider, model, body)
         # ai_complete_json() puts the schema into its own system prompt.
         assert system_text(body).count(schema) == 1, (provider, model, body)
         body = ask(provider, "ai_score('x', 'is short')", model=model)[1]
-        assert ("response_format" in body) == sent, (provider, model, body)
+        assert body.get("response_format", {}).get("type") == sent, (provider, model, body)
         assert ('"score":{"type":"number"' in system_text(body)) == instructed, (provider, model, body)
+    # Groq has no schemas in a stream.
+    stream = f"ai_chat_stream([{{role: 'user', content: 'x'}}], response_schema := '{schema}')"
+    for provider, model, sent in (("groq", MODELS["groq"], "json_object"), ("cerebras", "m", "json_schema")):
+        body = ask(provider, f"(SELECT string_agg(delta, '') FROM {stream})", model=model)[1]
+        assert body["stream"] is True and body["response_format"]["type"] == sent, body
+        assert system_text(body).count(schema) == (sent == "json_object"), body
     mock.rule = None
 
 
@@ -143,12 +167,34 @@ def check_schemas(mock, run):
         "required": ["name", "day", "tags", "main", "last", "size", "links"],
         "$defs": {"tag": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
     }
-    optional = {**record, "required": ["name"]}
-    combined = {"type": "object", "properties": {"a": {"enum": ["x"]}}, "allOf": [{"properties": {"b": {}}}]}
+    text = {"type": "string"}
+    schemas = {
+        "record": record,
+        "optional": {**record, "required": ["name"]},
+        "combined": {"type": "object", "properties": {"a": {"enum": ["x"]}}, "allOf": [{"properties": {"b": {}}}]},
+        # Closing this object would only allow an empty one.
+        "free": {"type": "object", "properties": {"any": {"type": "object"}}, "required": ["any"]},
+        "recursive": {
+            "type": "object",
+            "properties": {"next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}},
+            "required": ["next"],
+        },
+        "negated": {"type": "object", "properties": {"a": {**text, "not": {"const": "y"}}}, "required": ["a"]},
+        "patterns": {"type": "object", "properties": {"a": text}, "patternProperties": {"^x": text}},
+    }
+    # With "strict", a provider guarantees the format of a reply. It is an error with the other schemas.
+    guaranteed = {
+        **dict.fromkeys(ALL_REQUIRED, ("record", "recursive")),
+        "cerebras": ("record", "optional"),
+        "volcengine": ("record", "optional", "combined", "free", "recursive"),
+    }
+    kinds = {**dict.fromkeys(guaranteed, tuple(schemas)), "dashscope": ("record", "optional", "patterns")}
+    optional = schemas["optional"]
     value = {"name": "Ada", "day": "2026-01-02", "tags": [{"id": 7}], "size": 10, "links": ["https://example.com"]}
-    value.update(main={"id": 7}, last={"id": 7}, score=0.25, a="x")
+    value.update(main={"id": 7}, last={"id": 7}, score=0.25, a="x", any={"b": 1}, next=None)
 
-    def ask(provider, call, reply=value, model="m"):
+    def ask(provider, call, reply=value, model=None):
+        model = model or MODELS.get(provider, "m")
         text = json.dumps(reply)
         mock.reply = {
             "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
@@ -164,16 +210,18 @@ def check_schemas(mock, run):
     for provider in UNSUPPORTED:
         mock.rule = lambda body, provider=provider: broken_rule(provider, body)
         assert ask(provider, "ai_score('x', 'is short')")[0] == 0.25
-        for schema in (record, optional, *([combined] if provider in ALL_REQUIRED else [])):
-            assert json.loads(ask(provider, json_call(schema))[0]) == value, provider
+        for name in kinds.get(provider, ("record", "optional")):
+            answer, body = ask(provider, json_call(schemas[name]))
+            assert json.loads(answer) == value, (provider, name, answer)
+            if provider in guaranteed:
+                strict = body["response_format"]["json_schema"]["strict"]
+                assert strict is (name in guaranteed[provider]), (provider, name, body)
         answer, body = ask(provider, f"ai_extract_record('x', '{json.dumps(record)}')")
         assert answer["tags"] == [{"id": 7}], (provider, answer)
-        if provider in ALL_REQUIRED:
-            # OpenAI guarantees the format of this schema. An optional property would be an error with "strict".
-            assert body["response_format"]["json_schema"]["strict"] is True, (provider, body)
-            body = ask(provider, json_call(optional))[1]
-            assert body["response_format"]["json_schema"]["strict"] is False, (provider, body)
     mock.rule = None
+    # Groq's safety model has no guarantee for any schema.
+    body = ask("groq", json_call(record), model="openai/gpt-oss-safeguard-20b")[1]
+    assert body["response_format"]["json_schema"]["strict"] is False, body
     # The model still reads a limit that is an error in the schema, and the reply is checked against the original.
     body = ask("anthropic", json_call(record))[1]["output_config"]["format"]["schema"]
     assert body["properties"]["name"] == record["properties"]["name"], body
@@ -211,10 +259,8 @@ def check_schemas(mock, run):
     inner = {"type": "object", "properties": {"n": {"$ref": "#/$defs/id/oneOf/0"}}, "$defs": {"id": options}}
     body = ask("openai", json_call(inner), {"n": 1})[1]["response_format"]["json_schema"]
     assert body["schema"]["$defs"]["id"] == options and body["strict"] is False, body
-    # Free-form objects stay as they are: closing them would only allow an empty object.
-    free = {"type": "object", "properties": {"any": {"type": "object"}}, "required": ["any"]}
-    body = ask("openai", json_call(free), {"any": {"a": 1}})[1]["response_format"]["json_schema"]
-    assert body["schema"]["properties"]["any"] == {"type": "object"} and body["strict"] is False, body
+    body = ask("openai", json_call(schemas["free"]))[1]["response_format"]["json_schema"]
+    assert body["schema"]["properties"]["any"] == {"type": "object"}, body
 
     for provider in JSON_MODE_ONLY:
         for call in (json_call(record), "ai_score('x', 'is short')", json_call(record).replace("_json(", "(")):

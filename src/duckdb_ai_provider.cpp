@@ -2526,6 +2526,11 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 		// LM Studio.
 		return "\nThis server has no JSON mode. Pass a response_schema, such as '{\"type\": \"object\"}'.";
 	}
+	if (message.find("when enable_thinking is true") != std::string::npos ||
+	    message.find("enable_thinking must be set to false") != std::string::npos) {
+		// Alibaba Cloud Model Studio.
+		return "\nTurn thinking off: request_options := '{\"enable_thinking\": false}'.";
+	}
 	return "";
 }
 
@@ -3056,13 +3061,19 @@ bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const Complet
 	       ClaudeRejectsSamplingParameters(config.model) || ModelHasFixedTemperature(config);
 }
 
+enum class FormatSupport : uint8_t {
+	//! The API answers a request with an error.
+	NONE,
+	//! The API takes the format, but the model does not apply it.
+	IGNORED,
+	APPLIED
+};
+
 struct JsonFormats {
 	//! {"type": "json_object"}, which asks for JSON without a schema.
-	bool object = true;
+	FormatSupport object = FormatSupport::APPLIED;
 	//! {"type": "json_schema"}, which takes a schema.
-	bool schema = true;
-	//! The API takes both, but the model does not apply them.
-	bool ignored = false;
+	FormatSupport schema = FormatSupport::APPLIED;
 };
 
 //! The formats that the documentation of an API lists. OpenRouter and other gateways translate JSON mode for Claude.
@@ -3074,21 +3085,40 @@ JsonFormats ReadJsonFormats(const ProviderConfig &config, const CompletionOption
 		return model.find(part) != std::string::npos;
 	};
 	if (provider == "deepseek" || provider == "mimo" || provider == "siliconflow" || provider == "zai") {
-		formats.schema = false;
+		formats.schema = FormatSupport::NONE;
 	} else if (provider == "minimax") {
 		// Only the older MiniMax-Text-01 applies them.
-		formats.ignored = true;
+		formats.object = formats.schema = FormatSupport::IGNORED;
+	} else if (provider == "dashscope") {
+		// For most models, a schema only turns on JSON mode.
+		formats.schema = FormatSupport::IGNORED;
+	} else if (provider == "groq") {
+		if (options.on_text || !(has_name("gpt-oss") || has_name("qwen3.8") || has_name("muse-spark"))) {
+			formats.schema = FormatSupport::NONE;
+		}
+	} else if (provider == "qianfan") {
+		if (has_name("ernie") && !has_name("ernie-5.5")) {
+			formats.schema = FormatSupport::NONE;
+		}
+		if (has_name("ernie-x1")) {
+			formats.object = FormatSupport::NONE;
+		}
 	} else if (provider == "perplexity" || config.protocol == "anthropic_messages") {
-		formats.object = false;
+		formats.object = FormatSupport::NONE;
 	} else if (provider == "snowflake") {
-		formats.object = !has_name("claude");
-		formats.ignored = !has_name("claude") && (!has_name("gpt-") || has_name("gpt-oss"));
+		if (has_name("claude")) {
+			formats.object = FormatSupport::NONE;
+		} else if (!has_name("gpt-") || has_name("gpt-oss")) {
+			formats.object = formats.schema = FormatSupport::IGNORED;
+		}
 	} else if (provider == "databricks" && has_name("claude")) {
-		formats.object = false;
+		formats.object = FormatSupport::NONE;
 		// Databricks turns the schema into a forced tool call. Claude 5.5 and Fable 5.1 reject that, and so does a
 		// stream.
 		auto forced_tools = has_name("fable-") || has_name("mythos-") ? 500 : 504;
-		formats.schema = !options.on_text && ReadClaudeVersion(config.model) <= forced_tools;
+		if (options.on_text || ReadClaudeVersion(config.model) > forced_tools) {
+			formats.schema = FormatSupport::NONE;
+		}
 	}
 	return formats;
 }
@@ -3100,7 +3130,7 @@ std::string JsonInstruction(const ProviderConfig &config, const std::string &pro
 		return options.system_prompt.find(text) != std::string::npos;
 	};
 	if (!options.response_schema.empty()) {
-		auto applied = formats.schema && !formats.ignored;
+		auto applied = formats.schema == FormatSupport::APPLIED;
 		return applied || has_system_text(options.response_schema)
 		           ? ""
 		           : "Return only valid JSON that follows this JSON Schema:\n" + options.response_schema;
@@ -3110,7 +3140,7 @@ std::string JsonInstruction(const ProviderConfig &config, const std::string &pro
 		return "";
 	}
 	// OpenAI and others reject JSON mode in a request that does not mention JSON.
-	auto applied = formats.object && !formats.ignored &&
+	auto applied = formats.object == FormatSupport::APPLIED &&
 	               LowerAscii(options.system_prompt + "\n" + prompt).find("json") != std::string::npos;
 	return applied ? "" : instruction;
 }
@@ -3118,14 +3148,14 @@ std::string JsonInstruction(const ProviderConfig &config, const std::string &pro
 std::string OpenAIResponseFormatJson(const ProviderConfig &config, const CompletionOptions &options) {
 	ValidateResponseSchema(options);
 	auto formats = ReadJsonFormats(config, options);
-	if (!options.response_schema.empty() && formats.schema) {
+	if (!options.response_schema.empty() && formats.schema != FormatSupport::NONE) {
 		auto schema = SchemaForProvider(config.provider, config.model, options.response_schema);
 		return "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"duckdb_ai_response\","
 		       "\"schema\":" +
 		       schema.json + ",\"strict\":" + (schema.strict ? "true" : "false") + "}}";
 	}
 	auto json = !options.response_schema.empty() || JsonObjectFormatWithoutSchema(options);
-	return json && formats.object ? "\"response_format\":{\"type\":\"json_object\"}" : "";
+	return json && formats.object != FormatSupport::NONE ? "\"response_format\":{\"type\":\"json_object\"}" : "";
 }
 
 //! OpenAI's reasoning models reject max_tokens.

@@ -168,18 +168,25 @@ Providers support different parts of JSON Schema and answer the rest with HTTP
 400. The extension adapts `response_schema` to the provider:
 
 - An object that lists `properties` gets `"additionalProperties": false` where
-  the provider requires it, for example OpenAI, Azure and Claude.
+  the provider asks for it, for example OpenAI, Azure and Claude.
 - OpenAI and compatible APIs guarantee the format of a reply (`"strict": true`)
   only when `required` lists every property. With an optional property, the
   extension sends `"strict": false`, and the model follows the schema without a
   guarantee. To get the guarantee, require the property and allow `null`:
-  `{"type": ["string", "null"]}`.
+  `{"type": ["string", "null"]}`. Cerebras and Volcengine allow optional
+  properties, but have no guarantee for a schema with `not`, `if` or
+  `patternProperties`. Cerebras also has none for free-form objects and for
+  recursive schemas.
 - A limit that the provider does not support, such as `minimum` and `maxItems`
   for Claude, moves to the `description`, where the model still reads it.
 - The schema goes into the system prompt when the API has no parameter for it or
   the model does not apply it. This is the case for DeepSeek, MiMo, SiliconFlow,
-  Z.ai and MiniMax, for Snowflake's models other than Claude and OpenAI's, and
-  for Claude 5.5 and later on Databricks.
+  Z.ai, MiniMax and DashScope, and for some models of other providers:
+  - Groq: all models but GPT-OSS, Qwen 3.8 and Muse Spark, and every
+    `ai_chat_stream`.
+  - Baidu Qianfan: ERNIE models before 5.5.
+  - Snowflake: all models but Claude and OpenAI's GPT.
+  - Databricks: Claude 5.5 and later.
 
 `ai_complete_json`, `ai_complete_record` and `ai_extract_record` check every
 reply against the schema as you wrote it.
@@ -1050,6 +1057,16 @@ SELECT ai_embed(
     secret := 'dashscope_ai',
     model := 'text-embedding-v4'
 )[1] AS first_embedding_value;
+```
+
+Some Qwen models think by default and reject a response format while they do
+(`Json mode response is not supported when enable_thinking is true`). Turn
+thinking off for functions such as `ai_score` and `ai_extract_record`:
+
+```sql
+SELECT ai_score('The delivery was late.', 'is about shipping',
+    secret := 'dashscope_ai', model := 'qwen3.6-plus',
+    request_options := '{"enable_thinking": false}');
 ```
 
 Aliases `dashscope`, `qwen`, `alibaba`, `alibaba_model_studio`, and

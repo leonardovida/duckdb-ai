@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <memory>
+#include <unordered_map>
 #include <vector>
 
 namespace duckdb {
@@ -20,11 +21,22 @@ namespace {
 using duckdb_yyjson::yyjson_mut_doc;
 using duckdb_yyjson::yyjson_mut_val;
 
+//! The schemas that a provider accepts with "strict", which guarantees the format of a reply.
+enum class StrictSchemas : uint8_t {
+	ANY,
+	//! No conditions, such as "not" and "if".
+	NO_CONDITIONS,
+	//! Also no free-form objects, combined schemas or recursion. This is what Cerebras documents.
+	CLOSED,
+	//! Also no optional properties, but recursion. These are OpenAI's rules.
+	ALL_REQUIRED,
+	NONE
+};
+
 struct SchemaRules {
 	//! An object must forbid the properties that it does not list.
 	bool closed_objects = false;
-	//! "strict" is an error with an optional property, with any JSON object as a value, or with combined schemas.
-	bool openai_strict = false;
+	StrictSchemas strict = StrictSchemas::ANY;
 	//! Limits on a value that the provider does not support, except for the values below.
 	std::vector<std::string> limits;
 	std::vector<std::string> formats;
@@ -68,7 +80,9 @@ SchemaRules RulesFor(const std::string &provider, const std::string &model) {
 	} else if (bedrock_gpt || is_one_of({"openai", "azure", "groq", "openrouter", "vercel", "snowflake", "huggingface",
 	                                     "openai_compatible"})) {
 		rules.closed_objects = true;
-		rules.openai_strict = true;
+		// Groq has no guarantee for its safety model.
+		auto best_effort = provider == "groq" && has_name("safeguard");
+		rules.strict = best_effort ? StrictSchemas::NONE : StrictSchemas::ALL_REQUIRED;
 		add_rare_limits();
 		add_limits({"format", "default"});
 		if (provider == "azure") {
@@ -84,9 +98,18 @@ SchemaRules RulesFor(const std::string &provider, const std::string &model) {
 		add_limits({"minLength", "maxLength", "format"});
 	} else if (provider == "cerebras") {
 		rules.closed_objects = true;
-		add_limits({"minItems", "maxItems", "pattern", "format"});
+		rules.strict = StrictSchemas::CLOSED;
+		add_rare_limits();
+		add_limits({"minItems", "maxItems", "minLength", "maxLength", "pattern", "format", "examples"});
+	} else if (provider == "volcengine") {
+		rules.closed_objects = true;
+		rules.strict = StrictSchemas::NO_CONDITIONS;
+		add_common_limits();
+		add_rare_limits();
+		add_limits({"minLength", "maxLength", "pattern", "format"});
 	} else if (provider == "dashscope") {
-		add_limits({"multipleOf", "contains", "minContains", "maxContains", "uniqueItems", "propertyNames"});
+		add_limits({"multipleOf", "contains", "minContains", "maxContains", "uniqueItems", "additionalItems",
+		            "propertyNames", "patternProperties"});
 	} else if (provider == "mistral") {
 		rules.closed_objects = true;
 	}
@@ -116,6 +139,12 @@ public:
 			FindReferences(combined[i], false);
 		}
 		Adapt(root, true);
+		if (rules.strict == StrictSchemas::CLOSED || rules.strict == StrictSchemas::ALL_REQUIRED) {
+			strict = strict && duckdb_yyjson::yyjson_mut_equals_str(Get(root, "type"), "object");
+		}
+		if (rules.strict == StrictSchemas::CLOSED) {
+			strict = strict && Has(root, "properties") && !Has(root, "anyOf") && !IsRecursive(root);
+		}
 	}
 
 	bool changed = false;
@@ -130,8 +159,13 @@ private:
 		return Get(schema, keyword) != nullptr;
 	}
 
+	static size_t Count(yyjson_mut_val *schema, std::initializer_list<const char *> keywords) {
+		return std::count_if(keywords.begin(), keywords.end(),
+		                     [&](const char *keyword) { return Has(schema, keyword); });
+	}
+
 	static bool HasAny(yyjson_mut_val *schema, std::initializer_list<const char *> keywords) {
-		return std::any_of(keywords.begin(), keywords.end(), [&](const char *keyword) { return Has(schema, keyword); });
+		return Count(schema, keywords) > 0;
 	}
 
 	template <class VISIT>
@@ -184,19 +218,40 @@ private:
 		}
 	}
 
+	//! The schema in this document that a schema refers to, or nullptr.
+	yyjson_mut_val *FindTarget(yyjson_mut_val *schema) const {
+		auto reference = Get(schema, "$ref");
+		if (!duckdb_yyjson::yyjson_mut_is_str(reference)) {
+			return nullptr;
+		}
+		auto path = StringUtil::URLDecode(duckdb_yyjson::yyjson_mut_get_str(reference));
+		return StartsWith(path, "#") ? duckdb_yyjson::yyjson_mut_ptr_getn(root, path.data() + 1, path.size() - 1)
+		                             : nullptr;
+	}
+
+	//! Whether a reference leads back to a schema that contains it.
+	bool IsRecursive(yyjson_mut_val *schema) {
+		auto entry = is_open.emplace(schema, true);
+		if (!entry.second) {
+			return entry.first->second;
+		}
+		auto target = FindTarget(schema);
+		auto recursive = target && IsRecursive(target);
+		VisitSchemas(schema, false, [&](yyjson_mut_val *child, bool) { recursive = recursive || IsRecursive(child); });
+		is_open[schema] = false;
+		return recursive;
+	}
+
 	//! A reference can combine an object with other schemas, and its path can name a keyword that UseAnyOf replaces.
 	void FindReferences(yyjson_mut_val *schema, bool closable) {
-		auto reference = Get(schema, "$ref");
-		if (duckdb_yyjson::yyjson_mut_is_str(reference)) {
-			auto path = StringUtil::URLDecode(duckdb_yyjson::yyjson_mut_get_str(reference));
+		auto target = FindTarget(schema);
+		if (target) {
+			auto path = StringUtil::URLDecode(duckdb_yyjson::yyjson_mut_get_str(Get(schema, "$ref")));
 			if (StringUtil::Contains(path, "/oneOf/") || StringUtil::Contains(path, "/allOf/")) {
 				keep_keywords = true;
 			}
-			if (StartsWith(path, "#") && !(closable && HasOnePart(schema))) {
-				auto target = duckdb_yyjson::yyjson_mut_ptr_getn(root, path.data() + 1, path.size() - 1);
-				if (target && !IsCombined(target)) {
-					combined.push_back(target);
-				}
+			if (!(closable && HasOnePart(schema)) && !IsCombined(target)) {
+				combined.push_back(target);
 			}
 		}
 		VisitSchemas(schema, closable,
@@ -210,7 +265,7 @@ private:
 	void Adapt(yyjson_mut_val *schema, bool closable) {
 		if (!duckdb_yyjson::yyjson_mut_is_obj(schema)) {
 			// "true" stands for any value.
-			strict = false;
+			strict = rules.strict == StrictSchemas::ANY;
 			return;
 		}
 		UseAnyOf(schema);
@@ -283,15 +338,39 @@ private:
 		                   [&](const std::string &format) { return json == "\"" + format + "\""; });
 	}
 
-	//! OpenAI guarantees the format of a reply only when the schema leaves nothing open.
-	static bool AllowsStrict(yyjson_mut_val *schema) {
-		if (!HasAny(schema, {"type", "anyOf", "$ref"}) ||
-		    HasAny(schema,
-		           {"allOf", "oneOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas",
-		            "dependencies", "patternProperties", "unevaluatedProperties", "unevaluatedItems", "prefixItems"})) {
+	bool AllowsStrict(yyjson_mut_val *schema) const {
+		switch (rules.strict) {
+		case StrictSchemas::ANY:
+			return true;
+		case StrictSchemas::NONE:
+			return false;
+		case StrictSchemas::NO_CONDITIONS:
+			return !HasAny(schema, {"not", "if", "then", "else", "dependentRequired", "dependentSchemas",
+			                        "dependencies", "patternProperties", "additionalItems"});
+		case StrictSchemas::CLOSED:
+			// Cerebras rejects every keyword that its documentation does not list.
+			if (Count(schema, {"type", "enum", "const", "anyOf", "$ref", "$defs", "items", "prefixItems", "properties",
+			                   "required", "additionalProperties"}) +
+			        Count(schema, {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "title",
+			                       "description", "default", "$schema"}) <
+			    duckdb_yyjson::yyjson_mut_obj_size(schema)) {
+				return false;
+			}
+			break;
+		case StrictSchemas::ALL_REQUIRED:
+			if (HasAny(schema, {"allOf", "oneOf", "not", "if", "then", "else", "dependentRequired", "dependentSchemas",
+			                    "dependencies", "patternProperties", "unevaluatedProperties", "unevaluatedItems",
+			                    "prefixItems"})) {
+				return false;
+			}
+			break;
+		}
+		if (!HasAny(schema, {"type", "anyOf", "$ref"})) {
 			return false;
 		}
-		if (AllowsType(schema, "array") && !duckdb_yyjson::yyjson_mut_is_obj(Get(schema, "items"))) {
+		auto items = Get(schema, "items");
+		auto closed_tuple = Has(schema, "prefixItems") && duckdb_yyjson::yyjson_mut_is_false(items);
+		if (AllowsType(schema, "array") && !duckdb_yyjson::yyjson_mut_is_obj(items) && !closed_tuple) {
 			return false;
 		}
 		auto properties = Get(schema, "properties");
@@ -300,6 +379,9 @@ private:
 		}
 		if (!duckdb_yyjson::yyjson_mut_is_false(Get(schema, "additionalProperties"))) {
 			return false;
+		}
+		if (rules.strict == StrictSchemas::CLOSED) {
+			return true;
 		}
 		auto required = Get(schema, "required");
 		bool all_required = true;
@@ -330,6 +412,8 @@ private:
 	yyjson_mut_val *root;
 	//! Schemas that a reference combines with others.
 	std::vector<yyjson_mut_val *> combined;
+	//! The schemas that IsRecursive has seen, and whether it is still inside them.
+	std::unordered_map<yyjson_mut_val *, bool> is_open;
 	bool keep_keywords = false;
 };
 
@@ -356,10 +440,7 @@ ProviderSchema SchemaForProvider(const std::string &provider, const std::string 
 	if (adapter.changed) {
 		result.json = MutableJson(root);
 	}
-	if (rules.openai_strict) {
-		result.strict = adapter.strict &&
-		                duckdb_yyjson::yyjson_mut_equals_str(duckdb_yyjson::yyjson_mut_obj_get(root, "type"), "object");
-	}
+	result.strict = adapter.strict;
 	return result;
 }
 
