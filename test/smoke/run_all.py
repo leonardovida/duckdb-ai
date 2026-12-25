@@ -93,10 +93,12 @@ TIMED_SUITES = {"execution_deadline", "failover", "fair_workers"}
 LOCAL_SUITES = {"enrich_jobs", "chat_reads", "fair_workers", "tenants", "extension_upload"} | TIMED_SUITES
 # Not part of the default run: it needs a separate sanitizer build.
 SEPARATE_SUITES = {"sanitizer"}
-# Each mock server looks up the name of 127.0.0.1 when it starts, which takes 35 seconds on GitHub's Macs.
-RUN_WITHOUT_LOOKUP = """
-import os, runpy, socket, sys
+# Each mock server looks up the name of 127.0.0.1 when it starts, which takes 35 seconds on GitHub's Macs. With Python's
+# queue of 5 connections, some of many simultaneous requests wait a second.
+RUN_WITH_FAST_SERVERS = """
+import os, runpy, socket, socketserver, sys
 socket.getfqdn = str
+socketserver.TCPServer.request_queue_size = 128
 del sys.argv[0]
 sys.path[0] = os.path.dirname(sys.argv[0])
 runpy.run_path(sys.argv[0], run_name="__main__")
@@ -104,7 +106,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 
 def run_suite(name, library):
-    command = [sys.executable, "-c", RUN_WITHOUT_LOOKUP, str(ROOT / f"test/smoke/{name}_smoke.py")]
+    command = [sys.executable, "-c", RUN_WITH_FAST_SERVERS, str(ROOT / f"test/smoke/{name}_smoke.py")]
     if library and name in LIBRARY_SUITES:
         command += ["--library", str(library)]
     # A coding agent's environment switches the DuckDB CLI to another output format.

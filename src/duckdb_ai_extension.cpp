@@ -118,7 +118,7 @@ static_assert(sizeof(duckdb_ai::CompletionOptions) == 968 || sizeof(duckdb_ai::C
 #endif
 
 bool CompletionOptionsEqual(const duckdb_ai::CompletionOptions &left, const duckdb_ai::CompletionOptions &right) {
-	// Request operation IDs intentionally do not affect batching or provider configuration equality.
+	// The IDs of requests and calls intentionally do not affect batching or provider configuration equality.
 	return left.return_result == right.return_result && left.api == right.api &&
 	       left.request_options == right.request_options && left.model == right.model &&
 	       left.provider == right.provider && left.secret_name == right.secret_name &&
@@ -157,9 +157,8 @@ bool CompletionOptionsEqual(const duckdb_ai::CompletionOptions &left, const duck
 	       left.log_sample_rate == right.log_sample_rate && left.fail_on_error == right.fail_on_error &&
 	       left.on_error == right.on_error && left.response_format == right.response_format &&
 	       left.response_schema == right.response_schema && left.function_name == right.function_name &&
-	       left.query_id == right.query_id && left.model_options == right.model_options &&
-	       left.has_deadline_ms == right.has_deadline_ms && left.deadline_ms == right.deadline_ms &&
-	       left.fallback == right.fallback && left.tenant == right.tenant &&
+	       left.model_options == right.model_options && left.has_deadline_ms == right.has_deadline_ms &&
+	       left.deadline_ms == right.deadline_ms && left.fallback == right.fallback && left.tenant == right.tenant &&
 	       left.has_tenant_budget_usd == right.has_tenant_budget_usd &&
 	       left.tenant_budget_usd == right.tenant_budget_usd &&
 	       left.has_tenant_max_concurrent_requests == right.has_tenant_max_concurrent_requests &&
@@ -381,13 +380,17 @@ struct DocumentParseScanData : public GlobalTableFunctionState {
 	vector<DocumentElement> elements;
 };
 
-struct ClassifierBuildBindData : public FunctionData {
+struct ClassifierBuildBindData : public duckdb_ai::ModelCallData {
 	std::vector<std::string> labels;
 	duckdb_ai::CompletionOptions label_options;
 	duckdb_ai::CompletionOptions embedding_options;
 	idx_t sample_size = 256;
 	double quality_threshold = 0.8;
 	double confidence_margin = 0.05;
+
+	const std::string &QueryId() const override {
+		return label_options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<ClassifierBuildBindData>(*this);
@@ -412,10 +415,14 @@ struct ClassifierBuildState {
 	ClassifierReservoir *samples;
 };
 
-struct OptimizedClassifierBindData : public FunctionData {
+struct OptimizedClassifierBindData : public duckdb_ai::ModelCallData {
 	duckdb_ai::CompletionOptions fallback_options;
 	//! The artifact of each row adds the provider and the model.
 	duckdb_ai::CompletionOptions embedding_options;
+
+	const std::string &QueryId() const override {
+		return fallback_options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<OptimizedClassifierBindData>(*this);
@@ -583,7 +590,7 @@ vector<std::string> ReadIncludeTablesValue(const Value &value_p, const std::stri
 int64_t ReadSampleRowsValue(const Value &value_p, const std::string &function_name);
 int64_t ReadFixAttemptsValue(const Value &value_p, const std::string &function_name);
 
-struct AiCompletionBindData : public FunctionData {
+struct AiCompletionBindData : public duckdb_ai::ModelCallData {
 	explicit AiCompletionBindData(bool request_json_p, bool validate_json_output_p = false)
 	    : request_json(request_json_p), validate_json_output(validate_json_output_p) {
 	}
@@ -598,6 +605,10 @@ struct AiCompletionBindData : public FunctionData {
 	idx_t model_index = 0;
 	bool has_provider_arg = false;
 	idx_t provider_index = 0;
+
+	const std::string &QueryId() const override {
+		return options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<AiCompletionBindData>(*this);
@@ -661,7 +672,7 @@ struct AiRecordScanData : public GlobalTableFunctionState {
 	bool emitted;
 };
 
-struct AiExtractRecordBindData : public FunctionData {
+struct AiExtractRecordBindData : public duckdb_ai::ModelCallData {
 	std::string response_schema;
 	duckdb_ai::CompletionOptions options;
 	vector<AiRecordColumn> columns;
@@ -669,6 +680,10 @@ struct AiExtractRecordBindData : public FunctionData {
 	idx_t model_index = 0;
 	bool has_provider_arg = false;
 	idx_t provider_index = 0;
+
+	const std::string &QueryId() const override {
+		return options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<AiExtractRecordBindData>(*this);
@@ -687,7 +702,7 @@ enum class AiTaskKind : uint8_t { SUMMARIZE, SENTIMENT, FIX_GRAMMAR, REDACT, TRA
 
 enum class AiAggregateKind : uint8_t { GENERIC, SUMMARIZE };
 
-struct AiTaskBindData : public FunctionData {
+struct AiTaskBindData : public duckdb_ai::ModelCallData {
 	AiTaskBindData(AiTaskKind task_p, idx_t required_args_p) : task(task_p), required_args(required_args_p) {
 	}
 
@@ -701,6 +716,10 @@ struct AiTaskBindData : public FunctionData {
 	std::string label_descriptions;
 	std::string instructions;
 	std::string examples;
+
+	const std::string &QueryId() const override {
+		return options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<AiTaskBindData>(*this);
@@ -716,7 +735,7 @@ struct AiTaskBindData : public FunctionData {
 	}
 };
 
-struct AiAggregateBindData : public FunctionData {
+struct AiAggregateBindData : public duckdb_ai::ModelCallData {
 	explicit AiAggregateBindData(AiAggregateKind kind_p) : kind(kind_p) {
 	}
 
@@ -726,6 +745,10 @@ struct AiAggregateBindData : public FunctionData {
 	std::string separator = "\n---\n";
 	idx_t max_context_chars = 100000;
 	std::string overflow_policy = "hierarchical";
+
+	const std::string &QueryId() const override {
+		return options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<AiAggregateBindData>(*this);
@@ -750,7 +773,7 @@ struct AiAggregateState {
 	char *dataptr;
 };
 
-struct AiPromptSqlBindData : public FunctionData {
+struct AiPromptSqlBindData : public duckdb_ai::ModelCallData {
 	duckdb_ai::CompletionOptions options;
 	std::string schema_context;
 	PromptSchemaOptions schema_options;
@@ -761,6 +784,10 @@ struct AiPromptSqlBindData : public FunctionData {
 	bool has_provider_arg = false;
 	idx_t provider_index = 0;
 	int64_t fix_attempts = 0;
+
+	const std::string &QueryId() const override {
+		return options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<AiPromptSqlBindData>(*this);
@@ -2591,7 +2618,7 @@ bool SimilarityCacheOptionsEqual(const SimilarityOptionCache &cached, const duck
 	}
 	auto sanitized = options;
 	sanitized.api_key.clear();
-	return CompletionOptionsEqual(cached.options, sanitized);
+	return cached.options.query_id == sanitized.query_id && CompletionOptionsEqual(cached.options, sanitized);
 }
 
 struct SimilarityQueryCache {
@@ -9697,7 +9724,7 @@ struct DecisionQuestion {
 	std::vector<std::string> descriptions;
 };
 
-struct DecisionBindData : public FunctionData {
+struct DecisionBindData : public duckdb_ai::ModelCallData {
 	duckdb_ai::CompletionOptions options;
 	string eval_name;
 	string eval_run;
@@ -9708,6 +9735,10 @@ struct DecisionBindData : public FunctionData {
 	bool pack_rows = false;
 	idx_t batch_size = 32;
 	idx_t max_request_bytes = 48000;
+
+	const std::string &QueryId() const override {
+		return options.query_id;
+	}
 
 	unique_ptr<FunctionData> Copy() const override {
 		return make_uniq<DecisionBindData>(*this);
