@@ -62,7 +62,7 @@ def run(duckdb):
         )
         assert result == ["env=ci"], result
         columns = query("SELECT column_name FROM (DESCRIBE FROM ai_usage());")
-        assert columns[-1] == "tags", "saved SELECT * snapshots rely on new columns being last"
+        assert columns[-2:] == ["tags", "tenant"], "saved SELECT * snapshots rely on new columns being last"
     finally:
         mock.close()
 

@@ -12,6 +12,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/qualified_name.hpp"
 #include "duckdb/storage/object_cache.hpp"
+#include "duckdb_ai_tenants.hpp"
 #include "duckdb_ai_text.hpp"
 
 #include <array>
@@ -339,6 +340,7 @@ private:
 	//! A separate connection commits while the caller's statement is still running. It sees the same settings,
 	//! variables and search path, but no temporary tables.
 	void Prepare(Connection &connection) {
+		ShareLockedTenant(context, *connection.context);
 		connection.context->config.user_settings = context.config.user_settings;
 		connection.context->config.user_variables = context.config.user_variables;
 		auto &paths = ClientData::Get(context).catalog_search_path->GetSetPaths();

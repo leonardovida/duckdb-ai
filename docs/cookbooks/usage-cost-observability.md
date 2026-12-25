@@ -100,9 +100,10 @@ SELECT max(dropped_events) AS dropped_events
 FROM ai_usage_summary();
 ```
 
-From 0.13.0, `ai_usage()` has a `tags` column at the end. If your
-`ai_usage_events` table is older, add the column once with
-`ALTER TABLE ai_usage_events ADD COLUMN tags VARCHAR;`.
+New versions add columns to the end of `ai_usage()`. If your `ai_usage_events`
+table is older, add each missing column once, in this order: `tags` (0.13.0) with
+`ALTER TABLE ai_usage_events ADD COLUMN tags VARCHAR;`, and `tenant` (the release
+after 0.13.1) with `ALTER TABLE ai_usage_events ADD COLUMN tenant VARCHAR;`.
 
 If `dropped_events` is above 0, some events were evicted before the snapshot,
 so the totals below are low. Snapshot more often.

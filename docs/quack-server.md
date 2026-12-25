@@ -63,8 +63,9 @@ DISCONNECT;
 ```
 
 While connected, every statement runs on the server, including `SET duckdb_ai_*`
-and `CREATE SECRET`. A client can therefore pick models or bring its own
-`TYPE duckdb_ai` secret for its session.
+and `CREATE SECRET`. A client can therefore pick models for its session. A secret
+belongs to the whole server: calls of other clients can use it too, so do not let
+clients bring their own keys.
 
 Where the call runs depends on how the client reaches the server:
 
@@ -72,10 +73,20 @@ Where the call runs depends on how the client reaches the server:
 | --- | --- | --- |
 | `CONNECT srv; SELECT ai_classify(body, ...) FROM t` | Server | Server |
 | `FROM srv.query('SELECT ai_classify(body, ...) FROM t')` | Server | Server |
-| `SELECT ai_classify(body, ...) FROM srv.t` without `CONNECT` | Client | Client |
+| `SELECT ai_classify(body, ...) FROM srv.t` without `CONNECT` | Server | Server |
+| The same query, joined with a table of the client | Client | Client |
+| `FROM ai_enrich('srv.t', ...)` without `CONNECT` | Client | Client |
 
-AI calls stop when the server interrupts the query, for example when the server's
-`max_execution_time` passes or a client cancels the query with `quack_cancel`.
+The third row is DuckDB sending the whole query to the server. The settings of the
+client, such as `SET duckdb_ai_model`, then have no effect. To keep such calls on
+the client, run `SET disabled_optimizers = 'remote_pushdown'` there.
+
+Without `CONNECT`, `EXPLAIN` or `CREATE VIEW` over `srv.query('...')` already runs
+the query, and with it the calls to the model.
+
+**A client that disconnects or presses Ctrl+C does not stop its query.** The server
+finishes it and pays for the calls. A client can stop it with `quack_cancel`. On the
+server, limit each query with `SET GLOBAL max_execution_time`, in milliseconds.
 
 ## What clients share
 
@@ -83,21 +94,81 @@ Each `CONNECT`ed client gets its own server session, but the extension's state i
 per database instance:
 
 - `ai_usage()` lists the usage events of every client, and `ai_clear_usage()` or
-  `ai_clear_cache()` from one client clears them for all.
+  `ai_clear_cache()` from one client clears them for all. With a [token for each
+  team](#give-each-team-its-own-token), a team sees only its own events.
 - The response cache, rate limits and token budgets are shared. All clients
   spend from the same provider account when they use the server's key.
 - Queries of different clients take turns at the provider, so a bulk job does not
   hold up a short question. Without a limit, each query sends up to 8 requests at
   the same time. Set `SET GLOBAL duckdb_ai_max_concurrent_requests` to cap the
   total. See [queries that run at the same time](runtime-behavior.md#queries-that-run-at-the-same-time).
-- `duckdb_ai_tenant` gives each customer their own limits and cached answers.
-  It protects customers from each other's load. A client that can run any SQL can
-  change it, and `ai_tenants()` shows all tenants.
+- `duckdb_ai_tenant` gives each customer their own limits and cached answers. A
+  client that can run any SQL can change it, unless the server sets it from the
+  token of the client.
 - `ai_chat_stream` returns its pieces together at the end. To show text while it
   is written, run DuckDB inside your backend.
 
-Use Quack's authentication and authorization hooks to decide who may connect and
-which statements they may run.
+## Give each team its own token
+
+By default every client has the same token, so the server cannot tell who made a
+call. The two hooks below give each team a token of its own. The server then knows
+the tenant of every connection, and SQL cannot change it. Available in the release
+after 0.13.1.
+
+```sql
+-- ai-server-teams.sql
+INSTALL ai FROM community;
+LOAD ai;
+INSTALL quack;
+LOAD quack;
+SET GLOBAL duckdb_ai_provider = 'openai';
+
+-- One token for each team, and one for you.
+CALL ai_set_tenant_token('team-a', getenv('TEAM_A_TOKEN'));
+CALL ai_set_tenant_token('team-b', getenv('TEAM_B_TOKEN'));
+CALL ai_set_tenant_token(NULL, getenv('OWNER_TOKEN'));
+
+-- Limits for each team.
+SET GLOBAL duckdb_ai_tenant_budget_usd = 20;
+SET GLOBAL duckdb_ai_tenant_max_concurrent_requests = 8;
+
+SET GLOBAL quack_authentication_function = 'system.main.ai_quack_login';
+SET GLOBAL quack_authorization_function = 'system.main.ai_quack_query';
+CALL quack_serve();
+SET GLOBAL lock_configuration = true;
+```
+
+Keep these points in mind:
+
+- **`lock_configuration` is required.** Without it, a client can switch off the hooks
+  or raise the limits. With it, clients cannot use `SET` at all, so pass options such
+  as `model := ...` with each call.
+- **The token that `quack_serve` prints no longer opens the server.** Use the token of
+  the `NULL` tenant, whose connections have no locked tenant and can call
+  `ai_set_tenant_token()`.
+- **Write `system.main.` in both settings.** A client could otherwise create a macro
+  with the same name.
+
+`ai_usage()` and `ai_tenants()` show each team its own calls, and show you all of
+them:
+
+```sql
+SELECT tenant, count(*) AS calls, sum(estimated_cost_usd) AS estimated_usd
+FROM ai_usage() GROUP BY tenant ORDER BY estimated_usd DESC NULLS LAST;
+```
+
+To move a team to a new token, call `ai_set_tenant_token()` again. Its open sessions
+fail with their next query and have to connect again. `NULL` as the token ends the
+access of a team. See [locked tenants](functions.md#pragma-ai_lock_tenant) for what a
+team can and cannot do.
+
+**This separates the budgets and reports of teams that trust each other. It does not
+separate their data.** Clients of one server share its tables and secrets, and
+`quack_active_connections()` shows them the queries and connection IDs of all others.
+Run one server per customer when they must not see each other. To decide which
+statements a client may run, write a [hook of your
+own](https://duckdb.org/docs/current/quack/security) that ends with a call of
+`system.main.ai_quack_query(session_id, query)`.
 
 ## Keep credentials and egress on the server
 

@@ -1,5 +1,6 @@
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_graders.hpp"
+#include "duckdb_ai_tenants.hpp"
 #include "duckdb/common/encryption_state.hpp"
 #include "duckdb/main/client_context_state.hpp"
 #include "duckdb/main/database_manager.hpp"
@@ -749,6 +750,7 @@ public:
 			}
 		}
 		reader = make_uniq<Connection>(DatabaseInstance::GetDatabase(context));
+		ShareLockedTenant(context, *reader->context);
 		statement = reader->Prepare(
 		    "SELECT request_key,prediction,probability,prompt_tokens,completion_tokens,cached_tokens,write_tokens,"
 		    "elapsed_ms FROM " +

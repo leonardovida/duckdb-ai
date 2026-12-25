@@ -54,6 +54,7 @@ SUITES = [
     "chat",
     "failover",
     "fair_workers",
+    "tenants",
     "docs_coverage",
     "quickstart",
     "spend",
@@ -74,6 +75,7 @@ LIBRARY_SUITES = {
     "chat",
     "failover",
     "fair_workers",
+    "tenants",
 }
 # These assert on elapsed time, so they run alone after the others.
 TIMED_SUITES = {"execution_deadline", "failover", "fair_workers"}

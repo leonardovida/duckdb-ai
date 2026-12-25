@@ -3,6 +3,7 @@
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_provider_catalog.hpp"
+#include "duckdb_ai_tenants.hpp"
 #include "duckdb_ai_text.hpp"
 #include "duckdb_ai_yyjson.hpp"
 
@@ -4213,6 +4214,7 @@ UsageEvent BaseProviderUsageEvent(const ProviderConfig &config, const Completion
 	event.elapsed_ms = -1;
 	event.estimated_cost_usd = -1;
 	event.tags = LogTags(options);
+	event.tenant = options.tenant;
 	return event;
 }
 
@@ -5787,6 +5789,9 @@ std::string BatchRequest(const CompletionOptions &options, const std::string &pa
 	if (!body.empty() && BudgetLimit(options.client_context) >= 0) {
 		throw InvalidInputException("Asynchronous submission is disabled under duckdb_ai_budget_usd");
 	}
+	if (!body.empty() && !options.tenant.empty() && options.has_tenant_budget_usd) {
+		throw InvalidInputException("Asynchronous submission is disabled under duckdb_ai_tenant_budget_usd");
+	}
 	auto limits = QueryRequestLimits::Get(options.client_context);
 	ProviderRequestGuard guard(options, 0, limits.get());
 	auto timeout = TimeoutSeconds(options);
@@ -6058,7 +6063,14 @@ std::vector<UsageEvent> UsageEvents() {
 }
 
 std::vector<UsageEvent> UsageEvents(ClientContext &context) {
-	return SnapshotUsageEvents(RuntimeState(context));
+	auto events = SnapshotUsageEvents(RuntimeState(context));
+	auto tenant = LockedTenant(context);
+	if (!tenant.empty()) {
+		events.erase(std::remove_if(events.begin(), events.end(),
+		                            [&](const UsageEvent &event) { return event.tenant != tenant; }),
+		             events.end());
+	}
+	return events;
 }
 
 UsageBufferStats UsageStats() {
@@ -6086,8 +6098,12 @@ std::vector<TenantStats> GetTenantStats(ClientContext &context) {
 			tenants[entry.first].spend = entry.second;
 		}
 	}
+	auto locked_tenant = LockedTenant(context);
 	std::vector<TenantStats> result;
 	for (auto &entry : tenants) {
+		if (!locked_tenant.empty() && entry.first != locked_tenant) {
+			continue;
+		}
 		entry.second.tenant = entry.first;
 		result.push_back(std::move(entry.second));
 	}
@@ -6114,6 +6130,7 @@ void ClearUsageEvents() {
 }
 
 void ClearUsageEvents(ClientContext &context) {
+	RequireAllTenants(context, "ai_clear_usage()");
 	ResetUsageEvents(RuntimeState(context));
 }
 
@@ -6141,6 +6158,7 @@ void ClearResponseCache() {
 }
 
 void ClearResponseCache(ClientContext &context) {
+	RequireAllTenants(context, "ai_clear_cache()");
 	ResetResponseCache(RuntimeState(context));
 }
 
@@ -6172,6 +6190,7 @@ void RecordLocalUsageEvent(ClientContext *context, const std::string &event_name
 	event.status = "ok";
 	event.error = "";
 	event.estimated_cost_usd = -1;
+	event.tenant = context ? LockedTenant(*context) : "";
 	auto &state = context ? RuntimeState(*context) : FallbackRuntimeState();
 	PushUsageEvent(state, std::move(event));
 }

@@ -298,6 +298,8 @@ def run(duckdb_path):
             """
             query(database, setup)
             query(database, "SET duckdb_ai_budget_usd=1; SELECT * FROM ai_batch_submit('night');", error="budget_usd")
+            tenant = "SET duckdb_ai_tenant='acme'; SET duckdb_ai_tenant_budget_usd=1;"
+            query(database, f"{tenant} SELECT * FROM ai_batch_submit('night');", error="tenant_budget_usd")
             query(
                 database,
                 "SET duckdb_ai_max_requests_per_query=1; SELECT * FROM ai_batch_submit('night');",

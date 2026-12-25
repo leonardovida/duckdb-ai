@@ -76,7 +76,9 @@ trigger DuckDB's first lookup of a matching secret. Temporary secrets are
 available with persistent storage disabled.
 
 For a shared server, such as one serving remote clients over Quack, see
-[Run on a Quack server](quack-server.md).
+[Run on a Quack server](quack-server.md). To run SQL that you do not control with
+a fixed budget, [lock the tenant](functions.md#pragma-ai_lock_tenant) of its
+connection.
 
 ## Data sent by function family
 
