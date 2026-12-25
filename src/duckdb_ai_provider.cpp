@@ -2980,9 +2980,23 @@ bool ClaudeRejectsSamplingParameters(const std::string &model) {
 	return major > 4 || (major == 4 && minor > 6);
 }
 
+//! Kimi K2.5 and later and MiniMax M3 and later have a fixed temperature. Moonshot AI rejects any other value with HTTP
+//! 400, and MiniMax does not support the parameter. Other providers that serve the open weights accept it.
+bool ModelHasFixedTemperature(const ProviderConfig &config) {
+	auto name = LowerAscii(config.model);
+	const std::string family = config.provider == "moonshot" ? "kimi-k" : "minimax-m";
+	if ((config.provider != "moonshot" && config.provider != "minimax") || !StartsWith(name, family)) {
+		return false;
+	}
+	auto pos = family.size();
+	auto major = ReadModelVersion(name, pos);
+	auto minor = pos < name.size() && name[pos] == '.' ? ReadModelVersion(name, ++pos) : 0;
+	return major > 2 || (major == 2 && minor > 4 && config.provider == "moonshot");
+}
+
 bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
 	return GeminiOmitsSamplingParameters(config) || OpenAIOmitsSamplingParameters(config, options) ||
-	       ClaudeRejectsSamplingParameters(config.model);
+	       ClaudeRejectsSamplingParameters(config.model) || ModelHasFixedTemperature(config);
 }
 
 //! OpenAI's reasoning models reject max_tokens.

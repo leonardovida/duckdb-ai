@@ -89,6 +89,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Cost estimates and budgets use the price that each provider lists for cached prompt tokens. For GPT-5.4 and GPT-5.5, Gemini 3, DeepSeek, GLM, Grok, Kimi and Mistral Large, and for most models on OpenRouter, they counted cached tokens at half of the input price. The real price is 2% to 25% of it. [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
 - Thinking of Gemini and Grok models counts in `completion_tokens`, in the estimated cost and in budgets. These providers report it only in the total and charge for it as output, so most of the cost of a thinking model was missing. [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
 - Cost estimates include the higher price for long prompts of GPT-5.4 and GPT-5.5 (above 272,000 tokens) and Grok (from 200,000 tokens). [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
+- `temperature` is left out of requests for Kimi K2.5 and later at Moonshot AI, such as the default `kimi-k3`, and for MiniMax M3 and later. These models have a fixed temperature, and Moonshot AI rejects any other value, so every call with `temperature` failed. [#213](https://github.com/leonardovida/duckdb-ai/pull/213)
 
 ## 0.13.1 - 2026-12-24
 
