@@ -75,6 +75,10 @@ def fallback(duckdb):
             assert rows[-1] == [[ANSWER, "backup-model", None]], (mode, rows)
             assert modes(server, count) == [mode, "ok"], (mode, modes(server, count))
         assert server.calls[-1][2]["model"] == "backup-model"
+        label = ANSWER.rstrip(".")
+        sql = f"SELECT r.value, r.metadata FROM (SELECT ai_classify_result('Hi', ['{label}', 'late']{backup}) AS r);"
+        value, metadata = shell(duckdb, server, setup + sql, mode="503")[-1][0]
+        assert value == [label] and json.loads(metadata)["model"] == "backup-model", (value, metadata)
 
         # A cut-off answer, a limit and a budget are not outages.
         for sql, mode, expected in (
