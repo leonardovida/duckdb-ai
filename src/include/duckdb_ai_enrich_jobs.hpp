@@ -36,7 +36,7 @@ public:
 
 //! Starts a job and returns its row in ai_enrich_jobs(). run returns the final status.
 vector<Value> StartEnrichJob(ClientContext &context, const string &target, const string &task,
-                             std::function<string(EnrichJob &)> run);
+                             const std::function<string(EnrichJob &)> &run);
 
 child_list_t<LogicalType> EnrichJobColumns();
 

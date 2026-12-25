@@ -55,7 +55,7 @@ public:
 		cv.notify_all();
 	}
 
-	void Start(const std::shared_ptr<Job> &self, std::function<string(EnrichJob &)> run) {
+	void Start(const std::shared_ptr<Job> &self, const std::function<string(EnrichJob &)> &run) {
 		try {
 			thread = std::thread([self, run]() { self->Run(run); });
 		} catch (...) {
@@ -362,13 +362,13 @@ child_list_t<LogicalType> EnrichJobColumns() {
 }
 
 vector<Value> StartEnrichJob(ClientContext &context, const string &target, const string &task,
-                             std::function<string(EnrichJob &)> run) {
+                             const std::function<string(EnrichJob &)> &run) {
 	auto list = JobList::Get(context);
 	auto job = std::make_shared<Job>(context, target, task);
 	list->Add(job);
 	try {
 		TrackBackgroundWork(context, job);
-		job->Start(job, std::move(run));
+		job->Start(job, run);
 	} catch (...) {
 		list->Remove(job);
 		throw;
