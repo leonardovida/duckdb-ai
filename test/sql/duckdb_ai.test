@@ -2168,6 +2168,25 @@ SELECT ai_decide('text', {u: ['a', 'b']}, temperature := 0.1);
 ----
 <REGEX>:.*Unsupported ai_decide option: temperature.*Supported options: allowed_hosts,.*on_error.*provider.*
 
+# The options of an embedding call apply to decisions as well.
+query I
+SELECT ai_decide(NULL, {u: 'Urgent?'}, provider := 'ollama', tenant := 'acme', tenant_budget_usd := 1,
+  tenant_max_concurrent_requests := 2, deadline_ms := 5000, connect_timeout_seconds := 2, fail_on_error := false,
+  log_tags := 'job=labels', log_format := 'json', log_sample_rate := 1, input_token_price_per_million := 1,
+  output_token_price_per_million := 0) IS NULL;
+----
+true
+
+statement error
+SELECT ai_decide('text', {u: 'Urgent?'}, fallback := 'backup');
+----
+ai_decide does not support fallback
+
+statement error
+SELECT ai_decision_plan('text', {u: 'Urgent?'}, fallback := 'backup');
+----
+ai_decision_plan does not support fallback
+
 # ai_jev stays pinned to TypeSafe, so it does not accept a provider.
 statement error
 SELECT ai_jev('text', {u: ['a', 'b']}, provider := 'ollama');

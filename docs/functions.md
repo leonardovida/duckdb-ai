@@ -641,12 +641,13 @@ returns NULL. A malformed distribution fails the request. A yes/no answer
 is already a probability. Provider confidence may differ from the winning
 probability. Re-evaluate thresholds on labeled rows when switching models.
 
-The transport options `timeout_seconds`, `retry_count`, `retry_backoff_ms`,
-`max_concurrent_requests`, `min_request_interval_ms`, `token_limit_per_minute`,
-`allowed_hosts`, `cache`, `cache_namespace`, `cache_ttl_seconds` and
-`cache_max_entries` work as in [Named options](#named-options).
-Generation options such as `temperature` are rejected. `ai_usage()` records
-one `ai_decide` event per request, so a TypeSafe batch of 32 rows is one event.
+The [named options](#named-options) of embeddings for timeouts, retries, limits,
+tenants, caching, prices and usage logs work here too. Up to 0.13.1, set `tenant`,
+`deadline_ms`, `log_tags` and prices for the session instead. Options that need a
+prompt or an output, such as `temperature`, and `fallback` are rejected. Decisions are
+charged by their input, so `input_token_price_per_million` is enough for a cost estimate.
+`ai_usage()` records one `ai_decide` event per request, so a TypeSafe batch of 32 rows is
+one event.
 
 Save results with `CREATE TABLE ... AS SELECT ...` before reading several
 fields or exporting them. See [typed decisions](cookbooks/jev-decisions.md)
@@ -2936,6 +2937,7 @@ SELECT 'nightly-retry-1', * FROM ai_batch_retry('nightly');
 ## Named options
 
 Completion functions accept constant named options unless noted otherwise.
+`ai_decide` and `ai_jev` accept those that apply to embeddings.
 Provider credentials are resolved from environment variables or DuckDB secrets,
 not from direct API key arguments.
 

@@ -265,6 +265,35 @@ def run(duckdb_path):
         assert rows == [expected, dict.fromkeys(expected), expected], rows
         assert sorted(r[2]["state"] for r in requests) == ["a", "b"], requests
 
+        # Options shared with the other model functions reach the usage events, the tenant and the plan.
+        requests.clear()
+        shared = "provider := 'ollama', tenant := 'acme', log_tags := 'job=labels', deadline_ms := 20000"
+        prices = "input_token_price_per_million := 5"
+        rows = query(
+            f"""CREATE TABLE d AS SELECT ai_decide('a', {{urgent: 'Urgent?'}}, {shared}, {prices}) AS d;
+            SELECT tags, tenant, estimated_cost_usd FROM ai_usage();"""
+        )
+        assert rows == [{"tags": "job=labels", "tenant": "acme", "estimated_cost_usd": 0.0002}], rows
+        rows = query(
+            f"SELECT p.estimated_cost_usd / p.estimated_input_tokens * 1000000 AS price FROM (SELECT "
+            f"ai_decision_plan('a', {{urgent: 'Urgent?'}}, {shared}, {prices}) AS p);"
+        )
+        assert round(rows[0]["price"], 6) == 5 and len(requests) == 1, (rows, requests)
+
+        # An error policy that is set for all functions works here too. A failed row is NULL.
+        for policy in ("null", "capture"):
+            rows = query(
+                f"""SET duckdb_ai_on_error = '{policy}';
+                SELECT ai_decide('missing-answer', {questions}, provider := 'perplexity') AS d;"""
+            )
+            assert rows == [{"d": None}], (policy, rows)
+        rows = query(
+            f"""SET duckdb_ai_on_error = 'capture';
+            SELECT d.error FROM (SELECT ai_decide('missing-answer', {questions}, provider := 'perplexity',
+                                                  return_result := true) AS d);"""
+        )
+        assert "missing or mismatched" in rows[0]["error"], rows
+
         # TypeSafe keeps row batching: three rows share one request.
         requests.clear()
         rows = query(
