@@ -409,10 +409,15 @@ See [chain AI steps](cookbooks/chain-ai-steps.md).
 
 ## Export provider-native batch requests for offline jobs
 
-The `ai` extension runs provider calls synchronously inside the DuckDB query. For
-overnight jobs that should use provider-native Batch APIs, materialize request
-bodies with the request-preview functions, then submit and poll them with your
-job runner or provider SDK:
+The row functions call the provider while the DuckDB query runs. For overnight
+jobs, the [OpenAI Batch API](https://developers.openai.com/api/docs/guides/batch/)
+costs half as much and answers within 24 hours.
+[`ai_batch_submit`](functions.md#asynchronous-openai-batches) sends a list of
+texts as one job and `ai_batch_resume` imports the answers.
+
+If the job needs a system prompt or a response schema, or runs at another
+provider, materialize request bodies with the request-preview functions, then
+submit and poll them with your job runner or provider SDK:
 
 ```sql
 COPY (
@@ -459,9 +464,9 @@ SELECT ai_complete_json(
 FROM documents;
 ```
 
-OpenAI receives a stable `prompt_cache_key`. GPT-5.6 requests also mark the end
-of the system message as an explicit cache breakpoint and disable the implicit
-breakpoint on the changing user message. Anthropic receives ephemeral cache
+OpenAI receives a stable `prompt_cache_key`. GPT-5.6 and GPT-6 requests also mark
+the end of the system message as an explicit cache breakpoint and disable the
+implicit breakpoint on the changing user message. Anthropic receives ephemeral cache
 control on the system prompt, and xAI receives the matching
 `x-grok-conv-id` header for chat-completion calls. OpenAI-compatible prompt
 caching generally needs a stable prefix of at least 1,024 tokens before

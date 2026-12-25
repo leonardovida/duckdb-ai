@@ -495,6 +495,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         input_handle: TextIO
         close_input = False
         if args.input == "-":
+            # JSON is UTF-8. The default for a pipe on Windows is a code page such as cp1252.
+            sys.stdin.reconfigure(encoding="utf-8")
             input_handle = sys.stdin
         else:
             if Path(args.input).resolve() == Path(args.output).resolve():

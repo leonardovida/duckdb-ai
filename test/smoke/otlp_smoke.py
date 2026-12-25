@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -185,6 +186,23 @@ def _minimal_export(
     return {"resourceSpans": [{"scopeSpans": [{"spans": [span]}]}]}
 
 
+def test_stdin_is_utf8(adapter: Path) -> None:
+    text = "Grüße für 5 €"
+    payload = _minimal_export(attributes=[{"key": "question", "value": {"stringValue": text}}])
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "output.jsonl"
+        result = subprocess.run(
+            [sys.executable, str(adapter), "--tenant", "t", "--output", str(output), "--include-content", "question"],
+            input=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            capture_output=True,
+            check=False,
+            # The encoding of a pipe on Windows.
+            env={**os.environ, "PYTHONIOENCODING": "cp1252"},
+        )
+        assert result.returncode == 0, result.stderr
+        assert json.loads(output.read_text(encoding="utf-8"))["input"] == text
+
+
 def test_strict_validation_and_object_bound(adapter: Path) -> None:
     invalid_payloads = [
         _minimal_export(trace_id="０" + "1" * 31),
@@ -229,6 +247,7 @@ def main() -> int:
     test_content_and_mapping(adapter)
     test_default_is_metadata_only(adapter)
     test_jsonl_and_atomic_failure(adapter)
+    test_stdin_is_utf8(adapter)
     test_strict_validation_and_object_bound(adapter)
     print("otlp smoke tests passed")
     return 0

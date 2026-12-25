@@ -100,6 +100,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_decide()`, `ai_jev()`, `ai_filter()` and `ai_eval()` accept a probability or a score that is just above its maximum because the server added up rounded numbers, such as 2.00000001 on a scale from 0 to 2. The row failed. [#219](https://github.com/leonardovida/duckdb-ai/pull/219)
 - `CREATE EXTERNAL MODEL` rejects an unknown name or an invalid value in `options`. A misspelled limit, such as `max_batch_input`, or a price in quotes had no effect, and `ai_models()` showed the model as valid. [#220](https://github.com/leonardovida/duckdb-ai/pull/220)
 - `ai_decide()` works when the base URL is the full chat or embedding endpoint, such as `https://api.openai.com/v1/chat/completions`, or the full URL of a Cloudflare model, such as `.../ai/run/@cf/cloudflare/clef-2`. Requests went to a path that does not exist and ended in HTTP 404. [#221](https://github.com/leonardovida/duckdb-ai/pull/221)
+- `examples/otlp_to_jsonl.py` reads piped input as UTF-8 on every system. On Windows, special characters in questions and answers were garbled. [#222](https://github.com/leonardovida/duckdb-ai/pull/222)
 
 ## 0.13.1 - 2026-12-24
 
