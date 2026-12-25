@@ -1176,6 +1176,9 @@ provider. The current Kimi chat model IDs are passed through unchanged, includin
 `kimi-k2.5`. Moonshot V1 model IDs are also accepted while they remain available
 to the configured account. Embeddings are not configured for this provider.
 
+Kimi K2.5 and later have a fixed temperature, and the API rejects any other
+value. The extension leaves out `temperature` for them.
+
 ## Baidu Qianfan / ERNIE
 
 ```sh
@@ -1298,6 +1301,9 @@ SELECT ai_complete(
 
 Aliases `minimax` and `mini_max` resolve to the same provider. Embeddings are
 not configured for this provider.
+
+MiniMax M3 and later have a fixed temperature, so the extension leaves out
+`temperature` for them.
 
 ## Poe
 
