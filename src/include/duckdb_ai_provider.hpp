@@ -491,6 +491,10 @@ bool ExtractJsonObjectFields(const std::string &input, const std::vector<std::st
                              std::vector<JsonExtractedValue> &values, std::string &error);
 //! Extract strings from a top-level JSON array.
 bool ExtractJsonStringArray(const std::string &input, std::vector<std::string> &values, std::string &error);
+//! Reads labels from a JSON array. Numbers and booleans count as their text, such as the ratings [1, 2, 3], and null
+//! as an empty label. Returns false when the input is no JSON array or object. The error is set for JSON that cannot
+//! be a list of labels.
+bool ExtractJsonLabels(const std::string &input, std::vector<std::string> &labels, std::string &error);
 
 } // namespace duckdb_ai
 } // namespace duckdb

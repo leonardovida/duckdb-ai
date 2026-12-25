@@ -699,7 +699,6 @@ struct AiTaskBindData : public FunctionData {
 	idx_t model_index = 0;
 	bool has_provider_arg = false;
 	idx_t provider_index = 0;
-	bool parameter_is_label_list = false;
 	std::string label_descriptions;
 	std::string instructions;
 	std::string examples;
@@ -713,9 +712,8 @@ struct AiTaskBindData : public FunctionData {
 		return task == other.task && required_args == other.required_args &&
 		       CompletionOptionsEqual(options, other.options) && has_model_arg == other.has_model_arg &&
 		       model_index == other.model_index && has_provider_arg == other.has_provider_arg &&
-		       provider_index == other.provider_index && parameter_is_label_list == other.parameter_is_label_list &&
-		       label_descriptions == other.label_descriptions && instructions == other.instructions &&
-		       examples == other.examples;
+		       provider_index == other.provider_index && label_descriptions == other.label_descriptions &&
+		       instructions == other.instructions && examples == other.examples;
 	}
 };
 
@@ -983,9 +981,66 @@ void ResolveTextArgumentTypes(BOUND_FUNCTION &function, idx_t text_count) {
 	}
 }
 
+//! Text of these types reads as [a, b] or {'a': 1}.
+bool IsListOrStruct(const LogicalType &type) {
+	return type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::ARRAY ||
+	       type.id() == LogicalTypeId::STRUCT || type.id() == LogicalTypeId::MAP;
+}
+
+//! A model or another text by position. A value of another type was meant as something else, such as the number of
+//! words for ai_summarize() in other databases. It would become the model, a name that some local servers ignore.
+void RequireTextOption(const LogicalType &type, const std::string &function_name, const std::string &option) {
+	auto actual = LogicalType::NormalizeType(type);
+	if (actual.IsNumeric() || actual.id() == LogicalTypeId::BOOLEAN || IsListOrStruct(actual)) {
+		throw BinderException("%s takes the %s as text at this position and not as %s. Other options need a name: "
+		                      "option := value",
+		                      function_name, option, actual.ToString());
+	}
+}
+
+//! ResolveTextArgumentTypes() for a scalar function. Its bind callback gets the arguments after the cast to text, so
+//! their own types are checked here.
+void ResolveScalarTextArguments(ResolveScalarFunctionTypesInput &input, idx_t text_count) {
+	auto &function = input.GetBoundFunction();
+	auto name = FunctionName(function);
+	std::vector<std::string> options = {"model", "provider"};
+	if (name == "ai_sql") {
+		options.insert(options.begin(), "schema_context");
+	}
+	idx_t option = 0;
+	auto positional_count = MinValue<idx_t>(function.GetPositionalArgumentCount(), input.GetArgumentCount());
+	for (idx_t i = 0; i < positional_count && option < options.size(); i++) {
+		if (function.GetArgumentParameterKind(i) == FunctionParameterKind::VAR_POSITIONAL) {
+			RequireTextOption(input.GetArgumentType(i), name, options[option++]);
+		}
+	}
+	ResolveTextArgumentTypes(function, text_count);
+}
+
 template <idx_t TEXT_COUNT>
 void ResolveAiTextArguments(ResolveScalarFunctionTypesInput &input) {
-	ResolveTextArgumentTypes(input.GetBoundFunction(), TEXT_COUNT);
+	ResolveScalarTextArguments(input, TEXT_COUNT);
+}
+
+//! The digits of an embedding would be embedded as a text, for the price of a request and without a useful result.
+template <idx_t TEXT_COUNT>
+void ResolveTextsToEmbed(ResolveScalarFunctionTypesInput &input) {
+	for (idx_t i = 0; i < MinValue<idx_t>(TEXT_COUNT, input.GetArgumentCount()); i++) {
+		auto &type = input.GetArgumentType(i);
+		auto is_list = type.id() == LogicalTypeId::LIST;
+		if (!is_list && type.id() != LogicalTypeId::ARRAY) {
+			continue;
+		}
+		auto child = is_list ? ListType::GetChildType(type) : ArrayType::GetChildType(type);
+		if (LogicalType::NormalizeType(child).IsNumeric()) {
+			throw BinderException("%s takes text and not an embedding of type %s.%s",
+			                      FunctionName(input.GetBoundFunction()), type.ToString(),
+			                      TEXT_COUNT < 2 ? ""
+			                                     : " Compare embeddings with list_cosine_similarity(a, b), or with "
+			                                       "array_cosine_similarity(a, b) for arrays such as FLOAT[1536]");
+		}
+	}
+	ResolveScalarTextArguments(input, TEXT_COUNT);
 }
 
 //! Prepared-statement parameters, and the placeholders DuckDB binds while creating a macro, have no value yet.
@@ -2118,14 +2173,27 @@ std::string FormatClassificationLabels(const vector<std::string> &labels) {
 	return result;
 }
 
-struct StringListVectorReader {
-	StringListVectorReader(DataChunk &args, idx_t column) {
-		auto &list_vector = args.data[column];
-		list_vector.ToUnifiedFormat(data);
-		entries = UnifiedVectorFormat::GetData<list_entry_t>(data);
-		auto &child_vector = ListVector::GetChild(list_vector);
-		child_vector.ToUnifiedFormat(child_data);
-		child_values = UnifiedVectorFormat::GetData<string_t>(child_data);
+//! The text of a JSON string. Another value stays as it is.
+std::string UnquoteJsonString(const std::string &input) {
+	std::vector<std::string> parsed;
+	std::string error;
+	if (duckdb_ai::ExtractJsonStringArray("[" + input + "]", parsed, error) && parsed.size() == 1) {
+		return parsed[0];
+	}
+	return input;
+}
+
+//! Reads the second argument of a row: a text, or a list of labels. JSON strings lose their quotes, as those of
+//! labels->'$[*]'.
+struct TaskParameterReader {
+	TaskParameterReader(DataChunk &args, idx_t column)
+	    : is_list(args.data[column].GetType().id() == LogicalTypeId::LIST) {
+		auto &vector = args.data[column];
+		json = (is_list ? ListType::GetChildType(vector.GetType()) : vector.GetType()).IsJSONType();
+		vector.ToUnifiedFormat(data);
+		if (is_list) {
+			ListVector::GetChild(vector).ToUnifiedFormat(child_data);
+		}
 	}
 
 	bool Read(idx_t row, std::string &value) const {
@@ -2133,23 +2201,32 @@ struct StringListVectorReader {
 		if (!data.validity.RowIsValid(mapped_row)) {
 			return false;
 		}
+		if (!is_list) {
+			value = Text(data, mapped_row);
+			return true;
+		}
 		// Only a NULL list skips the row. An empty list or a NULL label reaches label validation, which reports it.
-		auto entry = entries[mapped_row];
+		auto entry = UnifiedVectorFormat::GetData<list_entry_t>(data)[mapped_row];
 		vector<std::string> labels;
 		labels.reserve(entry.length);
 		for (idx_t i = 0; i < entry.length; i++) {
 			auto child_row = child_data.sel->get_index(entry.offset + i);
-			labels.push_back(child_data.validity.RowIsValid(child_row) ? child_values[child_row].GetString()
-			                                                           : std::string());
+			labels.push_back(child_data.validity.RowIsValid(child_row) ? Text(child_data, child_row) : std::string());
 		}
 		value = FormatClassificationLabels(labels);
 		return true;
 	}
 
+private:
+	std::string Text(const UnifiedVectorFormat &format, idx_t mapped_row) const {
+		auto text = UnifiedVectorFormat::GetData<string_t>(format)[mapped_row].GetString();
+		return json ? UnquoteJsonString(text) : text;
+	}
+
+	bool is_list;
+	bool json;
 	UnifiedVectorFormat data;
 	UnifiedVectorFormat child_data;
-	const list_entry_t *entries;
-	const string_t *child_values;
 };
 
 struct ProviderJobBase {
@@ -3062,7 +3139,7 @@ void AiCompletionFunction(DataChunk &args, ExpressionState &state, Vector &outpu
 //! A conversation keeps its own type, so that role and content stay separate and are never read from text.
 void ResolveChatArguments(ResolveScalarFunctionTypesInput &input) {
 	auto &function = input.GetBoundFunction();
-	ResolveTextArgumentTypes(function, 0);
+	ResolveScalarTextArguments(input, 0);
 	if (!input.GetArgumentCount()) {
 		return;
 	}
@@ -3666,7 +3743,6 @@ bool IsAsciiWhitespace(char c);
 std::string StripMarkdownJsonFence(const std::string &text);
 std::string TrimAscii(const std::string &input);
 std::string CleanLabelReply(const std::string &reply);
-std::string UnquoteLabelReply(const std::string &reply);
 std::string StripReplyLabel(const std::string &reply);
 bool StartsWith(const std::string &input, const std::string &prefix);
 
@@ -3782,7 +3858,7 @@ bool ParseRerankScore(const std::string &input, double &score) {
 	if (ParseStructuredScore(input, score)) {
 		return true;
 	}
-	auto text = StripReplyLabel(CleanLabelReply(UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(input)))));
+	auto text = StripReplyLabel(CleanLabelReply(UnquoteJsonString(TrimAscii(StripMarkdownJsonFence(input)))));
 	if (!text.empty() && StringUtil::CharacterIsAlpha(text[0])) {
 		text = ScoreInSentence(StringUtil::Replace(text, "*", ""));
 	}
@@ -4234,8 +4310,7 @@ void BindClassificationLabels(ClientContext &context, BoundScalarFunction &bound
 		return;
 	}
 	auto &labels = arguments[1];
-	auto type = labels->GetReturnType().id();
-	if (type == LogicalTypeId::MAP) {
+	if (labels->GetReturnType().id() == LogicalTypeId::MAP) {
 		RequireResolvedArgument(*labels);
 		if (!labels->IsFoldable()) {
 			throw BinderException("%s MAP labels must be constant; pass map_keys(...) for per-row labels",
@@ -4265,30 +4340,33 @@ void BindClassificationLabels(ClientContext &context, BoundScalarFunction &bound
 		}
 		labels = make_uniq<BoundConstantExpression>(Value::LIST(LogicalType::VARCHAR, std::move(keys)));
 		bound_function.GetArguments()[1] = LogicalType::LIST(LogicalType::VARCHAR);
-		type = LogicalTypeId::LIST;
 	}
-	if (type == LogicalTypeId::STRUCT) {
-		throw BinderException("%s labels must be a list of labels, a comma-separated string, or a MAP of label to "
-		                      "description",
-		                      FunctionName(bound_function));
-	}
-	bind_data.parameter_is_label_list = type == LogicalTypeId::LIST;
 }
 
-//! Lists and arrays of labels resolve as VARCHAR[] and anything else as text. A MAP stays as is: bind replaces it with
-//! its key list, and rejects a STRUCT.
+//! Labels resolve as a list or as one value, and both as text or JSON. A MAP stays as is: bind replaces it with its
+//! key list.
 void ResolveClassifyArguments(ResolveScalarFunctionTypesInput &input) {
 	auto &function = input.GetBoundFunction();
-	ResolveTextArgumentTypes(function, 1);
+	ResolveScalarTextArguments(input, 1);
 	if (input.GetArgumentCount() < 2 || function.GetPositionalArgumentCount() < 2) {
 		return;
 	}
-	auto type = input.GetArgumentType(1).id();
-	if (type == LogicalTypeId::MAP || type == LogicalTypeId::STRUCT) {
+	auto &type = input.GetArgumentType(1);
+	if (type.id() == LogicalTypeId::MAP) {
 		return;
 	}
-	auto is_list = type == LogicalTypeId::LIST || type == LogicalTypeId::ARRAY;
-	function.GetArguments()[1] = is_list ? LogicalType::LIST(LogicalType::VARCHAR) : LogicalType::VARCHAR;
+	auto is_list = type.id() == LogicalTypeId::LIST;
+	auto is_array = type.id() == LogicalTypeId::ARRAY;
+	auto label_type = is_list ? ListType::GetChildType(type) : is_array ? ArrayType::GetChildType(type) : type;
+	if (IsListOrStruct(label_type)) {
+		throw BinderException("%s labels must be a list of labels, a comma-separated string, or a MAP of label to "
+		                      "description",
+		                      FunctionName(function));
+	}
+	// The text of a VARIANT with a list has no quotes around its labels.
+	auto is_json = label_type.IsJSONType() || label_type.id() == LogicalTypeId::VARIANT;
+	auto text_type = is_json ? LogicalType::JSON() : LogicalType(LogicalType::VARCHAR);
+	function.GetArguments()[1] = is_list || is_array ? LogicalType::LIST(text_type) : text_type;
 }
 
 unique_ptr<FunctionData> AiClassifyBind(ClientContext &context, BoundScalarFunction &bound_function,
@@ -4412,6 +4490,10 @@ unique_ptr<FunctionData> AiAggregateBindInternal(ClientContext &context, BoundAg
 	for (idx_t i = 1; i < arguments.size(); i++) {
 		auto alias = ArgumentOptionName(function, i);
 		if (alias.empty()) {
+			RequireTextOption(arguments[i]->GetReturnType(), FunctionName(function),
+			                  !has_instruction               ? "instruction"
+			                  : positional_option_count == 0 ? "model"
+			                                                 : "provider");
 			if (!has_instruction) {
 				bind_data->instruction = EvaluateConstantString(context, *arguments[i], "instruction");
 				has_instruction = true;
@@ -4753,15 +4835,13 @@ void AiAggregateFinalize(Vector &states, AggregateFinalizeInputData &input, Vect
 	}
 }
 
-std::vector<std::string> ClassificationLabelsFromParameter(const std::string &parameter);
 std::string TrimAscii(const std::string &input);
 
 //! A JSON array of labels (a JSON value or a string such as '["a","b"]') is shown like a label list, not as raw JSON.
 std::string ClassificationLabelsForPrompt(const std::string &parameter) {
-	auto trimmed = TrimAscii(parameter);
 	std::vector<std::string> labels;
 	std::string error;
-	if (!trimmed.empty() && trimmed[0] == '[' && duckdb_ai::ExtractJsonStringArray(trimmed, labels, error)) {
+	if (duckdb_ai::ExtractJsonLabels(parameter, labels, error) && error.empty()) {
 		return FormatClassificationLabels(vector<std::string>(labels.begin(), labels.end()));
 	}
 	return parameter;
@@ -4844,11 +4924,12 @@ std::string TrimAscii(const std::string &input) {
 	return input.substr(start, end - start);
 }
 
-std::vector<std::string> ClassificationLabelsFromParameter(const std::string &parameter) {
+//! Quoted labels as FormatClassificationLabels() writes them, a JSON array, or text with commas between the labels.
+std::vector<std::string> ClassificationLabelsFromParameter(const std::string &parameter, std::string &error) {
 	std::vector<std::string> labels;
-	std::string error;
-	if (duckdb_ai::ExtractJsonStringArray("[" + parameter + "]", labels, error) ||
-	    duckdb_ai::ExtractJsonStringArray(parameter, labels, error)) {
+	std::string parse_error;
+	if (duckdb_ai::ExtractJsonStringArray("[" + parameter + "]", labels, parse_error) ||
+	    duckdb_ai::ExtractJsonLabels(parameter, labels, error)) {
 		return labels;
 	}
 	for (idx_t start = 0; start <= parameter.size();) {
@@ -4866,7 +4947,7 @@ std::vector<std::string> ClassificationLabelsFromParameter(const std::string &pa
 	return labels;
 }
 
-bool ValidateClassificationLabelSet(const std::vector<std::string> &labels, std::string &error);
+bool ReadClassificationLabels(const std::string &parameter, std::vector<std::string> &labels, std::string &error);
 std::string JsonEscapeSqlText(const std::string &input);
 
 std::string QuoteJevString(const std::string &input) {
@@ -4875,9 +4956,9 @@ std::string QuoteJevString(const std::string &input) {
 
 std::string BuildJevChoiceRequest(const std::string &input, const std::string &parameter,
                                   const AiTaskBindData &bind_data, const std::string &model) {
-	auto labels = ClassificationLabelsFromParameter(parameter);
+	std::vector<std::string> labels;
 	std::string error;
-	if (!ValidateClassificationLabelSet(labels, error)) {
+	if (!ReadClassificationLabels(parameter, labels, error)) {
 		throw InvalidInputException("ai_classify %s", error);
 	}
 	if (labels.size() > 255) {
@@ -4946,13 +5027,11 @@ bool ValidateClassificationLabelSet(const std::vector<std::string> &labels, std:
 	return true;
 }
 
-std::string UnquoteLabelReply(const std::string &reply) {
-	std::vector<std::string> parsed;
-	std::string parse_error;
-	if (duckdb_ai::ExtractJsonStringArray("[" + reply + "]", parsed, parse_error) && parsed.size() == 1) {
-		return parsed[0];
-	}
-	return reply;
+//! The labels of a call, or the reason why it cannot use them.
+bool ReadClassificationLabels(const std::string &parameter, std::vector<std::string> &labels, std::string &error) {
+	error.clear();
+	labels = ClassificationLabelsFromParameter(parameter, error);
+	return error.empty() && ValidateClassificationLabelSet(labels, error);
 }
 
 bool IsAsciiCharacter(char c) {
@@ -5892,7 +5971,7 @@ bool ReadLabelList(const LabelSet &labels, const std::string &answer, size_t ind
 //! Finds the one label that a reply names.
 bool FindClassificationLabel(const LabelSet &labels, const std::string &candidate, std::string &canonical,
                              std::string &error) {
-	auto normalized = UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(UnescapeMarkdown(labels, candidate))));
+	auto normalized = UnquoteJsonString(TrimAscii(StripMarkdownJsonFence(UnescapeMarkdown(labels, candidate))));
 	if (MatchClassificationLabel(labels, normalized, canonical)) {
 		return true;
 	}
@@ -5927,15 +6006,15 @@ bool FindClassificationLabel(const LabelSet &labels, const std::string &candidat
 
 bool CanonicalClassificationLabel(const std::string &parameter, const std::string &candidate, std::string &canonical,
                                   std::string &error) {
-	auto labels = ClassificationLabelsFromParameter(parameter);
-	return ValidateClassificationLabelSet(labels, error) &&
+	std::vector<std::string> labels;
+	return ReadClassificationLabels(parameter, labels, error) &&
 	       FindClassificationLabel(LabelSet(std::move(labels)), candidate, canonical, error);
 }
 
 // Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
 bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply, std::vector<std::string> &outputs,
                           std::string &error) {
-	const LabelSet labels(ClassificationLabelsFromParameter(parameter));
+	const LabelSet labels(ClassificationLabelsFromParameter(parameter, error));
 	auto unescaped = UnescapeMarkdown(labels, reply);
 	auto text = TrimAscii(StripMarkdownJsonFence(unescaped));
 	NamedLabels named;
@@ -7053,8 +7132,9 @@ std::string BuildPromptSchemaContext(ClientContext &context, const PromptSchemaO
 
 //! Rejects an empty, duplicate or NULL label set before a request is paid for.
 void RequireValidClassificationLabels(const std::string &function_name, const std::string &parameter) {
+	std::vector<std::string> labels;
 	std::string error;
-	if (!ValidateClassificationLabelSet(ClassificationLabelsFromParameter(parameter), error)) {
+	if (!ReadClassificationLabels(parameter, labels, error)) {
 		throw InvalidInputException("%s %s", function_name, error);
 	}
 }
@@ -7068,21 +7148,14 @@ void AiTaskFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	auto &result = writer.values;
 	auto result_data = FlatVector::GetDataMutable<string_t>(result);
 	StringVectorReader input_reader(args, 0);
-	auto parameter_reader =
-	    OptionalStringReader(args, bind_data.required_args == 2 && !bind_data.parameter_is_label_list, 1);
-	unique_ptr<StringListVectorReader> label_list_reader;
-	if (bind_data.required_args == 2 && bind_data.parameter_is_label_list) {
-		label_list_reader = make_uniq<StringListVectorReader>(args, 1);
+	unique_ptr<TaskParameterReader> parameter_reader;
+	if (bind_data.required_args == 2) {
+		parameter_reader = make_uniq<TaskParameterReader>(args, 1);
 	}
 	auto jobs = PrepareProviderJobs<ProviderStringJob>(
 	    state.GetContext(), args, bind_data, writer, [&](idx_t row, ProviderStringJob &job) {
-		    if (!input_reader.Read(row, job.input)) {
-			    return false;
-		    }
-		    if (label_list_reader) {
-			    return label_list_reader->Read(row, job.parameter);
-		    }
-		    return !parameter_reader || parameter_reader->Read(row, job.parameter);
+		    return input_reader.Read(row, job.input) &&
+		           (!parameter_reader || parameter_reader->Read(row, job.parameter));
 	    });
 
 	RunProviderJobs(jobs, [&](ProviderStringJob &job) {
@@ -7158,14 +7231,9 @@ void AiClassifyLabelsFunction(DataChunk &args, ExpressionState &state, Vector &o
 		result_data[row] = list_entry_t(0, 0);
 	}
 	StringVectorReader input_reader(args, 0);
-	auto label_reader = OptionalStringReader(args, !bind_data.parameter_is_label_list, 1);
-	unique_ptr<StringListVectorReader> label_list_reader;
-	if (bind_data.parameter_is_label_list) {
-		label_list_reader = make_uniq<StringListVectorReader>(args, 1);
-	}
+	TaskParameterReader label_reader(args, 1);
 	auto read_labels = [&](idx_t row, ProviderStringListJob &job) {
-		return input_reader.Read(row, job.input) && (label_list_reader ? label_list_reader->Read(row, job.parameter)
-		                                                               : label_reader->Read(row, job.parameter));
+		return input_reader.Read(row, job.input) && label_reader.Read(row, job.parameter);
 	};
 	auto jobs = PrepareProviderJobs<ProviderStringListJob>(state.GetContext(), args, bind_data, writer, read_labels);
 
@@ -7242,14 +7310,9 @@ void AiClassifyResultFunction(DataChunk &args, ExpressionState &state, Vector &r
 	auto result_type = AiClassifyResultReturnType();
 	result.SetVectorType(VectorType::FLAT_VECTOR);
 	StringVectorReader input_reader(args, 0);
-	auto label_reader = OptionalStringReader(args, !bind_data.parameter_is_label_list, 1);
-	unique_ptr<StringListVectorReader> label_list_reader;
-	if (bind_data.parameter_is_label_list) {
-		label_list_reader = make_uniq<StringListVectorReader>(args, 1);
-	}
+	TaskParameterReader label_reader(args, 1);
 	auto read_labels = [&](idx_t row, ProviderStringListJob &job) {
-		return input_reader.Read(row, job.input) && (label_list_reader ? label_list_reader->Read(row, job.parameter)
-		                                                               : label_reader->Read(row, job.parameter));
+		return input_reader.Read(row, job.input) && label_reader.Read(row, job.parameter);
 	};
 	auto jobs = PrepareProviderJobs<ProviderStringListJob>(
 	    state.GetContext(), args, bind_data, read_labels, [&](idx_t row) { FlatVector::SetNull(result, row, true); },
@@ -7297,7 +7360,19 @@ std::vector<std::string> ReadClassifierLabels(ClientContext &context, Expression
 	auto type = raw.type().id();
 	Value value;
 	if (type == LogicalTypeId::LIST || type == LogicalTypeId::ARRAY) {
+		auto label_type =
+		    type == LogicalTypeId::LIST ? ListType::GetChildType(raw.type()) : ArrayType::GetChildType(raw.type());
+		if (IsListOrStruct(label_type)) {
+			throw BinderException("ai_build_classifier labels must be a list of labels or a comma-separated string");
+		}
 		value = raw.DefaultCastAs(LogicalType::LIST(LogicalType::VARCHAR));
+		if (label_type.IsJSONType()) {
+			vector<Value> labels;
+			for (auto &label : ListValue::GetChildren(value)) {
+				labels.push_back(label.IsNull() ? label : Value(UnquoteJsonString(StringValue::Get(label))));
+			}
+			value = Value::LIST(LogicalType::VARCHAR, std::move(labels));
+		}
 	} else if (type == LogicalTypeId::MAP) {
 		vector<Value> keys;
 		for (auto &entry : MapValue::GetChildren(raw)) {
@@ -7307,10 +7382,15 @@ std::vector<std::string> ReadClassifierLabels(ClientContext &context, Expression
 	} else if (type == LogicalTypeId::STRUCT) {
 		throw BinderException("ai_build_classifier labels must be a list of labels or a comma-separated string");
 	} else {
+		std::string error;
 		vector<Value> labels;
+		auto text = StringValue::Get(raw.DefaultCastAs(LogicalType::VARCHAR));
 		for (auto &label :
-		     ClassificationLabelsFromParameter(StringValue::Get(raw.DefaultCastAs(LogicalType::VARCHAR)))) {
+		     ClassificationLabelsFromParameter(raw.type().IsJSONType() ? UnquoteJsonString(text) : text, error)) {
 			labels.emplace_back(label);
+		}
+		if (!error.empty()) {
+			throw BinderException("ai_build_classifier %s", error);
 		}
 		value = Value::LIST(LogicalType::VARCHAR, std::move(labels));
 	}
@@ -7694,7 +7774,7 @@ size_t LeadingBoolean(const std::string &text, bool &value) {
 
 bool ParseAiBooleanResult(const std::string &input, bool &value) {
 	// Accept "Yes.", "**True**", "\"false\"" and answers followed by a reason, such as "No, the text is about billing".
-	auto normalized = LowerAscii(CleanLabelReply(UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(input)))));
+	auto normalized = LowerAscii(CleanLabelReply(UnquoteJsonString(TrimAscii(StripMarkdownJsonFence(input)))));
 	if (ParseAiBooleanWord(normalized, value)) {
 		return true;
 	}
@@ -12376,7 +12456,7 @@ void RegisterTryCompletionFunction(ExtensionLoader &loader) {
 void RegisterEmbeddingFunction(ExtensionLoader &loader, const std::string &name) {
 	duckdb_ai::RegisterDocumentedFunction(
 	    loader, AiScalarFunction(name, {LogicalType::ANY}, LogicalType::LIST(LogicalType::DOUBLE), AiEmbedFunction,
-	                             AiScalarBind<AiEmbedBind>, ResolveAiTextArguments<1>));
+	                             AiScalarBind<AiEmbedBind>, ResolveTextsToEmbed<1>));
 }
 
 void RegisterAiFilterFunction(ExtensionLoader &loader) {
@@ -13099,10 +13179,10 @@ static void LoadInternal(ExtensionLoader &loader) {
 	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction("ai_embedding_request_json", {LogicalType::ANY},
 	                                                               LogicalType::VARCHAR, AiEmbeddingRequestJsonFunction,
 	                                                               AiScalarBind<AiEmbeddingRequestJsonBind>,
-	                                                               ResolveAiTextArguments<1>));
+	                                                               ResolveTextsToEmbed<1>));
 	duckdb_ai::RegisterDocumentedFunction(
 	    loader, AiScalarFunction("ai_similarity", {LogicalType::ANY, LogicalType::ANY}, LogicalType::DOUBLE,
-	                             AiSimilarityFunction, AiScalarBind<AiSimilarityBind>, ResolveAiTextArguments<2>));
+	                             AiSimilarityFunction, AiScalarBind<AiSimilarityBind>, ResolveTextsToEmbed<2>));
 	for (auto name : {"ai_rerank", "ai_score"}) {
 		duckdb_ai::RegisterDocumentedFunction(
 		    loader, AiScalarFunction(name, {LogicalType::ANY, LogicalType::ANY}, LogicalType::DOUBLE, AiRerankFunction,

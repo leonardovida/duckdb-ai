@@ -31,9 +31,13 @@ SELECT * FROM ai_usage();
 - Text inputs accept any DuckDB type. Numbers, dates, UUIDs, BLOBs, lists,
   structs and whole rows are sent as their text form, so
   `ai_complete(t) FROM tickets t` sends the row as `{'id': 1, 'body': ...}`.
-  `ai_provider_call` is the exception: its body must be JSON text.
+  `ai_provider_call` is the exception: its body must be JSON text. `ai_embed`
+  and `ai_similarity` reject a list of numbers, because it is an embedding
+  already.
 - Positional model and provider arguments can be columns or macro parameters,
   so each row can use a different model: `ai_complete(prompt, model_column)`.
+  A number, boolean, list or struct in their place is an error. Other options
+  need a name, as in `ai_summarize(body, max_tokens := 100)`.
 - Named options use `name := value` and follow every positional argument.
   An unknown or misspelled option name is an error, and an argument passed by
   position is always positional, even when its column is called `model` or
@@ -1038,7 +1042,9 @@ cosine similarity in `[-1, 1]`. Norms are scaled to support finite coordinates
 with very large or small magnitudes. Zero-norm vectors are rejected;
 `fail_on_error := false` returns `NULL` for those failures. With
 `on_error := 'null'`, pairs that use a failed embedding return `NULL`.
-Pairs with two successful embeddings still receive scores.
+Pairs with two successful embeddings still receive scores. For embeddings that
+you already have, use `list_cosine_similarity(a, b)`, or
+`array_cosine_similarity(a, b)` for arrays such as `FLOAT[1536]`.
 
 Example:
 
@@ -1170,9 +1176,10 @@ Result: `VARCHAR`
 
 Description: Classifies text into exactly one label from `labels`. `labels` can
 be a list or fixed-size array (`['billing', 'support']`, also per row from a
-column), a comma-separated or JSON-array string, or a constant
+column), a comma-separated string, a JSON array, or a constant
 `MAP {'label': 'description', ...}` whose descriptions are added to the prompt.
-Use a list when labels may contain commas. Use constant
+Numbers and booleans in a JSON array count as their text, such as the ratings
+`[1, 2, 3]`. Use a list when labels may contain commas. Use constant
 `label_descriptions :=`, `instructions :=`, and `examples :=` to add label
 semantics, global rules, and few-shot examples without changing the return
 type. Labels must be non-empty, non-NULL and unique ignoring case; an invalid
@@ -1213,18 +1220,18 @@ Result: `VARCHAR`
 
 #### `ai_classify_labels(text, labels[, model[, provider]])`
 
-Description: Classifies text into zero or more labels from `labels`. `labels`
-can be a comma-separated `VARCHAR` or a `VARCHAR[]`; use `VARCHAR[]` when labels
-may contain commas. The model is asked for a JSON array of labels from the
-configured set. Unquoted arrays (`[billing, other]`), a single bare label,
-labels with commas, semicolons or "and" between them, and a bullet or numbered
-list are also accepted, with a remark after a label or an explanation below the
-list. Labels that the reply rules out are left out, as in `other: no`,
-`other: not mentioned`, `- [ ] other`, `{"billing": true, "other": false}` or a
-sentence below the list. `None` returns an empty list, unless it is a label. The
-words for "and", "yes", "no" and "none" are also known in other common languages,
-as in `Überweisung: nein`. Repeated labels are returned once. A reply with a label
-outside the set raises an error or follows `on_error`.
+Description: Classifies text into zero or more labels from `labels`, which takes
+the same forms as for `ai_classify`. The model is asked for a JSON array of
+labels from the configured set. Unquoted arrays (`[billing, other]`), a single
+bare label, labels with commas, semicolons or "and" between them, and a bullet
+or numbered list are also accepted, with a remark after a label or an
+explanation below the list. Labels that the reply rules out are left out, as in
+`other: no`, `other: not mentioned`, `- [ ] other`,
+`{"billing": true, "other": false}` or a sentence below the list. `None` returns
+an empty list, unless it is a label. The words for "and", "yes", "no" and "none"
+are also known in other common languages, as in `Überweisung: nein`. Repeated
+labels are returned once. A reply with a label outside the set raises an error or
+follows `on_error`.
 
 Example:
 

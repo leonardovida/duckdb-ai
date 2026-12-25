@@ -216,6 +216,14 @@ def every_task(session):
     row = session.rows("CREATE TABLE src AS SELECT 1 AS id, 'a' AS message;" + enrich("task := 'AI_Summarize'"))[0]
     check(row, task="summarize", succeeded=1)
     session.mock.reset()
+    # JSON values keep their type, as in a direct call.
+    options = """task := 'classify', labels := '["billing", "support"]'::JSON->'$[*]',
+        request_options := {stop: '["END"]'::JSON}"""
+    row = session.rows("CREATE TABLE src AS SELECT 1 AS id, 'billing' AS message;" + enrich(options))[0]
+    check(row, task="classify", succeeded=1)
+    body = session.mock.bodies[0]
+    assert body["stop"] == ["END"] and 'labels: "billing", "support".' in body["messages"][0]["content"], body
+    session.mock.reset()
 
 
 def incremental(session):

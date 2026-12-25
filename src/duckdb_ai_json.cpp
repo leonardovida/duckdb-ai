@@ -1526,6 +1526,32 @@ bool ExtractJsonStringArray(const std::string &input, std::vector<std::string> &
 	return true;
 }
 
+bool ExtractJsonLabels(const std::string &input, std::vector<std::string> &labels, std::string &error) {
+	JsonValue value;
+	std::string parse_error;
+	if (!ParseJsonValueDocument(input, value, parse_error) ||
+	    (value.type != JsonValueType::ARRAY && value.type != JsonValueType::OBJECT)) {
+		return false;
+	}
+	labels.clear();
+	if (value.type == JsonValueType::OBJECT) {
+		error = "labels must be a JSON array and not a JSON object. A MAP of label to description also works";
+		return true;
+	}
+	for (auto &item : value.array_value) {
+		if (item.type == JsonValueType::ARRAY || item.type == JsonValueType::OBJECT) {
+			error = "labels in a JSON array must be texts, numbers or booleans";
+			labels.clear();
+			return true;
+		}
+		labels.push_back(item.type == JsonValueType::STRING    ? item.string_value
+		                 : item.type == JsonValueType::NUMBER  ? item.number_text
+		                 : item.type == JsonValueType::BOOLEAN ? (item.boolean_value ? "true" : "false")
+		                                                       : "");
+	}
+	return true;
+}
+
 bool ValidateJsonAgainstSchema(const std::string &input, const std::string &schema, std::string &error) {
 	JsonValue value;
 	JsonValue schema_value;
