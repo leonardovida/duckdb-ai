@@ -2754,6 +2754,11 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 	if (config.provider == "ollama" && message.find("decision model") != std::string::npos) {
 		return "\nUse a decision model such as nimble, after \"ollama pull nimble\" in a terminal.";
 	}
+	if ((status == 400 || status == 404 || status == 422) && config.model.find_first_of(" \n") != std::string::npos &&
+	    StringUtil::Lower(message).find("model") != std::string::npos) {
+		// The AI functions of some databases take the model first.
+		return "\nThe text comes first and the model second, as in ai_complete(text, model).";
+	}
 	if (status == 404 && config.provider == "ollama") {
 		return "\nIf the model is missing, run \"ollama pull " + config.model + "\" in a terminal.";
 	}

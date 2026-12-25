@@ -150,6 +150,12 @@ def check_errors(duckdb, url):
         text = query(duckdb, f"SELECT {call};", {"OLLAMA_HOST": url}, ok=False)
         expect(text, f"HTTP {status}: {message}", hint)
 
+    # Other databases take the model before the text.
+    message = 'model "Is it late?" not found'
+    Handler.status, Handler.body = 404, json.dumps({"error": message})
+    text = query(duckdb, "SELECT ai_complete('llama3.2', 'Is it late?');", {"OLLAMA_HOST": url}, ok=False)
+    expect(text, message, "The text comes first and the model second, as in ai_complete(text, model).")
+
     # A wrong base_url often leads to a web page or a redirect.
     calls = (
         "ai_complete('a')",

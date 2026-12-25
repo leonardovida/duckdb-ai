@@ -191,6 +191,67 @@ def run(duckdb_path):
         assert "- billing: Payments" in request["messages"][0]["content"], request
         assert value("SELECT ai_classify_labels('x', ['billing', 'tech']::VARCHAR[2])[1] AS r;") == "billing"
         query("SELECT ai_classify('x', {a: 1});", error="labels must be a list of labels")
+        query("SELECT ai_classify('x', [{label: 'a', description: 'b'}]);", error="labels must be a list of labels")
+
+        # Numbers and booleans in JSON are labels too, and JSON strings lose their quotes.
+        for labels, first in (
+            ("'[1, 2, 3]'::JSON", "1"),
+            ("'[true, false]'", "true"),
+            ("""'["billing", 2]'::JSON""", "billing"),
+            ("""'["billing", "tech"]'::JSON->'$[*]'""", "billing"),
+            ("""['"billing"'::JSON, '"tech"'::JSON]::JSON[2]""", "billing"),
+            ("""'"billing, tech"'::JSON""", "billing"),
+            ("['billing', 'tech']::VARIANT", "billing"),
+            ("'[billing], tech'", "[billing]"),
+        ):
+            request = last_request(f"SELECT ai_classify('x', {labels});")
+            assert '\\"' not in request["messages"][0]["content"], request
+            assert value(f"SELECT ai_classify('x', {labels}) AS r;") == first, labels
+            assert value(f"SELECT ai_classify_labels('x', {labels})[1] AS r;") == first, labels
+        rows = query(
+            "SELECT ai_classify('x', j->'$[*]') AS r FROM (VALUES (1, '[\"a\", \"b\"]'::JSON), (2, NULL), "
+            "(3, '[\"c\"]'::JSON)) t(i, j) ORDER BY i;"
+        )
+        assert rows == [{"r": "a"}, {"r": None}, {"r": "c"}], rows
+        requests.clear()
+        for function in ("ai_classify", "ai_classify_labels"):
+            query(f"""SELECT {function}('x', '[{{"a": 1}}, 2]');""", error="must be texts, numbers or booleans")
+            query(
+                f"""SELECT {function}('x', '{{"a": "b"}}'::JSON);""", error="must be a JSON array and not a JSON object"
+            )
+        for labels, error in (
+            ("[{label: 'a'}, {label: 'b'}]", "must be a list of labels"),
+            ("""'{"a": "b"}'""", "must be a JSON array and not a JSON object"),
+        ):
+            query(f"SELECT ai_build_classifier(x, {labels}) FROM (VALUES ('x')) t(x);", error=error)
+        assert requests == [], requests
+        query("""SELECT ai_build_classifier(x, '["billing", "tech"]'::JSON->'$[*]') FROM (VALUES ('x')) t(x);""")
+        assert '\\"' not in requests[0]["messages"][0]["content"], requests[0]
+
+        # A value of another type does not become the model.
+        requests.clear()
+        for call, message in (
+            ("ai_summarize('x', 20)", "ai_summarize takes the model as text at this position and not as INTEGER"),
+            ("ai_redact('x', ['email'])", "takes the model as text at this position and not as VARCHAR[]"),
+            ("ai_complete('x', {temperature: 0.5})", "takes the model as text at this position and not as STRUCT"),
+            ("ai_classify('x', ['a', 'b'], true)", "takes the model as text at this position and not as BOOLEAN"),
+            ("ai_complete('x', 'm', 20)", "takes the provider as text at this position"),
+            ("ai_embed('x', 256)", "ai_embed takes the model as text at this position"),
+            ("ai_chat([{role: 'user', content: 'x'}], 20)", "ai_chat takes the model as text at this position"),
+            ("ai_count_tokens('x', 20)", "ai_count_tokens takes the model as text at this position"),
+            ("ai_sql('x', ['orders'])", "ai_sql takes the schema_context as text at this position"),
+            ("ai_sql('x', 'orders', 20)", "ai_sql takes the model as text at this position"),
+            ("ai_agg('x', 20)", "ai_agg takes the instruction as text at this position"),
+            ("ai_agg('x', 'join them', 20)", "ai_agg takes the model as text at this position"),
+            ("ai_summarize_agg('x', 20)", "ai_summarize_agg takes the model as text at this position"),
+            ("ai_similarity([1.0], [2.0])", "Compare embeddings with list_cosine_similarity(a, b)"),
+            ("ai_similarity('x', [1.0]::FLOAT[1])", "takes text and not an embedding of type FLOAT[1]"),
+            ("ai_embed([1, 2])", "ai_embed takes text and not an embedding of type INTEGER[]"),
+        ):
+            query(f"SELECT {call};", error=message)
+        query("PREPARE p AS SELECT ai_summarize('x', $1); EXECUTE p(20);", error="takes the model as text")
+        assert requests == [], requests
+        assert last_request("SELECT ai_summarize('x', 'm5'::ENUM('m5'));")["model"] == "m5"
 
         # Bad label sets fail before any request is sent.
         requests.clear()

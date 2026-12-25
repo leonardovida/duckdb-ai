@@ -6,6 +6,7 @@
 
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
+#include "duckdb/common/type_visitor.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/client_data.hpp"
@@ -156,6 +157,13 @@ string Quote(const string &identifier) {
 
 string Literal(const string &text) {
 	return Value(text).ToSQLString();
+}
+
+//! A value as SQL that keeps its type. The literal of a JSON value alone is text.
+string TypedLiteral(const Value &value) {
+	auto sql = value.ToSQLString();
+	auto has_json = TypeVisitor::Contains(value.type(), [](const LogicalType &type) { return type.IsJSONType(); });
+	return has_json ? "CAST(" + sql + " AS " + value.type().ToString() + ")" : sql;
 }
 
 //! Requotes a possibly qualified table name, so that it can only ever name a table.
@@ -569,22 +577,22 @@ void Enrichment::BuildCall() {
 	if (!request.prompt.empty()) {
 		text = "replace(" + Literal(request.prompt) + ", '" + PLACEHOLDER + "', s.input)";
 	}
-	string arguments = text;
-	if (task.argument) {
-		auto argument = request.argument.ToSQLString();
-		arguments = task.argument_first ? argument + ", " + text : text + ", " + argument;
-	}
+	auto with_argument = [&](const string &argument) {
+		return task.argument_first ? argument + ", " + text : text + ", " + argument;
+	};
+	auto arguments = task.argument ? with_argument(TypedLiteral(request.argument)) : text;
 	string options;
-	string identity;
+	// The part of config_hash for this call. Saved rows have the hash of literals without types.
+	auto identity = task.argument ? with_argument(request.argument.ToSQLString()) : text;
 	for (auto &option : request.options) {
 		if (option.first == "max_concurrent_requests") {
 			continue;
 		}
-		auto sql = ", " + Quote(option.first) + " := " + option.second.ToSQLString();
-		options += sql;
+		auto name = ", " + Quote(option.first) + " := ";
+		options += name + TypedLiteral(option.second);
 		if (!IsAiCallOption(option.first)) {
 			// Options of one function, such as examples. The shared ones are part of route.fingerprint.
-			identity += sql;
+			identity += name + option.second.ToSQLString();
 		}
 	}
 	if (!UsesEvaluation()) {
@@ -599,7 +607,7 @@ void Enrichment::BuildCall() {
 	           string(task.function) + "(" + arguments + options +
 	           ") AS r FROM (SELECT unnest($1::STRUCT(input_hash VARCHAR, input VARCHAR)[]) AS s)))";
 	auto hash = Query("SELECT md5(" +
-	                  Literal(string(task.function) + "(" + arguments + identity + ")\n" + route.check.provider + "\n" +
+	                  Literal(string(task.function) + "(" + identity + ")\n" + route.check.provider + "\n" +
 	                          route.check.model + "\n" + route.fingerprint + "\n" + request.version) +
 	                  ")");
 	config_hash = hash->GetRows().GetValue(0, 0).ToString();
