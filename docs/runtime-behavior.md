@@ -155,7 +155,8 @@ results from other requests in the same DuckDB vector chunk.
 | Failure | Effect in NULL mode |
 | --- | --- |
 | Empty or oversized input | The extension skips that input before sending the request. |
-| Provider rejects a request after any size-based splits | Inputs in that failed request return NULL. Successful halves and cache hits survive. |
+| Provider rejects a request with HTTP 400 or 422 | The extension looks for the inputs at fault in smaller requests, and only these return NULL. If the first 3 inputs also fail on their own, every input of the request returns NULL. |
+| Provider fails with another error | Inputs in that failed request return NULL. Other requests and cache hits survive. |
 | Malformed vector, wrong count or inconsistent indexes | The extension rejects the response as a unit because it cannot safely match vectors to rows. |
 | Cached vector conflicts with the configured dimensions | The extension evicts that entry and records the error. A later call can fetch it again. |
 | Query interrupt or execution deadline | The query stops, including in NULL mode. |
