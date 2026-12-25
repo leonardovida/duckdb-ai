@@ -128,6 +128,14 @@ private:
 		return std::any_of(keywords.begin(), keywords.end(), [&](const char *keyword) { return Has(schema, keyword); });
 	}
 
+	template <class VISIT>
+	static void VisitMembers(yyjson_mut_val *object, const VISIT &visit) {
+		auto members = duckdb_yyjson::yyjson_mut_obj_iter_with(object);
+		while (auto key = duckdb_yyjson::yyjson_mut_obj_iter_next(&members)) {
+			visit(key, duckdb_yyjson::yyjson_mut_obj_iter_get_val(key));
+		}
+	}
+
 	//! Whether one keyword alone decides which properties an object has.
 	static bool HasOnePart(yyjson_mut_val *schema) {
 		if (HasAny(schema, {"if", "not", "dependentSchemas", "dependencies", "unevaluatedProperties"})) {
@@ -145,22 +153,18 @@ private:
 	//! closable.
 	template <class VISIT>
 	static void VisitSchemas(yyjson_mut_val *schema, bool closable, const VISIT &visit) {
-		yyjson_mut_val *key;
-		yyjson_mut_val *child;
-		size_t index, count;
 		for (auto keyword : {"properties", "patternProperties", "$defs", "definitions"}) {
-			yyjson_mut_obj_foreach(Get(schema, keyword), index, count, key, child) {
-				visit(child, true);
-			}
+			VisitMembers(Get(schema, keyword), [&](yyjson_mut_val *, yyjson_mut_val *child) { visit(child, true); });
 		}
-		yyjson_mut_obj_foreach(Get(schema, "dependentSchemas"), index, count, key, child) {
-			visit(child, false);
-		}
+		VisitMembers(Get(schema, "dependentSchemas"),
+		             [&](yyjson_mut_val *, yyjson_mut_val *child) { visit(child, false); });
 		auto visit_all = [&](const char *keyword, bool child_closable) {
 			auto children = Get(schema, keyword);
 			if (duckdb_yyjson::yyjson_mut_is_obj(children)) {
 				visit(children, child_closable);
 			}
+			yyjson_mut_val *child;
+			size_t index, count;
 			yyjson_mut_arr_foreach(children, index, count, child) {
 				visit(child, child_closable);
 			}
@@ -292,15 +296,11 @@ private:
 			return false;
 		}
 		auto required = Get(schema, "required");
-		yyjson_mut_val *key;
-		yyjson_mut_val *property;
-		size_t index, count;
-		yyjson_mut_obj_foreach(properties, index, count, key, property) {
-			if (!Contains(required, duckdb_yyjson::yyjson_mut_get_str(key))) {
-				return false;
-			}
-		}
-		return true;
+		bool all_required = true;
+		VisitMembers(properties, [&](yyjson_mut_val *key, yyjson_mut_val *) {
+			all_required = all_required && Contains(required, duckdb_yyjson::yyjson_mut_get_str(key));
+		});
+		return all_required;
 	}
 
 	static bool AllowsType(yyjson_mut_val *schema, const char *name) {
