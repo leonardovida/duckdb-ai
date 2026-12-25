@@ -172,6 +172,9 @@ per database instance:
 - `duckdb_ai_tenant` gives each customer their own limits and cached answers. A
   client that can run any SQL can change it, unless the server sets it from the
   token of the client.
+- Every request that is open uses up to 3 open files, and up to 256 chats can be
+  open at once. For many users, raise the limit of the server process before you
+  start it, for example with `ulimit -n 4096`.
 - `ai_chat_stream` returns its pieces together at the end. [Read the answer in
   parts](#show-an-answer-while-it-is-written) instead.
 
