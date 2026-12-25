@@ -7310,8 +7310,16 @@ bool ValidateReadOnlySql(const std::string &sql, std::string &error) {
 	return true;
 }
 
-bool VerifySqlBinds(ClientContext &context, const std::string &sql, std::string &error) {
+unique_ptr<TableRef> ParseReadOnlySubquery(const std::string &sql, ClientContext &context);
+
+//! With a parent, the SQL is bound like a subquery of that query, so it can also use the CTEs of the query.
+bool VerifySqlBinds(ClientContext &context, const std::string &sql, std::string &error,
+                    optional_ptr<Binder> parent = nullptr) {
 	try {
+		if (parent) {
+			Binder::CreateBinder(context, parent)->Bind(*ParseReadOnlySubquery(sql, context));
+			return true;
+		}
 		Parser parser(context);
 		parser.ParseQuery(sql);
 		if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::SELECT_STATEMENT) {
@@ -7528,24 +7536,26 @@ std::string GeneratePromptFixupSql(const std::string &sql, const std::string &sc
 	return fixed_sql;
 }
 
+//! Binds generated SQL and lets the model correct it up to fix_attempts times. SQL that never binds is an error.
 std::string RepairGeneratedSql(ClientContext &context, const std::string &question, std::string generated_sql,
                                const std::string &schema_context, const duckdb_ai::CompletionOptions &options,
-                               int64_t fix_attempts, const std::string &usage_event) {
-	if (fix_attempts <= 0) {
-		return generated_sql;
-	}
+                               int64_t fix_attempts, const std::string &function_name,
+                               optional_ptr<Binder> parent = nullptr) {
 	std::string bind_error;
-	for (int64_t attempt = 0; attempt < fix_attempts; attempt++) {
-		if (VerifySqlBinds(context, generated_sql, bind_error)) {
-			return generated_sql;
+	for (int64_t attempt = 0; !VerifySqlBinds(context, generated_sql, bind_error, parent); attempt++) {
+		auto sql_chars = duckdb_ai::Utf8CharacterCount(generated_sql);
+		auto error_chars = duckdb_ai::Utf8CharacterCount(bind_error);
+		if (attempt >= fix_attempts) {
+			duckdb_ai::RecordLocalUsageEvent(&context, function_name + "_bind_error", sql_chars, error_chars,
+			                                 bind_error);
+			auto reason = fix_attempts > 0
+			                  ? StringUtil::Format("still fails to bind after %lld fix attempt(s)", fix_attempts)
+			                  : std::string("does not bind. Set fix_attempts to let the model correct it");
+			throw InvalidInputException("AI generated SQL %s: %s\n\nGenerated SQL: %s", reason, bind_error,
+			                            generated_sql);
 		}
-		duckdb_ai::RecordLocalUsageEvent(&context, usage_event, duckdb_ai::Utf8CharacterCount(generated_sql),
-		                                 duckdb_ai::Utf8CharacterCount(bind_error));
+		duckdb_ai::RecordLocalUsageEvent(&context, function_name + "_fix_attempt", sql_chars, error_chars);
 		generated_sql = GeneratePromptFixupSql(generated_sql, schema_context, options, bind_error, question);
-	}
-	if (!VerifySqlBinds(context, generated_sql, bind_error)) {
-		throw InvalidInputException("AI generated SQL still fails to bind after %lld fix attempt(s): %s", fix_attempts,
-		                            bind_error);
 	}
 	return generated_sql;
 }
@@ -7755,7 +7765,7 @@ unique_ptr<TableRef> PromptQueryBindReplace(ClientContext &context, TableFunctio
 		std::string generated_sql;
 		if (TryGetPromptQueryCachedSql(context, cache_key, generated_sql)) {
 			std::string bind_error;
-			if (fix_attempts <= 0 || VerifySqlBinds(context, generated_sql, bind_error)) {
+			if (VerifySqlBinds(context, generated_sql, bind_error, input.binder)) {
 				duckdb_ai::RecordLocalUsageEvent(&context, "ai_query_data_cache_hit",
 				                                 duckdb_ai::Utf8CharacterCount(question),
 				                                 duckdb_ai::Utf8CharacterCount(generated_sql));
@@ -7765,7 +7775,7 @@ unique_ptr<TableRef> PromptQueryBindReplace(ClientContext &context, TableFunctio
 		}
 		generated_sql = GeneratePromptSql(question, schema_context, options);
 		generated_sql = RepairGeneratedSql(context, question, std::move(generated_sql), schema_context, options,
-		                                   fix_attempts, "ai_query_data_fix_attempt");
+		                                   fix_attempts, "ai_query_data", input.binder);
 		StorePromptQueryCachedSql(context, cache_key, generated_sql);
 		return ParseReadOnlySubquery(generated_sql, context);
 	} catch (InterruptException &) {
@@ -7821,7 +7831,7 @@ void AiPromptSqlFunction(DataChunk &args, ExpressionState &state, Vector &output
 			}
 			try {
 				job.output = RepairGeneratedSql(state.GetContext(), job.input, std::move(job.output), job.parameter,
-				                                job.options, bind_data.fix_attempts, "ai_sql_fix_attempt");
+				                                job.options, bind_data.fix_attempts, "ai_sql");
 			} catch (InterruptException &) {
 				throw;
 			} catch (std::exception &) {
@@ -8139,8 +8149,10 @@ void PromptAssistantFunction(ClientContext &context, TableFunctionInput &input, 
 		} else if (bind_data.kind == PromptAssistantKind::FIXUP) {
 			auto fixed_sql =
 			    GeneratePromptFixupSql(bind_data.sql, bind_data.schema_context, options, bind_data.error_message);
-			fixed_sql = RepairGeneratedSql(context, "", std::move(fixed_sql), bind_data.schema_context, options,
-			                               bind_data.fix_attempts, "ai_fix_sql_fix_attempt");
+			if (bind_data.fix_attempts > 0) {
+				fixed_sql = RepairGeneratedSql(context, "", std::move(fixed_sql), bind_data.schema_context, options,
+				                               bind_data.fix_attempts, "ai_fix_sql");
+			}
 			output.data[0].SetValue(0, Value(fixed_sql));
 		} else {
 			auto line_number = ExtractLineNumber(bind_data.error_message);
