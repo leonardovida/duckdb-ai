@@ -212,6 +212,16 @@ def run(duckdb_path):
         assert value(f"ai_classify_labels({reply('“技术”和“账单”')}, ['技术', '账单'])::VARCHAR") == "[技术, 账单]"
         assert value(f"ai_classify_labels({reply('None')}, ['none', 'other'])::VARCHAR") == "[none]"
         assert value(f"ai_classify_labels({reply('None.')}, ['None.', 'other'])::VARCHAR") == "[None.]"
+        for text in (
+            "billing: overdue, technical",
+            "* billing: overdue~NL~* technical",
+            "Labels: billing: overdue (30 days), technical",
+            "billing: overdue: yes~NL~technical: yes~NL~sales: no",
+        ):
+            assert (
+                value(f"ai_classify_labels({reply(text)}, ['billing: overdue', 'technical', 'sales'])::VARCHAR")
+                == "['billing: overdue', technical]"
+            ), text
         comma_labels = "['billing, overdue', 'performance']"
         for text in ("billing, overdue, performance", "[billing, overdue, performance]"):
             assert value(f"len(ai_classify_labels({reply(text)}, {comma_labels}))") == 2, text

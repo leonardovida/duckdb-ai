@@ -4758,9 +4758,12 @@ bool NamesLabel(const std::vector<std::string> &labels, const std::string &part,
 		}
 		for (std::string separator :
 		     {":", "=", " (", " - ", "\xE2\x80\x93", "\xE2\x80\x94", "\xEF\xBC\x9A", "\xEF\xBC\x88"}) {
-			auto position = text.find(separator);
-			if (position != std::string::npos &&
-			    MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
+			// The label can contain a separator itself: "billing: overdue".
+			for (auto position = text.find(separator); position != std::string::npos;
+			     position = text.find(separator, position + 1)) {
+				if (!MatchClassificationLabel(labels, CleanLabelReply(text.substr(0, position)), canonical)) {
+					continue;
+				}
 				if (remark) {
 					*remark = StringUtil::Replace(text.substr(position + separator.size()), ")", "");
 					*remark = LowerAscii(CleanLabelReply(*remark));
@@ -4902,13 +4905,19 @@ bool LabelsFromJson(const std::vector<std::string> &labels, const std::string &r
 	return matches == 1 && !(outputs.empty() && has_other_text);
 }
 
-//! Removes "Labels:" or a first line such as "Here are the labels:" from a reply, unless it names a label itself.
+//! Removes "Labels:" or a first line such as "Here are the labels:" from a reply, unless the reply starts with a label.
 std::string StripIntroduction(const std::vector<std::string> &labels, const std::string &reply) {
+	auto start = LowerAscii(CleanLabelReply(reply));
+	for (auto &label : labels) {
+		auto key = LowerAscii(TrimAscii(label));
+		if (StringUtil::StartsWith(start, key) && !ContinuesWord(start, key.size())) {
+			return reply;
+		}
+	}
 	auto newline = MinValue(reply.find('\n'), reply.size());
 	auto line = TrimAscii(StringUtil::Replace(reply.substr(0, newline), "*", ""));
 	auto end = StringUtil::EndsWith(line, ":") && !HasNegation(line) ? newline : ReplyLabelEnd(reply);
-	std::string canonical;
-	return NamesLabel(labels, CleanLabelReply(reply.substr(0, end)), canonical) ? reply : TrimAscii(reply.substr(end));
+	return TrimAscii(reply.substr(end));
 }
 
 bool CanonicalClassificationLabel(const std::string &parameter, const std::string &candidate, std::string &canonical,
