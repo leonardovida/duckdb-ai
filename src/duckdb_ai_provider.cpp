@@ -607,15 +607,23 @@ std::string CurlCaBundlePath() {
 	return system_ca_bundle;
 }
 
+//! A proxy that uses TLS itself has its own options.
 void ConfigureCurlTrustStore(CURL *curl) {
 	auto ca_bundle = CurlCaBundlePath();
 	if (!ca_bundle.empty()) {
 		curl_easy_setopt(curl, CURLOPT_CAINFO, ca_bundle.c_str());
+		curl_easy_setopt(curl, CURLOPT_PROXY_CAINFO, ca_bundle.c_str());
 	}
 	auto ca_path = GetEnv("SSL_CERT_DIR");
 	if (!ca_path.empty()) {
 		curl_easy_setopt(curl, CURLOPT_CAPATH, ca_path.c_str());
+		curl_easy_setopt(curl, CURLOPT_PROXY_CAPATH, ca_path.c_str());
 	}
+	// Windows looks up whether a certificate was revoked. Those of a company proxy often do not say where, which ends
+	// the connection by default. Browsers go on, too.
+	auto options = static_cast<long>(CURLSSLOPT_REVOKE_BEST_EFFORT);
+	curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS, options);
+	curl_easy_setopt(curl, CURLOPT_PROXY_SSL_OPTIONS, options);
 }
 
 bool IsDecisionProtocol(const std::string &protocol) {
