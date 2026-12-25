@@ -44,6 +44,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Provider errors include the reason that OpenRouter passes on, instead of only `Provider returned error`, and the type of a Claude error, such as `overloaded_error`. [#192](https://github.com/leonardovida/duckdb-ai/pull/192)
 - `ai_batch_results()` shows why OpenAI rejected a job, such as a model without batch support, and why an answer is missing, such as `max_tokens` or a refusal. It only had `Missing batch result` and `Missing or incomplete batch completion`. [#193](https://github.com/leonardovida/duckdb-ai/pull/193)
 - `ai_batch_resume()` imports the other answers when one answer cannot be read. The import failed, also when it was repeated. [#193](https://github.com/leonardovida/duckdb-ai/pull/193)
+- `ai_fix_sql(..., error := ..., fix_attempts := 2)` works without `mode := 'query'`, as in its documented example. It failed with "only supports fix_attempts with mode query". The error can also be the second argument in query mode. [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
+- `ai_evaluate_binary()` accepts a prepared statement parameter as threshold. It failed with "threshold must be constant". [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
+- `ai_eval()` accepts provider aliases in `cost_per_1000`, as in `models`. `claude/claude-haiku-5-5` was rejected as a key. [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
+- The documented examples of `ai_parse_document()` and `CREATE EXTERNAL MODEL` for Azure run. The first was not valid SQL, and the second had no `BASE_URL` in its secret, so its key could not be sent. [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
 
 ## 0.13.1 - 2026-12-24
 

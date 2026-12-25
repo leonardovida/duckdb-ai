@@ -41,6 +41,10 @@ struct BinaryMetricsOperation {
 		auto &arguments = input.GetArguments();
 		if (arguments.size() == 3) {
 			auto &expr = *arguments[2];
+			if (expr.HasParameter()) {
+				// DuckDB binds again once the parameter has a value.
+				throw ParameterNotResolvedException();
+			}
 			if (!expr.IsFoldable()) {
 				throw BinderException("ai_evaluate_binary threshold must be constant");
 			}

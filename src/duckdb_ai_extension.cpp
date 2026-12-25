@@ -7802,6 +7802,8 @@ void ApplyPromptAssistantValueOption(PromptAssistantBindData &bind_data, PromptS
 
 PromptAssistantKind PromptFixSqlKindFromInput(TableFunctionBindInput &input) {
 	bool has_explicit_mode = false;
+	bool has_error = input.inputs.size() > 1;
+	bool has_fix_attempts = false;
 	PromptAssistantKind kind = PromptAssistantKind::FIXUP;
 	for (auto &named_parameter : input.named_parameters) {
 		auto name = LowerAscii(named_parameter.first);
@@ -7819,16 +7821,15 @@ PromptAssistantKind PromptFixSqlKindFromInput(TableFunctionBindInput &input) {
 				throw BinderException("ai_fix_sql mode must be query, full, or line");
 			}
 			has_explicit_mode = true;
-			continue;
 		}
-		if (!has_explicit_mode && name == "error") {
-			kind = PromptAssistantKind::FIX_LINE;
-		}
+		has_error = has_error || name == "error";
+		has_fix_attempts = has_fix_attempts || name == "fix_attempts";
 	}
-	if (!has_explicit_mode && input.inputs.size() > 1) {
-		kind = PromptAssistantKind::FIX_LINE;
+	if (has_explicit_mode) {
+		return kind;
 	}
-	return kind;
+	// An error selects line mode for backward compatibility. Only query mode has fix_attempts.
+	return has_error && !has_fix_attempts ? PromptAssistantKind::FIX_LINE : PromptAssistantKind::FIXUP;
 }
 
 unique_ptr<FunctionData> PromptAssistantBindInternal(ClientContext &context, TableFunctionBindInput &input,
@@ -7837,16 +7838,15 @@ unique_ptr<FunctionData> PromptAssistantBindInternal(ClientContext &context, Tab
 	auto bind_data = make_uniq<PromptAssistantBindData>(kind);
 	ApplySettings(context, bind_data->options, AiModelSettingKind::SQL_ASSISTANT);
 	StampProviderFunction(bind_data->options, function_name);
-	auto max_positional_args = kind == PromptAssistantKind::FIX_LINE ? 2 : 1;
-	if (input.inputs.empty() || input.inputs.size() > max_positional_args) {
+	const bool accepts_error = kind != PromptAssistantKind::EXPLAIN;
+	if (input.inputs.empty() || input.inputs.size() > (accepts_error ? 2 : 1)) {
 		throw BinderException("%s expects %s", function_name,
-		                      kind == PromptAssistantKind::FIX_LINE ? "one SQL argument and optional error argument"
-		                                                            : "one SQL argument");
+		                      accepts_error ? "one SQL argument and optional error argument" : "one SQL argument");
 	}
 	bind_data->sql = RequiredTableStringInput(input, 0, "sql", function_name);
 
 	bool has_error = false;
-	if (kind == PromptAssistantKind::FIX_LINE && input.inputs.size() > 1) {
+	if (input.inputs.size() > 1) {
 		bind_data->error_message = OptionalTableStringInput(input, 1, function_name);
 		has_error = true;
 	}

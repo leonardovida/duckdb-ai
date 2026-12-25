@@ -107,6 +107,15 @@ struct Policy {
 		throw InvalidInputException("Specify models := ['provider/model', ...] for this task and provider");
 	}
 
+	//! Returns provider/model with the canonical name of the provider, or an empty string for any other text.
+	static string CandidateId(const string &text) {
+		auto sep = text.find('/');
+		if (sep == string::npos || sep == 0 || sep + 1 == text.size()) {
+			return "";
+		}
+		return NormalizeProviderName(text.substr(0, sep)) + text.substr(sep);
+	}
+
 	void Apply(const Options &options) {
 		auto text = [&](const char *name, string &target) {
 			auto it = options.find(name);
@@ -175,12 +184,10 @@ struct Policy {
 			models.clear();
 			prices.clear();
 			for (auto &value : ListValue::GetChildren(options.at("models"))) {
-				auto id = RequiredText(value, "provider/model");
-				auto sep = id.find('/');
-				if (sep == string::npos || sep == 0 || sep + 1 == id.size()) {
+				auto id = CandidateId(RequiredText(value, "provider/model"));
+				if (id.empty()) {
 					throw InvalidInputException("Expected provider/model in models");
 				}
-				id = NormalizeProviderName(id.substr(0, sep)) + id.substr(sep);
 				if (std::find(models.begin(), models.end(), id) != models.end()) {
 					throw InvalidInputException("Duplicate evaluation model %s", id);
 				}
@@ -194,7 +201,7 @@ struct Policy {
 			prices.clear();
 			for (auto &entry : MapValue::GetChildren(options.at("cost_per_1000"))) {
 				auto &pair = StructValue::GetChildren(entry);
-				auto id = RequiredText(pair[0], "cost_per_1000 model");
+				auto id = CandidateId(RequiredText(pair[0], "cost_per_1000 model"));
 				auto amount = pair[1].IsNull() ? -1 : DoubleValue::Get(pair[1].DefaultCastAs(LogicalType::DOUBLE));
 				if (!std::isfinite(amount) || amount < 0 ||
 				    std::find(models.begin(), models.end(), id) == models.end()) {
