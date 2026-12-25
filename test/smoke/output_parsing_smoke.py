@@ -436,10 +436,31 @@ def run(duckdb_path):
         # Two answers, or a part of a value that was cut off, are errors.
         for text in ('{"a": 1} {"a": 2}', '{"a": {"b": 1}, "c":', 'Here: {"a": {"b": 1}, "c":'):
             query(f"SELECT ai_complete_json({reply(text)});", error="JSON")
+        # Small mistakes that leave no doubt about the value are corrected.
+        for text, expected in (
+            (r'{"first\_name": "Ann\_B"}', {"first_name": "Ann_B"}),
+            (r'{"a": "\*b\* \#1 it\'s \$5 R\&D"}', {"a": "*b* #1 it's $5 R&D"}),
+            (r'Here is the JSON:~NL~\{"first\_name": "Ann"\}', {"first_name": "Ann"}),
+            (r'{"a": "x\\_y \"z\" \u00e9\_"}', {"a": r'x\_y "z" é_'}),
+            ('{"a": "one~NL~two\tthree"}', {"a": "one\ntwo\tthree"}),
+            ('{"a": [1, 2,], "b": "x, }",~NL~}', {"a": [1, 2], "b": "x, }"}),
+            ('{"a": 1, // the "first"~NL~ "b": "http://x" /* it is } */}', {"a": 1, "b": "http://x"}),
+        ):
+            assert json.loads(value(f"ai_complete_json({reply(text)})")) == expected, text
+        for text in (
+            r'{"a": "\d+\_x"}',
+            r'{"a": "C:\Users"}',
+            '{"a": 1,,}',
+            "{'a': 1}",
+            '{"a": 1 "b": 2}',
+            '{"a": 1 /*}',
+        ):
+            query(f"SELECT ai_complete_json({reply(text)});", error="malformed JSON")
+        for text in (r'{"score": 0.8, "why": "it\'s good"}', 'Here is the score:~NL~{"score": 0.8}'):
+            assert value(f"ai_score({reply(text)}, 'q')") == 0.8, text
         schema = '{"type":"object","properties":{"a":{"type":"string"}}}'
-        assert record(f"ai_extract_record({reply('Sure!~NL~```json~NL~{\"a\": \"x\"}~NL~```')}, '{schema}')") == {
-            "a": "x"
-        }
+        for text in ('Sure!~NL~```json~NL~{"a": "x"}~NL~```', 'Sure!~NL~```json~NL~{"a": "x",}~NL~```'):
+            assert record(f"ai_extract_record({reply(text)}, '{schema}')") == {"a": "x"}, text
 
         # Schemas keep property order, follow $ref, unwrap nullable anyOf and keep mixed types as text.
         assert (
@@ -536,6 +557,19 @@ def run(duckdb_path):
             ("```~NL~id | name~NL~```~NL~```sql~NL~SELECT 49 AS v~NL~```", "SELECT 49 AS v"),
             ("LOAD json;~NL~SELECT 50 AS v;", "SELECT 50 AS v"),
             ("create a query with one row:~NL~select 51 AS v", "select 51 AS v"),
+            # Some models escape SQL like Markdown. In strings, only the underscore changes.
+            (r"SELECT order\_id FROM my\_orders", "SELECT order_id FROM my_orders"),
+            (
+                r"Here's the query:~NL~```sql~NL~SELECT COUNT(\*) FROM a\_b~NL~```~NL~It counts.",
+                "SELECT COUNT(*) FROM a_b",
+            ),
+            (r"The query:~NL~~NL~SELECT a\_b FROM t~NL~~NL~This returns every a\_b.", "SELECT a_b FROM t"),
+            (
+                r"""SELECT \"Id\" FROM a\_b WHERE c = \'x\' AND d ~ '\d\*' AND e = 'new\_one' -- it's a_b""",
+                r"""SELECT "Id" FROM a_b WHERE c = 'x' AND d ~ '\d\*' AND e = 'new_one' -- it's a_b""",
+            ),
+            (r"SELECT a\_b FROM t WHERE c LIKE '\_%' ESCAPE '\'", r"SELECT a_b FROM t WHERE c LIKE '\_%' ESCAPE '\'"),
+            (r"SELECT 'a\_b' AS v", r"SELECT 'a\_b' AS v"),
         ]:
             assert value(f"ai_sql({reply(text)})") == expected, text
         # The last lines of these replies are a valid query of their own.
@@ -544,6 +578,7 @@ def run(duckdb_path):
             ("To remove the user:~NL~~NL~DELETE~NL~FROM users~NL~WHERE id = 1;", "DELETE"),
             ("UPDATE t SET a = 1~NL~FROM x WHERE x.id = t.id", "UPDATE"),
             ("INSERT INTO t~NL~VALUES (1)", "INSERT"),
+            (r"DELETE FROM my\_orders", "DELETE"),
             ("CREATE TABLE t AS~NL~SELECT 1 AS a", "CREATE"),
             ("This copies the rows:~NL~insert into t~NL~select * from x;", "INSERT"),
             ("This changes the rows:~NL~Update t set a = 1~NL~from x;", "UPDATE"),
@@ -569,6 +604,7 @@ def run(duckdb_path):
             ("error in line: 2", "Line 2: b", (2, "b")),
             ("syntax error on line 3", "The corrected line:~NL~FROM t~NL~The table is t.", (3, "FROM t")),
             ("syntax error LINE 3", "From t~NL~Where a = 1.", (3, "From t\nWhere a = 1.")),
+            ("syntax error LINE 3", r"FROM my\_table", (3, "FROM my_table")),
         ]:
             sql = f"'SELECT a,' || chr(10) || 'b' || chr(10) || 'FROM t -- <<<{answer}>>>'"
             rows = query(
