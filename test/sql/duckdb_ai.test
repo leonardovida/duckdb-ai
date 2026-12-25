@@ -617,7 +617,7 @@ SELECT contains(ai_completion_request_json('hello', provider := 'anthropic', sys
 true
 
 query I
-SELECT contains(ai_completion_request_json('hello', provider := 'openai', temperature := 0.7, max_tokens := 42), '"temperature":0.7,"max_completion_tokens":42') AND NOT contains(ai_completion_request_json('hello', provider := 'openai', max_tokens := 42), '"max_tokens"') AND NOT contains(ai_completion_request_json('hello', provider := 'openai', max_tokens := 42), '"temperature"');
+SELECT contains(ai_completion_request_json('hello', provider := 'openai', model := 'gpt-4.1-mini', temperature := 0.7, max_tokens := 42), '"temperature":0.7,"max_completion_tokens":42') AND NOT contains(ai_completion_request_json('hello', provider := 'openai', max_tokens := 42), '"max_tokens"') AND NOT contains(ai_completion_request_json('hello', provider := 'openai', max_tokens := 42), '"temperature"');
 ----
 true
 
@@ -820,6 +820,60 @@ openrouter	anthropic/claude-opus-5.6	false
 openrouter	anthropic/claude-sonnet-4.6	true
 bedrock	anthropic.claude-opus-5-5	false
 snowflake	claude-sonnet-4-5	true
+
+# OpenAI's reasoning models reject sampling parameters unless the reasoning effort is "none", which is the default of
+# GPT-5.1 to GPT-5.4 and which GPT-5, GPT-6 Astra and GPT-6.1 Sol do not have.
+query IIIII
+SELECT provider, model,
+       contains(ai_completion_request_json('hello', model, provider, base_url := 'https://example.com/v1', temperature := 0.2), '"temperature"') AS by_default,
+       contains(ai_completion_request_json('hello', model, provider, base_url := 'https://example.com/v1', temperature := 0.2, request_options := '{"reasoning_effort":"none"}'), '"temperature"') AS effort_none,
+       contains(ai_completion_request_json('hello', model, provider, base_url := 'https://example.com/v1', temperature := 0.2, request_options := '{"reasoning_effort":"low"}'), '"temperature"') AS effort_low
+FROM (VALUES ('openai', 'gpt-5.6-luna'), ('openai', 'gpt-5.6-sol-2026-07-09'), ('openai', 'gpt-5.5'), ('openai', 'gpt-5.4-mini'), ('openai', 'gpt-5.2-2025-12-11'), ('openai', 'gpt-5.1'), ('openai', 'gpt-5'), ('openai', 'gpt-5-mini-2025-08-07'), ('openai', 'gpt-5-chat-latest'), ('openai', 'gpt-5.2-chat-latest'), ('openai', 'o3'), ('openai', 'o4-mini'), ('openai', 'ft:o4-mini-2025-04-16:org:draft:id'), ('openai', 'gpt-6-astra'), ('openai', 'gpt-6-sol'), ('openai', 'gpt-6.1-terra'), ('openai', 'gpt-6.1-sol'), ('openai', 'gpt-7-luna'), ('openai', 'gpt-4.1-mini'), ('openai', 'gpt-4o'), ('openai', 'ft:gpt-4o-mini-2024-07-18:org:draft:id'), ('azure', 'gpt-5.6-luna'), ('azure', 'gpt-35-turbo'), ('bedrock', 'openai.gpt-5.6-luna'), ('bedrock', 'us.openai.gpt-6-astra'), ('bedrock', 'openai.gpt-oss-120b'), ('openai_compatible', 'gpt-5.6-luna'), ('openai_compatible', 'openai/gpt-5'), ('openai_compatible', 'openai/gpt-oss-120b'), ('openrouter', 'openai/gpt-5.6-luna')) t(provider, model);
+----
+openai	gpt-5.6-luna	false	true	false
+openai	gpt-5.6-sol-2026-07-09	false	true	false
+openai	gpt-5.5	false	true	false
+openai	gpt-5.4-mini	true	true	false
+openai	gpt-5.2-2025-12-11	true	true	false
+openai	gpt-5.1	true	true	false
+openai	gpt-5	false	false	false
+openai	gpt-5-mini-2025-08-07	false	false	false
+openai	gpt-5-chat-latest	true	true	true
+openai	gpt-5.2-chat-latest	false	false	false
+openai	o3	false	false	false
+openai	o4-mini	false	false	false
+openai	ft:o4-mini-2025-04-16:org:draft:id	false	false	false
+openai	gpt-6-astra	false	false	false
+openai	gpt-6-sol	false	true	false
+openai	gpt-6.1-terra	false	true	false
+openai	gpt-6.1-sol	false	false	false
+openai	gpt-7-luna	false	true	false
+openai	gpt-4.1-mini	true	true	true
+openai	gpt-4o	true	true	true
+openai	ft:gpt-4o-mini-2024-07-18:org:draft:id	true	true	true
+azure	gpt-5.6-luna	false	true	false
+azure	gpt-35-turbo	true	true	true
+bedrock	openai.gpt-5.6-luna	false	true	false
+bedrock	us.openai.gpt-6-astra	false	false	false
+bedrock	openai.gpt-oss-120b	true	true	true
+openai_compatible	gpt-5.6-luna	false	true	false
+openai_compatible	openai/gpt-5	false	false	false
+openai_compatible	openai/gpt-oss-120b	true	true	true
+openrouter	openai/gpt-5.6-luna	true	true	true
+
+# They also reject max_tokens, whichever endpoint serves them.
+query III
+SELECT provider, model, contains(ai_completion_request_json('hello', model, provider, base_url := 'https://example.com/v1', max_tokens := 7), '"max_completion_tokens":7') AS renamed FROM (VALUES ('openai_compatible', 'gpt-5.6-luna'), ('openai_compatible', 'gpt-4.1-mini'), ('bedrock', 'us.openai.gpt-5.6-luna'), ('bedrock', 'openai.gpt-oss-120b')) t(provider, model);
+----
+openai_compatible	gpt-5.6-luna	true
+openai_compatible	gpt-4.1-mini	false
+bedrock	us.openai.gpt-5.6-luna	true
+bedrock	openai.gpt-oss-120b	false
+
+statement error
+SELECT ai_completion_request_json('hello', provider := 'openai', request_options := '{"top_p":0.5}');
+----
+OpenAI model gpt-5.6-luna does not support top_p with this reasoning effort
 
 # Default models follow provider retirements: Anthropic, Azure, Vertex and Xiaomi MiMo.
 query IIII

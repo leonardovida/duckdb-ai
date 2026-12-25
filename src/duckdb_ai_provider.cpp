@@ -2867,23 +2867,83 @@ bool OpenAIExplicitCacheModel(const std::string &model) {
 	       StartsWith(model, "gpt-6.1-") || OpenAIUsesFivePercentCache(model);
 }
 
-bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
-	// Azure deployments usually have the name of their model.
-	if ((config.provider != "openai" && config.provider != "azure") ||
-	    (config.model != "gpt-6-astra" && !OpenAIUsesFivePercentCache(config.model) && config.model != "gpt-6-sol" &&
-	     config.model != "gpt-6-luna")) {
-		return false;
+//! Reads the number at a position in the name of a model and moves past it. Returns -1 if there is none. A longer run
+//! of digits is a release date, as in claude-opus-4-20250514, and counts as 0.
+int ReadModelVersion(const std::string &name, size_t &pos) {
+	int number = 0;
+	size_t digits = 0;
+	while (pos + digits < name.size() && std::isdigit(static_cast<unsigned char>(name[pos + digits]))) {
+		number = digits < 3 ? number * 10 + (name[pos + digits] - '0') : number;
+		digits++;
 	}
-	if (config.model == "gpt-6-sol" || config.model == "gpt-6-luna" || config.model == "gpt-6.1-terra") {
-		std::string error;
-		auto doc = ReadYyjsonDocument(options.request_options, error);
-		auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
-		std::string effort;
-		if (YyjsonDirectString(root, "reasoning_effort", effort) && effort == "none") {
-			return false;
+	pos += digits;
+	return digits == 0 ? -1 : digits > 2 ? 0 : number;
+}
+
+struct OpenAIReasoningModel {
+	//! 100 times the version, such as 506 for GPT-5.6. The o-series takes the same parameters as GPT-5. Zero for every
+	//! other model.
+	int version = 0;
+	//! The rest of the name, such as "-luna".
+	std::string variant;
+};
+
+//! Recognizes GPT-5 and later and the o-series, for the providers that pass parameters on to OpenAI as they are.
+//! Reading the version from the name covers prefixes such as "openai/" or "us.openai." and models released after this
+//! extension.
+OpenAIReasoningModel ReadOpenAIReasoningModel(const ProviderConfig &config) {
+	OpenAIReasoningModel result;
+	// Azure deployments usually have the name of their model.
+	if (config.provider != "openai" && config.provider != "azure" && config.provider != "bedrock" &&
+	    config.provider != "openai_compatible") {
+		return result;
+	}
+	auto name = LowerAscii(config.model);
+	for (auto separator : {"/", "openai."}) {
+		auto start = name.rfind(separator);
+		if (start != std::string::npos) {
+			name = name.substr(start + std::strlen(separator));
 		}
 	}
-	return true;
+	if (StartsWith(name, "ft:")) {
+		name = name.substr(3);
+	}
+	size_t pos = 1;
+	if (StartsWith(name, "o") && ReadModelVersion(name, pos) > 0) {
+		result.version = 500;
+		result.variant = name.substr(pos);
+		return result;
+	}
+	pos = 4;
+	auto major = StartsWith(name, "gpt-") ? ReadModelVersion(name, pos) : -1;
+	// Azure calls gpt-3.5-turbo gpt-35-turbo.
+	if (major < 5 || major == 35) {
+		return result;
+	}
+	auto minor = pos < name.size() && name[pos] == '.' ? ReadModelVersion(name, ++pos) : 0;
+	result.version = major * 100 + std::max(minor, 0);
+	result.variant = name.substr(pos);
+	return result;
+}
+
+//! OpenAI rejects temperature, top_p and logprobs with HTTP 400 when the model reasons.
+bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
+	auto model = ReadOpenAIReasoningModel(config);
+	const bool chat = StartsWith(model.variant, "-chat");
+	if (model.version == 0 || (model.version == 500 && chat)) {
+		return false;
+	}
+	if (model.version == 500 || chat || StartsWith(model.variant, "-astra") ||
+	    (model.version > 600 && StartsWith(model.variant, "-sol"))) {
+		// These have no effort "none".
+		return true;
+	}
+	std::string error;
+	auto doc = ReadYyjsonDocument(options.request_options, error);
+	std::string effort;
+	YyjsonDirectString(doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr, "reasoning_effort", effort);
+	// GPT-5.1 to GPT-5.4 only reason when asked to.
+	return effort.empty() ? model.version > 504 : effort != "none";
 }
 
 //! Claude 4.7 and later reject temperature, top_p and top_k with HTTP 400, whichever provider serves the model. Reading
@@ -2907,23 +2967,12 @@ bool ClaudeRejectsSamplingParameters(const std::string &model) {
 		// Claude 3 and earlier put the version first, as in claude-3-5-sonnet.
 		return false;
 	}
-	auto read_number = [&](size_t &pos) {
-		int number = 0;
-		size_t digits = 0;
-		while (pos + digits < name.size() && std::isdigit(static_cast<unsigned char>(name[pos + digits]))) {
-			number = digits < 3 ? number * 10 + (name[pos + digits] - '0') : number;
-			digits++;
-		}
-		pos += digits;
-		// A longer run of digits is a release date, as in claude-opus-4-20250514.
-		return digits == 0 ? -1 : digits > 2 ? 0 : number;
-	};
 	size_t pos = 0;
-	auto major = read_number(pos);
+	auto major = ReadModelVersion(name, pos);
 	if (major < 0) {
 		return true;
 	}
-	auto minor = pos < name.size() && (name[pos] == '-' || name[pos] == '.') ? read_number(++pos) : 0;
+	auto minor = pos < name.size() && (name[pos] == '-' || name[pos] == '.') ? ReadModelVersion(name, ++pos) : 0;
 	return major > 4 || (major == 4 && minor > 6);
 }
 
@@ -2932,11 +2981,18 @@ bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const Complet
 	       ClaudeRejectsSamplingParameters(config.model);
 }
 
-//! Reasoning models reject max_tokens. A base URL can name a dated API version that does not know its successor yet.
-bool AzureTakesMaxCompletionTokens(const std::string &base_url) {
-	const std::string parameter = "api-version=";
-	auto version = base_url.find(parameter);
-	return version == std::string::npos || base_url.compare(version + parameter.size(), 10, "2024-09-01") >= 0;
+//! OpenAI's reasoning models reject max_tokens.
+bool TakesMaxCompletionTokens(const ProviderConfig &config) {
+	if (config.provider == "azure") {
+		// A base URL can name a dated API version that does not know this field yet.
+		const std::string parameter = "api-version=";
+		auto version = config.base_url.find(parameter);
+		return version == std::string::npos ||
+		       config.base_url.compare(version + parameter.size(), 10, "2024-09-01") >= 0;
+	}
+	return config.provider == "openai" || config.provider == "cloudflare" || config.provider == "minimax" ||
+	       config.provider == "moonshot" || config.provider == "snowflake" || config.provider == "mimo" ||
+	       ReadOpenAIReasoningModel(config).version > 0;
 }
 
 void ValidateProviderResponseFormat(const ProviderConfig &config, const CompletionOptions &options) {
@@ -3087,13 +3143,8 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 		payload += ",\"temperature\":" + JsonDouble(options.temperature);
 	}
 	if (options.has_max_tokens) {
-		if (config.provider == "openai" || config.provider == "cloudflare" || config.provider == "minimax" ||
-		    config.provider == "moonshot" || config.provider == "snowflake" || config.provider == "mimo" ||
-		    (config.provider == "azure" && AzureTakesMaxCompletionTokens(config.base_url))) {
-			payload += ",\"max_completion_tokens\":" + std::to_string(options.max_tokens);
-		} else {
-			payload += ",\"max_tokens\":" + std::to_string(options.max_tokens);
-		}
+		payload += TakesMaxCompletionTokens(config) ? ",\"max_completion_tokens\":" : ",\"max_tokens\":";
+		payload += std::to_string(options.max_tokens);
 	}
 	std::string response_format;
 	ValidateProviderResponseFormat(config, options);

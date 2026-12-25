@@ -970,7 +970,7 @@ SELECT ai_completion_request_json(
     'Summarize this text.',
     provider := 'openai',
     model := 'gpt-5.6-luna',
-    temperature := 0.2
+    max_tokens := 200
 );
 ```
 
@@ -2935,7 +2935,7 @@ not from direct API key arguments.
 | `model` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider model name. |
 | `provider` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider name or alias. |
 | `profile`, `secret`, `secret_name` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | DuckDB secret name or profile. |
-| `temperature` | `DOUBLE` | Completion, SQL assistant, aggregate | Optional sampling temperature between 0 and 2. When omitted, the provider or model default is used. |
+| `temperature` | `DOUBLE` | Completion, SQL assistant, aggregate | Optional sampling temperature between 0 and 2. When omitted, the provider or model default is used. It is left out for models that reject it, such as [OpenAI's reasoning models](provider-guides.md#openai) and Claude 4.7 and later. |
 | `system_prompt` | `VARCHAR` | Completion, SQL assistant, aggregate | Optional system message for providers that support chat-style payloads. |
 | `max_tokens` | `BIGINT` | Completion, SQL assistant, aggregate | Maximum provider output tokens. Must be greater than 0. OpenAI, Azure, Cloudflare, MiniMax, Moonshot/Kimi, Xiaomi MiMo, and Snowflake requests emit the current `max_completion_tokens` API field; other compatible providers retain `max_tokens`. |
 | `base_url` | `VARCHAR` | Completion, embedding, SQL assistant, aggregate | Provider or gateway base URL override. |
