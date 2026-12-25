@@ -114,6 +114,47 @@ the jobs that still run. Otherwise the answers of the last seconds are lost. Aft
 restart, run the same `ai_enrich` statement to continue. See
 [`ai_enrich_jobs()`](functions.md#ai_enrich_jobs).
 
+## Show an answer while it is written
+
+Quack sends the rows of `ai_chat_stream` together at the end. Start the answer with
+`ai_chat_start` instead, and read it with one statement after the other. Available in
+the release after 0.13.1.
+
+```sql
+FROM srv.query($$ FROM ai_chat_start([{role: 'user', content: 'Where is my order?'}]) $$);
+FROM srv.query($$ FROM ai_chat_read('⟨chat_id⟩', position := 0) $$);
+```
+
+Each read waits for new text, so the client needs no pause between two reads. In
+Python:
+
+```python
+import json
+import duckdb
+
+db = duckdb.connect()
+db.execute("ATTACH 'quack:ai-server.example:443' AS srv")
+
+def on_server(sql):
+    return db.execute("FROM srv.query($sql)", {"sql": sql}).fetchone()
+
+messages = json.dumps([{"role": "user", "content": "Where's my order?"}])
+quoted = messages.replace("'", "''")
+chat_id = on_server(f"FROM ai_chat_start('{quoted}')")[0]
+position, finished = 0, False
+while not finished:
+    text, position, finished = on_server(
+        f"SELECT text, position, finished FROM ai_chat_read('{chat_id}', position := {position})"
+    )
+    print(text, end="", flush=True)
+```
+
+The messages are JSON text inside the SQL, with every `'` doubled. Quack does not pass
+query parameters such as `$messages` on to the server (tested with DuckDB 2.0.1).
+
+When the client goes away, the server stops the answer after 60 seconds without a
+read. A stop button can call [`ai_chat_cancel`](functions.md#ai_chat_cancelchat_id).
+
 ## What clients share
 
 Each `CONNECT`ed client gets its own server session, but the extension's state is
@@ -131,8 +172,8 @@ per database instance:
 - `duckdb_ai_tenant` gives each customer their own limits and cached answers. A
   client that can run any SQL can change it, unless the server sets it from the
   token of the client.
-- `ai_chat_stream` returns its pieces together at the end. To show text while it
-  is written, run DuckDB inside your backend.
+- `ai_chat_stream` returns its pieces together at the end. [Read the answer in
+  parts](#show-an-answer-while-it-is-written) instead.
 
 ## Give each team its own token
 

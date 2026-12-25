@@ -7129,14 +7129,14 @@ void AiRecommendedBatchSizeFunction(DataChunk &args, ExpressionState &, Vector &
 //! Functions that a SELECT can call although they change data, settings or external resources.
 bool FunctionHasSideEffects(const std::string &name) {
 	static const std::unordered_set<std::string> functions = {
-	    "add_grammar_extension", "ai_clear_cache", "ai_clear_usage", "ai_deprovision_endpoint", "ai_enrich",
-	    "ai_enrich_cancel", "ai_eval", "ai_provider_call", "ai_provision_endpoint", "ai_quack_login",
-	    "ai_quack_session", "ai_set_tenant_token", "ai_batch_init", "ai_batch_resume", "ai_batch_submit",
-	    "ai_init_registry", "ai_init_trace_review", "ai_trace_ingest", "checkpoint", "create_external_resource",
-	    "deregister_external_resource", "destroy_external_resource", "disable_logging", "disable_profiling",
-	    "duckdb_ai_create_external_model", "remove_grammar_extension", "enable_logging", "enable_profiling",
-	    "force_checkpoint", "nextval", "register_external_resource", "register_external_resource_type", "setseed",
-	    "setval", "truncate_duckdb_logs", "write_log",
+	    "add_grammar_extension", "ai_chat_cancel", "ai_chat_start", "ai_clear_cache", "ai_clear_usage",
+	    "ai_deprovision_endpoint", "ai_enrich", "ai_enrich_cancel", "ai_eval", "ai_provider_call",
+	    "ai_provision_endpoint", "ai_quack_login", "ai_quack_session", "ai_set_tenant_token", "ai_batch_init",
+	    "ai_batch_resume", "ai_batch_submit", "ai_init_registry", "ai_init_trace_review", "ai_trace_ingest",
+	    "checkpoint", "create_external_resource", "deregister_external_resource", "destroy_external_resource",
+	    "disable_logging", "disable_profiling", "duckdb_ai_create_external_model", "remove_grammar_extension",
+	    "enable_logging", "enable_profiling", "force_checkpoint", "nextval", "register_external_resource",
+	    "register_external_resource_type", "setseed", "setval", "truncate_duckdb_logs", "write_log",
 	    // These run SQL that is only known during execution.
 	    "fuzz_all_functions", "fuzzyduck", "json_execute_serialized_sql", "query", "sqlsmith",
 	    // Extensions: these create tables, write files, start a server or change the session.
@@ -12062,14 +12062,15 @@ CompletionOptions EvalOptions(ClientContext &context, const string &provider, co
 	return options;
 }
 
-CompletionOptions ChatStreamOptions(ClientContext &context, const named_argument_map_t &parameters) {
+CompletionOptions ChatStreamOptions(ClientContext &context, const named_argument_map_t &parameters,
+                                    const string &function_name) {
 	CompletionOptions options;
 	ApplySettings(context, options, AiModelSettingKind::COMPLETION);
-	StampProviderFunction(options, "ai_chat_stream");
+	StampProviderFunction(options, function_name);
 	for (auto &parameter : parameters) {
 		auto name = LowerAscii(parameter.first);
-		if (!ApplyCompletionValueOption(options, "ai_chat_stream", name, parameter.second, true, false)) {
-			ThrowUnsupportedOption("ai_chat_stream", name);
+		if (!ApplyCompletionValueOption(options, function_name, name, parameter.second, true, false)) {
+			ThrowUnsupportedOption(function_name, name);
 		}
 	}
 	return options;
@@ -12247,9 +12248,12 @@ static void LoadInternal(ExtensionLoader &loader) {
 	duckdb_ai::RegisterDocumentedFunction(loader, AiScalarFunction("ai_chat", {LogicalType::ANY}, LogicalType::VARCHAR,
 	                                                               AiChatFunction, AiScalarBind<AiCompleteBind>,
 	                                                               ResolveChatArguments));
-	auto chat_stream = duckdb_ai::ChatStreamFunction();
-	AddCompletionNamedParameters(chat_stream, true, false);
-	duckdb_ai::RegisterDocumentedFunction(loader, std::move(chat_stream));
+	for (auto &function : {duckdb_ai::ChatStreamFunction(), duckdb_ai::ChatStartFunction()}) {
+		auto chat = function;
+		AddCompletionNamedParameters(chat, true, false);
+		duckdb_ai::RegisterDocumentedFunction(loader, std::move(chat));
+	}
+	duckdb_ai::RegisterChatReaders(loader);
 	RegisterCompletionFunction(loader, "ai_provider_call", AiScalarBind<AiProviderCallBind>);
 	for (auto name : {"ai_decide", "ai_jev", "ai_decision_request_json", "ai_decision_plan"}) {
 		duckdb_ai::RegisterDocumentedFunction(

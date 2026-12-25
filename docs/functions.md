@@ -59,6 +59,9 @@ SELECT * FROM ai_usage();
 | [`ai_complete(prompt[, model[, provider]])`](#ai_completeprompt-model-provider) | Scalar | Calls a completion model and returns text. |
 | [`ai_chat(messages[, model[, provider]])`](#ai_chatmessages-model-provider) | Scalar | Answers a conversation with user and assistant turns. |
 | [`ai_chat_stream(messages, ...)`](#ai_chat_streammessages-) | Table | Answers one conversation in pieces while the model writes it. |
+| [`ai_chat_start(messages, ...)`](#ai_chat_startmessages-) | Table | Starts an answer and returns its ID at once. |
+| [`ai_chat_read(chat_id, ...)`](#ai_chat_readchat_id-) | Table | Waits for the next text of an answer that was started. |
+| [`ai_chat_cancel(chat_id)`](#ai_chat_cancelchat_id) | Table | Stops an answer that was started, and returns its text so far. |
 | [`ai_decide(state, questions[, ...])`](#ai_decidestate-questions-) | Scalar | Answers typed questions with a decision model (OpenAI, Gemini, Jev, Clef, Perplexity, Ollama, any `/v1/systemone` endpoint) and returns a typed STRUCT. |
 | [`ai_jev(text, questions[, ...])`](#ai_jevtext-questions-) | Scalar | `ai_decide` with the provider fixed to TypeSafe Jev. |
 | [`ai_provider_call(request_json, provider := ...)`](#native-provider-json) | Scalar | Sends a native JSON body and returns full JSON or buffered SSE events. |
@@ -758,7 +761,8 @@ accepts the completion options without `return_result`.
 - Whether a person sees the pieces early depends on the client. In Python, read
   with `fetchone()`. Clients that use `duckdb_fetch_chunk` of the C API need
   `SET streaming_buffer_size = '1 byte'`. The DuckDB shell and a
-  [Quack server](quack-server.md) return all pieces at the end.
+  [Quack server](quack-server.md) return all pieces at the end. Use
+  [`ai_chat_start`](#ai_chat_startmessages-) there.
 - `WHERE`, `ORDER BY`, joins and aggregates also collect the pieces.
 - Closing the result stops the request. The provider can still charge for it.
 - Retries and `fallback` work until the first piece. Text that was shown is not
@@ -766,6 +770,79 @@ accepts the completion options without `return_result`.
 - An answer can end with an error after many pieces, for example when it reaches
   `max_tokens`. Handle the error of the query as well as the rows.
 - An answer from the response cache arrives as one piece.
+
+#### `ai_chat_start(messages, ...)`
+
+Description: Starts the answer of one conversation and returns its ID at once. The
+database writes the answer in the background, and [`ai_chat_read`](#ai_chat_readchat_id-)
+returns the text, one statement for each part. Use it instead of `ai_chat_stream`
+where the rows of one statement arrive together, such as on a [Quack
+server](quack-server.md#show-an-answer-while-it-is-written). Available in the release
+after 0.13.1.
+
+Example:
+
+```sql
+FROM ai_chat_start(
+    [{role: 'user', content: 'Where is my order?'}],
+    system_prompt := 'You help customers.'
+);
+```
+
+Result shape: one row with `chat_id VARCHAR`. The arguments are those of
+`ai_chat_stream`.
+
+- An invalid conversation or option is an error of this function. What goes wrong
+  later, such as a wrong key, is an error of `ai_chat_read`.
+- **An answer that nobody reads for 60 seconds is stopped**, so that a user who left
+  does not cost more.
+- The answer does not need the connection that started it. Any connection can read it
+  with the ID. When a [tenant is locked](#pragma-ai_lock_tenant), only connections of
+  that tenant can.
+- Up to 256 answers can be open at the same time, and up to 256 for each locked tenant.
+
+#### `ai_chat_read(chat_id, ...)`
+
+Description: Returns the text of an answer that `ai_chat_start` began. It waits until
+there is new text, or for about 10 seconds. Available in the release after 0.13.1.
+
+Example:
+
+```sql
+SELECT text, position, finished FROM ai_chat_read('5f0c4c4e6f1c4f438a436a4f3f1f0b5e', position := 0);
+```
+
+Pass the `position` of the last row to get the text after it. Repeat until `finished`
+is true. Without `position`, the row has the whole text so far.
+
+| Column | Type | Description |
+| --- | --- | --- |
+| `text` | `VARCHAR` | The new text. An empty string when there is none yet. |
+| `position` | `BIGINT` | Where the next read starts. |
+| `finished` | `BOOLEAN` | Whether the answer is complete. |
+| `error` | `VARCHAR` | With `on_error := 'capture'` or `'null'`: why the answer stopped. |
+| `provider`, `model` | `VARCHAR` | The model that answers. NULL before the first text. |
+
+- When the request fails, the function first returns the text that it has. The next
+  read is an error.
+- Reads that wait do not take threads from other queries.
+- An answer stays in memory for 10 minutes after the last read, so a client can read
+  a part again after a lost connection.
+
+#### `ai_chat_cancel(chat_id)`
+
+Description: Stops an answer, for example when the user presses a stop button, and
+returns the whole text so far. The provider can still charge for the request.
+Available in the release after 0.13.1.
+
+Example:
+
+```sql
+CALL ai_chat_cancel('5f0c4c4e6f1c4f438a436a4f3f1f0b5e');
+```
+
+Result shape: the columns of [`ai_chat_read`](#ai_chat_readchat_id-), with `finished`
+true. An answer that already ended stays as it is.
 
 #### `ai_try_complete(prompt[, model[, provider]])`
 
