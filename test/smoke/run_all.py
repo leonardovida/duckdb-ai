@@ -53,6 +53,7 @@ SUITES = [
     "enrich",
     "chat",
     "failover",
+    "fair_workers",
     "docs_coverage",
     "quickstart",
     "spend",
@@ -63,9 +64,19 @@ SUITES = [
     "sql_assistant",
 ]
 # These drive several connections of one database through the C API.
-LIBRARY_SUITES = {"evals", "batch_cache", "spend", "reliability", "usage_tags", "enrich", "chat", "failover"}
+LIBRARY_SUITES = {
+    "evals",
+    "batch_cache",
+    "spend",
+    "reliability",
+    "usage_tags",
+    "enrich",
+    "chat",
+    "failover",
+    "fair_workers",
+}
 # These assert on elapsed time, so they run alone after the others.
-TIMED_SUITES = {"execution_deadline", "failover"}
+TIMED_SUITES = {"execution_deadline", "failover", "fair_workers"}
 # Not part of the default run: it needs a separate sanitizer build.
 SEPARATE_SUITES = {"sanitizer"}
 

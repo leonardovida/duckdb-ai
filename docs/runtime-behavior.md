@@ -75,11 +75,30 @@ This applies to:
 - `ai_sql()`.
 
 The worker count is bounded by `duckdb_ai_max_concurrent_requests` or
-`max_concurrent_requests := ...` when configured. Without an explicit cap, the
-extension uses eight workers per DuckDB thread and chunk, whatever the number of
-CPU cores, while the provider rate limiter still controls outbound request pacing.
+`max_concurrent_requests := ...` when configured. Without an explicit cap, a
+query uses eight workers, and one more for each further DuckDB thread that runs
+the call, whatever the number of CPU cores. The provider rate limiter still
+controls outbound request pacing.
 Configured worker caps must be between 0 and 64; larger values are rejected
 instead of being silently clamped.
+
+### Queries that run at the same time
+
+Every query gets workers of its own, up to 64 for the whole database instance.
+When there are more queries than workers, or when
+`duckdb_ai_max_concurrent_requests`, `duckdb_ai_min_request_interval_ms` or
+`duckdb_ai_token_limit_per_minute` holds requests back, the queries take turns: a
+worker or a free request slot goes to the query that has waited longest since its
+last request. A short query therefore does not wait until a bulk job is done, and
+two equal jobs run at the same speed. One query counts once, however many DuckDB
+threads or `ai_enrich()` connections it uses.
+
+More queries mean more requests at the same time. To keep the total below the
+limit of your provider, set the cap for the whole instance:
+
+```sql
+SET GLOBAL duckdb_ai_max_concurrent_requests = 16;
+```
 
 SQL-assistant table functions perform one provider call per invocation, plus up
 to `fix_attempts` correction calls when the generated SQL does not bind.

@@ -135,6 +135,15 @@ std::atomic<uint64_t> next_operation_id {1}; // NOLINT(cppcoreguidelines-avoid-n
 const size_t DEFAULT_MAX_RESPONSE_CACHE_ENTRIES = 100000;
 constexpr size_t DEFAULT_MAX_RESPONSE_CACHE_BYTES = 64ULL * 1024ULL * 1024ULL;
 
+class ProviderRequestGuard;
+
+//! A query with requests that wait for a free slot or for a rate limit.
+struct WaitingQuery {
+	idx_t requests = 0;
+	//! The query with the lowest number sends the next request.
+	uint64_t turn = 0;
+};
+
 struct ProviderRuntimeState : public ObjectCacheEntry {
 	~ProviderRuntimeState() override;
 
@@ -162,7 +171,11 @@ struct ProviderRuntimeState : public ObjectCacheEntry {
 
 	std::mutex provider_control_mutex;
 	std::condition_variable provider_control_cv;
+	//! Requests with a max_concurrent_requests limit.
 	int64_t active_provider_requests = 0;
+	std::list<const ProviderRequestGuard *> waiting_requests;
+	std::unordered_map<const void *, WaitingQuery> waiting_queries;
+	uint64_t provider_turns = 0;
 	bool has_last_provider_request_start = false;
 	std::chrono::steady_clock::time_point last_provider_request_start;
 	std::deque<std::pair<std::chrono::steady_clock::time_point, int64_t>> provider_token_window;
@@ -1337,6 +1350,11 @@ public:
 		return limits->max_requests >= 0 || limits->stop_after > 0 ? limits : nullptr;
 	}
 
+	//! The same for all connections that share the limits of one query.
+	static const void *Identity(ClientContext &context) {
+		return context.registered_state->GetOrCreate<QueryRequestLimits>(KEY, context).get();
+	}
+
 	static void Share(ClientContext &from, ClientContext &to) {
 		auto limits = from.registered_state->GetOrCreate<QueryRequestLimits>(KEY, from);
 		to.registered_state->Remove(KEY);
@@ -1401,8 +1419,14 @@ void ShareQueryLimits(ClientContext &from, ClientContext &to) {
 	QueryRequestLimits::Share(from, to);
 }
 
+const void *QueryIdentity(ClientContext &context) {
+	return QueryRequestLimits::Identity(context);
+}
+
 namespace {
 
+//! Holds one of the request slots while a request runs. Waits until the concurrency and rate limits allow the request.
+//! Queries that wait take turns, so the many requests of a long job do not hold up a short query.
 class ProviderRequestGuard {
 public:
 	ProviderRequestGuard(const CompletionOptions &options, int64_t estimated_tokens, QueryRequestLimits *limits)
@@ -1418,53 +1442,17 @@ public:
 		}
 
 		std::unique_lock<std::mutex> lock(state.provider_control_mutex);
-		// References to elements of an unordered_map stay valid when it grows.
-		tenant_requests = options.tenant.empty() ? nullptr : &state.tenant_requests[options.tenant];
-		while (true) {
-			ThrowIfClientInterrupted(options.client_context);
-			ThrowIfDeadlinePassed(options);
-			auto now = std::chrono::steady_clock::now();
-			PruneProviderTokenWindow(state, now);
-			auto concurrency_ready =
-			    (max_concurrent_requests <= 0 || state.active_provider_requests < max_concurrent_requests) &&
-			    (!tenant_requests || !options.has_tenant_max_concurrent_requests ||
-			     options.tenant_max_concurrent_requests <= 0 ||
-			     tenant_requests->active < options.tenant_max_concurrent_requests);
-			auto rate_ready =
-			    min_request_interval_ms <= 0 || !state.has_last_provider_request_start ||
-			    now >= state.last_provider_request_start + std::chrono::milliseconds(min_request_interval_ms);
-			auto token_ready = token_limit_per_minute <= 0 ||
-			                   state.provider_token_window_tokens + request_tokens <= token_limit_per_minute;
-			auto ready = concurrency_ready && rate_ready && token_ready;
-			if (limits) {
-				// Check while waiting too. Exhausted queries should not wait for a token refill.
-				limits->Check(ready);
-			}
-			if (ready) {
-				break;
-			}
-			auto next_check = NextCheck(options);
-			if (!concurrency_ready) {
-				state.provider_control_cv.wait_until(lock, next_check);
-			} else {
-				std::chrono::steady_clock::time_point wake_at;
-				bool has_wake_at = false;
-				auto set_wake_at = [&](std::chrono::steady_clock::time_point candidate) {
-					if (!has_wake_at || candidate < wake_at) {
-						wake_at = candidate;
-						has_wake_at = true;
-					}
-				};
-				if (!rate_ready) {
-					set_wake_at(state.last_provider_request_start + std::chrono::milliseconds(min_request_interval_ms));
-				}
-				if (!token_ready && !state.provider_token_window.empty()) {
-					set_wake_at(state.provider_token_window.front().first + std::chrono::minutes(1));
-				}
-				state.provider_control_cv.wait_until(lock, has_wake_at ? std::min(wake_at, next_check) : next_check);
+		if (!options.tenant.empty()) {
+			// References to elements of an unordered_map stay valid when it grows.
+			tenant_requests = &state.tenant_requests[options.tenant];
+			if (options.has_tenant_max_concurrent_requests && options.tenant_max_concurrent_requests > 0) {
+				tenant_max_concurrent_requests = options.tenant_max_concurrent_requests;
 			}
 		}
-		state.active_provider_requests++;
+		WaitForTurn(lock, options, limits);
+		if (max_concurrent_requests > 0) {
+			state.active_provider_requests++;
+		}
 		if (tenant_requests) {
 			tenant_requests->active++;
 			tenant_requests->total++;
@@ -1486,7 +1474,9 @@ public:
 			return;
 		}
 		std::lock_guard<std::mutex> lock(state.provider_control_mutex);
-		state.active_provider_requests--;
+		if (max_concurrent_requests > 0) {
+			state.active_provider_requests--;
+		}
 		if (tenant_requests) {
 			tenant_requests->active--;
 		}
@@ -1494,12 +1484,113 @@ public:
 	}
 
 private:
+	using time_point = std::chrono::steady_clock::time_point;
+
+	//! Adds a request to the waiting ones for as long as it exists.
+	struct Waiting {
+		Waiting(ProviderRequestGuard &guard, const void *query_id) : guard(guard), query_id(query_id) {
+			auto &state = guard.state;
+			position = state.waiting_requests.insert(state.waiting_requests.end(), &guard);
+			auto &query = state.waiting_queries[query_id];
+			if (query.requests++ == 0) {
+				// After the queries that already wait, and before the one that sent the last request.
+				query.turn = 2 * state.provider_turns;
+			}
+			guard.query = &query;
+		}
+		~Waiting() {
+			auto &state = guard.state;
+			state.waiting_requests.erase(position);
+			// Another query may have given way to this one.
+			if (state.waiting_queries.size() > 1) {
+				state.provider_control_cv.notify_all();
+			}
+			if (--guard.query->requests == 0) {
+				state.waiting_queries.erase(query_id);
+			}
+			guard.query = nullptr;
+		}
+
+		ProviderRequestGuard &guard;
+		const void *query_id;
+		std::list<const ProviderRequestGuard *>::iterator position;
+	};
+
+	void WaitForTurn(std::unique_lock<std::mutex> &lock, const CompletionOptions &options, QueryRequestLimits *limits) {
+		Waiting waiting(*this, options.client_context ? QueryIdentity(*options.client_context) : this);
+		while (true) {
+			ThrowIfClientInterrupted(options.client_context);
+			ThrowIfDeadlinePassed(options);
+			auto now = std::chrono::steady_clock::now();
+			PruneProviderTokenWindow(state, now);
+			auto ready = Ready(now) && !OtherQueryGoesFirst(now);
+			if (limits) {
+				// Check while waiting too. Exhausted queries should not wait for a token refill.
+				limits->Check(ready);
+			}
+			if (ready) {
+				query->turn = 2 * ++state.provider_turns + 1;
+				return;
+			}
+			state.provider_control_cv.wait_until(lock, std::min(NextCheck(options), NextRefill(now)));
+		}
+	}
+
+	bool Ready(time_point now) const {
+		return HasSlot() && RateReady(now) && TokensReady();
+	}
+
+	bool HasSlot() const {
+		return (max_concurrent_requests <= 0 || state.active_provider_requests < max_concurrent_requests) &&
+		       (tenant_max_concurrent_requests <= 0 || tenant_requests->active < tenant_max_concurrent_requests);
+	}
+
+	bool RateReady(time_point now) const {
+		return min_request_interval_ms <= 0 || !state.has_last_provider_request_start || now >= NextStart();
+	}
+
+	bool TokensReady() const {
+		return token_limit_per_minute <= 0 ||
+		       state.provider_token_window_tokens + request_tokens <= token_limit_per_minute;
+	}
+
+	time_point NextStart() const {
+		return state.last_provider_request_start + std::chrono::milliseconds(min_request_interval_ms);
+	}
+
+	//! When a rate limit that holds up this request changes. A free slot wakes the request instead.
+	time_point NextRefill(time_point now) const {
+		auto next = time_point::max();
+		if (!HasSlot()) {
+			return next;
+		}
+		if (!RateReady(now)) {
+			next = NextStart();
+		}
+		if (!TokensReady() && !state.provider_token_window.empty()) {
+			next = std::min(next, state.provider_token_window.front().first + std::chrono::minutes(1));
+		}
+		return next;
+	}
+
+	bool OtherQueryGoesFirst(time_point now) const {
+		if (state.waiting_queries.size() <= 1) {
+			return false;
+		}
+		return std::any_of(
+		    state.waiting_requests.begin(), state.waiting_requests.end(),
+		    [&](const ProviderRequestGuard *other) { return other->query->turn < query->turn && other->Ready(now); });
+	}
+
 	ProviderRuntimeState &state;
 	int64_t max_concurrent_requests;
+	int64_t tenant_max_concurrent_requests = 0;
 	int64_t min_request_interval_ms;
 	int64_t token_limit_per_minute;
 	int64_t request_tokens;
 	TenantRequests *tenant_requests = nullptr;
+	//! Set while the request waits.
+	WaitingQuery *query = nullptr;
 	bool acquired = false;
 };
 

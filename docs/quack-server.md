@@ -86,6 +86,10 @@ per database instance:
   `ai_clear_cache()` from one client clears them for all.
 - The response cache, rate limits and token budgets are shared. All clients
   spend from the same provider account when they use the server's key.
+- Queries of different clients take turns at the provider, so a bulk job does not
+  hold up a short question. Without a limit, each query sends up to 8 requests at
+  the same time. Set `SET GLOBAL duckdb_ai_max_concurrent_requests` to cap the
+  total. See [queries that run at the same time](runtime-behavior.md#queries-that-run-at-the-same-time).
 - `duckdb_ai_tenant` gives each customer their own limits and cached answers.
   It protects customers from each other's load. A client that can run any SQL can
   change it, and `ai_tenants()` shows all tenants.

@@ -50,16 +50,23 @@ class ChatServer:
                     owner.calls.append((mode, self.path, body))
                     owner.active += 1
                     owner.peak = max(owner.peak, owner.active)
+                self.active = True
                 try:
                     self.reply(mode, body)
                 except OSError:
                     self.close_connection = True
                     owner.disconnected.set()
                 finally:
-                    with owner.lock:
-                        owner.active -= 1
+                    self.answered()
+
+            def answered(self):
+                """Called before the answer is sent, because the client can start its next request right after it."""
+                with owner.lock:
+                    owner.active -= self.active
+                    self.active = False
 
             def send(self, status, data):
+                self.answered()
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
