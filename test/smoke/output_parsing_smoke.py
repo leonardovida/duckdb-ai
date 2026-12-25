@@ -314,6 +314,8 @@ def run(duckdb_path):
             ("I would rate the relevance as 0. The query is about delivery.", 0),
             ("I would rate the relevance to 0.10, as the texts differ", 0.1),
             ("The relevance is 0.7 out of 1. Both mention invoices.", 0.7),
+            ("The relevance is 0.7 out of 1.0", 0.7),
+            ("The relevance is 0.7/1.0. Both mention invoices.", 0.7),
             ("I would give it a score of **0.6**", 0.6),
         ]:
             assert value(f"ai_rerank({reply(text)}, 'q')") == expected, text

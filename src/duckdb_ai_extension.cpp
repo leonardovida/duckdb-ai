@@ -3695,10 +3695,11 @@ std::string ScoreInSentence(const std::string &text) {
 	auto end = text.find_first_not_of(digits + ".,", start);
 	auto rest = end == std::string::npos ? std::string() : LowerAscii(TrimAscii(text.substr(end)));
 	auto punctuation = end == std::string::npos || text[end - 1] == '.' || text[end - 1] == ',';
-	for (std::string scale : {"out of 1", "/1", "/ 1"}) {
+	for (std::string scale : {"out of 1.0", "out of 1", "/1.0", "/1", "/ 1.0", "/ 1"}) {
 		if (StartsWith(rest, scale)) {
 			rest = rest.substr(scale.size());
 			punctuation = true;
+			break;
 		}
 	}
 	if (rest.find_first_of(digits) != std::string::npos ||
