@@ -44,6 +44,9 @@ print(con.sql("""
 """).fetchall())
 ```
 
+In Python and in notebooks, Ctrl+C does not stop a running AI query. See
+[how to stop one](runtime-behavior.md#stop-a-query-in-python-or-a-notebook).
+
 ## Check the installed API
 
 Run these checks in the client that will execute the query. They make no
