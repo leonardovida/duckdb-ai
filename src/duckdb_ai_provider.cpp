@@ -3609,6 +3609,12 @@ std::string ConfiguredOrigin(const std::string &provider, const std::string &bas
 	}
 }
 
+//! Where a key may go. Environment base URLs and the provider's built-in endpoint are set by the process owner.
+std::string CredentialOrigin(const std::string &provider, const std::string &secret_base_url) {
+	return ConfiguredOrigin(provider,
+	                        secret_base_url.empty() ? ResolveBaseUrl(ProviderDefaults(provider)) : secret_base_url);
+}
+
 //! Stored credentials only go to the origin they were configured for: same scheme, host and port.
 //! Otherwise any session that can set base_url, such as a remote client of a Quack server, could send
 //! the owner's API key elsewhere, including to another listener on the configured host.
@@ -3618,10 +3624,8 @@ void EnforceCredentialHost(const ProviderConfig &config, const std::string &endp
 		return;
 	}
 	auto origin = UrlOrigin(endpoint);
-	// Environment base URLs and the provider's built-in endpoint are set by the process owner.
-	auto credential_origin = options.api_key.empty() || options.api_key_base_url.empty()
-	                             ? ConfiguredOrigin(config.provider, ResolveBaseUrl(ProviderDefaults(config.provider)))
-	                             : ConfiguredOrigin(config.provider, options.api_key_base_url);
+	auto credential_origin =
+	    CredentialOrigin(config.provider, options.api_key.empty() ? std::string() : options.api_key_base_url);
 	if (origin == credential_origin) {
 		return;
 	}
@@ -5280,6 +5284,11 @@ ProviderCapabilities ProviderLimits(const ProviderConfig &config, const Completi
 }
 
 } // namespace
+
+bool SecretBelongsTo(const std::string &provider, const std::string &secret_base_url, const std::string &base_url) {
+	auto origin = ConfiguredOrigin(provider, base_url);
+	return !origin.empty() && origin == CredentialOrigin(provider, secret_base_url);
+}
 
 void ApplyModelProfileOptions(CompletionOptions &options) {
 	if (options.model_options.empty()) {

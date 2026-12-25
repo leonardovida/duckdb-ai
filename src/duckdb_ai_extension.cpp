@@ -1802,6 +1802,8 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 
 	unique_ptr<SecretEntry> secret_entry;
 	bool explicit_secret = !options.secret_name.empty();
+	//! The server of an external model that names no credential.
+	std::string location;
 	if (explicit_secret) {
 		auto profile_name = options.secret_name;
 		auto model_entry = secret_manager.GetSecretByName(transaction, ExternalModelSecretName(profile_name));
@@ -1815,9 +1817,8 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 			if (!options.explicit_model && TryReadSecretString(model_secret, "model", value)) {
 				options.model = value;
 			}
-			value.clear();
-			if (!options.explicit_base_url && TryReadSecretString(model_secret, "location", value)) {
-				options.base_url = value;
+			if (!options.explicit_base_url && TryReadSecretString(model_secret, "location", location)) {
+				options.base_url = location;
 			}
 			value.clear();
 			if (TryReadSecretString(model_secret, "options", value)) {
@@ -1825,13 +1826,8 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 				duckdb_ai::ApplyModelProfileOptions(options);
 			}
 			std::string credential;
-			if (!TryReadSecretString(model_secret, "credential", credential) && !options.base_url.empty()) {
-				// A server of its own. The key of the provider's secret belongs to another endpoint.
-				options.secret_name.clear();
-				return;
-			}
+			explicit_secret = TryReadSecretString(model_secret, "credential", credential);
 			options.secret_name = credential;
-			explicit_secret = !credential.empty();
 		}
 	}
 	auto provider = duckdb_ai::NormalizeProviderName(duckdb_ai::RequestedProvider(options.provider));
@@ -1866,6 +1862,12 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 		}
 		return;
 	}
+	std::string secret_base_url;
+	TryReadSecretString(secret, "base_url", secret_base_url);
+	if (!explicit_secret && !location.empty() && !duckdb_ai::SecretBelongsTo(provider, secret_base_url, location)) {
+		// The model has a server of its own, and the key of the provider's secret belongs to another one.
+		return;
+	}
 	if (options.provider.empty() && !secret_provider.empty()) {
 		options.provider = secret_provider;
 	}
@@ -1877,11 +1879,10 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 		TryReadSecretString(secret, "model", options.model);
 	}
 	if (options.base_url.empty()) {
-		TryReadSecretString(secret, "base_url", options.base_url);
+		options.base_url = secret_base_url;
 	}
 	if (options.api_key.empty() && TryReadSecretString(secret, "api_key", options.api_key)) {
-		options.api_key_base_url.clear();
-		TryReadSecretString(secret, "base_url", options.api_key_base_url);
+		options.api_key_base_url = secret_base_url;
 	}
 }
 
