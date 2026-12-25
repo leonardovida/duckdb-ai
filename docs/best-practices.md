@@ -514,7 +514,7 @@ them before you start DuckDB:
 | `HTTPS_PROXY` | Proxy for `https://` endpoints, for example `http://user:password@proxy.internal:3128`. |
 | `http_proxy` | Proxy for `http://` endpoints. libcurl ignores the upper-case `HTTP_PROXY`. |
 | `NO_PROXY` | Hosts to call directly. Add `localhost,127.0.0.1` when you use `http_proxy` or `ALL_PROXY` and a model server on this machine. |
-| `SSL_CERT_FILE` or `CURL_CA_BUNDLE` | PEM file with the certificate authorities to trust, instead of the ones of the system. |
+| `SSL_CERT_FILE` or `CURL_CA_BUNDLE` | PEM file with the certificate authorities to trust, instead of the ones of the system. If both are set, `CURL_CA_BUNDLE` is used. |
 
 A proxy that inspects traffic signs certificates with its own authority. If your
 system does not trust that authority, provider calls fail with a certificate

@@ -573,11 +573,13 @@ CURL *ThreadLocalCurlHandle() {
 	return handle.handle;
 }
 
+//! The environment variable that names the file with the certificate authorities to trust.
+std::string CaBundleVariable() {
+	return GetEnv("CURL_CA_BUNDLE").empty() ? "SSL_CERT_FILE" : "CURL_CA_BUNDLE";
+}
+
 std::string CurlCaBundlePath() {
-	auto ca_bundle = GetEnv("CURL_CA_BUNDLE");
-	if (ca_bundle.empty()) {
-		ca_bundle = GetEnv("SSL_CERT_FILE");
-	}
+	auto ca_bundle = GetEnv(CaBundleVariable());
 	if (!ca_bundle.empty()) {
 		return ca_bundle;
 	}
@@ -2050,15 +2052,14 @@ std::string TransportHint(const ProviderConfig &config, const CompletionOptions 
 		return "\nCheck the address in " + proxy + ".";
 	}
 	if (code == CURLE_PEER_FAILED_VERIFICATION) {
-		return "\nIf a company proxy or an internal gateway has its own certificate authority, set SSL_CERT_FILE to a "
-		       "PEM file that contains it.";
+		return "\nIf a company proxy or an internal gateway has its own certificate authority, set " +
+		       CaBundleVariable() + " to a PEM file that contains it.";
 	}
 	if (code == CURLE_SSL_CONNECT_ERROR) {
 		return "\nIf the server does not use TLS, start its URL with http:// instead of https://.";
 	}
 	if (code == CURLE_SSL_CACERT_BADFILE) {
-		return std::string("\nCheck the file in ") +
-		       (GetEnv("CURL_CA_BUNDLE").empty() ? "SSL_CERT_FILE" : "CURL_CA_BUNDLE") + ".";
+		return "\nCheck the file in " + CaBundleVariable() + ".";
 	}
 	if (StoppedByDeadline(options, code)) {
 		return "\nThe call reached deadline_ms (" + std::to_string(options.deadline_ms) +
