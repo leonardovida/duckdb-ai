@@ -4457,6 +4457,12 @@ std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const s
 		    bind_data.instruction + "\n\nInput values:\n";
 	}
 	prompt += values;
+	if (intermediate && bind_data.max_context_chars <= 12000) {
+		// The notes of small models are often as long as the text, so that the next level has as much to read. A word
+		// has about 6 characters, so this asks for half of the limit. The smallest models only follow the end of a
+		// prompt.
+		prompt += "\n\nUse at most " + std::to_string(MaxValue<idx_t>(bind_data.max_context_chars / 12, 5)) + " words.";
+	}
 	if (!intermediate) {
 		// A portion holds only some of the rows.
 		prompt += "\n\nInput row count: " + std::to_string(row_count);
@@ -4587,8 +4593,10 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 		auto next_bytes = std::accumulate(next_chunks.begin(), next_chunks.end(), idx_t(0),
 		                                  [](idx_t total, const std::string &chunk) { return total + chunk.size(); });
 		if (next_chunks.size() >= previous_chunk_count && next_bytes >= previous_bytes) {
-			throw InvalidInputException("AI aggregate hierarchical reduction made no progress at level %llu",
-			                            static_cast<unsigned long long>(level));
+			throw InvalidInputException(
+			    "AI aggregate hierarchical reduction made no progress at level %llu, because the "
+			    "model did not shorten the text. Raise max_context_chars (now %llu).",
+			    static_cast<unsigned long long>(level), static_cast<unsigned long long>(bind_data.max_context_chars));
 		}
 		chunks = std::move(next_chunks);
 	}

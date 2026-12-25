@@ -2801,6 +2801,11 @@ def run_duckdb_aggregate_rows(duckdb_path: Path, base_url: str):
         prompt = request["messages"][-1]["content"]
         values = prompt.split("\n\nInput values:\n", 1)[1]
         final = "Input row count: " in prompt
+        if not final:
+            # Small models only keep their notes short when the prompt ends with a length.
+            values, length = values.rsplit("\n\n", 1)
+            if length != "Use at most 12 words.":
+                raise AssertionError(f"the notes of a portion need a length: {request}")
         if final != ("response_format" in request) and "Add the totals" in prompt:
             raise AssertionError(f"only the final request may have the row count and the answer schema: {request}")
         if final:

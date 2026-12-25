@@ -123,7 +123,14 @@ def check_errors(duckdb, url):
             "ai_complete('a')",
             400,
             size,
-            '''or pass request_options := '{"options":{"num_ctx":16384}}' to ai_complete.''',
+            '''or pass request_options := '{"options":{"num_ctx":16384}}' to ai_complete or ai_agg.''',
+        ),
+        (
+            "ai_agg('a', 'b')",
+            400,
+            size.replace("5032", "18257"),
+            '''"num_ctx":32768}}' to ai_complete or ai_agg. A larger context needs more memory. '''
+            "ai_agg can also split the text: max_context_chars := 12000.",
         ),
         ("ai_decide('a', {late: 'is it late?'})", 400, size, "OLLAMA_CONTEXT_LENGTH=16384, or shorten the input."),
         (

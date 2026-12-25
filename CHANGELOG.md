@@ -145,6 +145,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_rerank()` reads the score in a sentence with one number, such as `I would rate the relevance as 0.8.` Small models such as `llama3.2:1b` often reply like that, and the call failed. [#249](https://github.com/leonardovida/duckdb-ai/pull/249)
 - `ai_filter()` works with small local models. `llama3.2`, the default model, answered `false` for most texts that match: it found 10 of 51 in a test, and now finds all 51. The prompt puts the question after the text and asks for yes or no in English. `ai_enrich()` keeps the answers that it saved. Change `version` to get new ones. [#250](https://github.com/leonardovida/duckdb-ai/pull/250)
 - The search on the documentation website finds error messages, settings and names anywhere in the text and in the examples. It only knew the first 480 characters of each section. [#248](https://github.com/leonardovida/duckdb-ai/pull/248)
+- `ai_agg()` and `ai_summarize_agg()` finish more often when small local models read a large group with a `max_context_chars` of up to 12,000. The notes on each part were often as long as the text, and the call failed with `made no progress`. The prompt now asks for a length, and the error says to raise `max_context_chars`. [#252](https://github.com/leonardovida/duckdb-ai/pull/252)
+- When a prompt does not fit the context of Ollama, the error names a context that is large enough. It always named 16384 tokens. For `ai_agg()` it also says to use `max_context_chars`. [#252](https://github.com/leonardovida/duckdb-ai/pull/252)
 
 ## 0.13.1 - 2026-12-24
 

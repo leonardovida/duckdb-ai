@@ -445,6 +445,10 @@ SELECT ai_complete('...', provider := 'ollama',
     request_options := '{"options": {"num_ctx": 16384}}');
 ```
 
+`ai_agg` sends up to 100,000 characters in one request, which is more than this
+limit. For large groups, add `max_context_chars := 12000`. The function then
+reads the group in parts.
+
 `ai_embed` differs: Ollama embeds the beginning of a text that is too long and
 reports no error. Split long texts with `ai_generate_chunks()` first.
 
