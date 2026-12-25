@@ -511,8 +511,11 @@ SET duckdb_ai_log_include_text = true;
 ```
 
 By default, outbound usage logs are queued asynchronously and sent on a
-best-effort basis. Use `duckdb_ai_log_strict = true` only when losing a usage log
-must fail the SQL query; strict logs are posted synchronously.
+best-effort basis. When DuckDB closes, for example at the end of a script, it waits
+up to 5 seconds for the logs that are still in the queue. `dropped_log_events` in
+`ai_usage_summary()` counts the logs that were lost. Use `duckdb_ai_log_strict = true`
+only when losing a usage log must fail the SQL query; strict logs are posted
+synchronously.
 
 ## Corporate proxy and TLS
 

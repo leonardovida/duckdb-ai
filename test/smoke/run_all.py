@@ -54,6 +54,7 @@ SUITES = [
     "connection_reuse",
     "retry_defaults",
     "usage_tags",
+    "usage_logs",
     "enrich",
     "chat",
     "failover",
