@@ -5,7 +5,6 @@
 #include "duckdb/common/string_util.hpp"
 
 #include <algorithm>
-#include <cctype>
 #include <cstdlib>
 #include <initializer_list>
 #include <string>
@@ -376,14 +375,12 @@ std::string NormalizeProviderName(const std::string &provider_input) {
 
 std::string GetEnv(const std::string &name) {
 	const char *value = std::getenv(name.c_str());
-	return value ? std::string(value) : std::string();
+	// A key that comes from a file or a Kubernetes secret often ends with a line break.
+	return value ? TrimAscii(value) : std::string();
 }
 
 std::string ProviderEnv(const std::string &provider, const std::string &suffix) {
-	auto name = provider + "_" + suffix;
-	std::transform(name.begin(), name.end(), name.begin(),
-	               [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-	return GetEnv(name);
+	return GetEnv(StringUtil::Upper(provider + "_" + suffix));
 }
 
 std::string RequestedProvider(const std::string &provider) {

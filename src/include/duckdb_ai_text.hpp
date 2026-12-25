@@ -1,30 +1,22 @@
 #pragma once
 
-#include <algorithm>
-#include <cctype>
+#include "duckdb/common/string_util.hpp"
+
 #include <string>
 
 namespace duckdb {
 namespace duckdb_ai {
 
-//! Small ASCII helpers shared by the provider sources.
+//! Small ASCII helpers shared by the provider sources. std::isspace() and std::tolower() follow the locale of the
+//! process. In Python on macOS, they take the last byte of "à" for a space.
 
-inline std::string LowerAscii(std::string input) {
-	std::transform(input.begin(), input.end(), input.begin(),
-	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-	return input;
+inline std::string LowerAscii(const std::string &input) {
+	return StringUtil::Lower(input);
 }
 
-inline std::string TrimAscii(const std::string &value) {
-	size_t start = 0;
-	while (start < value.size() && std::isspace(static_cast<unsigned char>(value[start]))) {
-		start++;
-	}
-	size_t end = value.size();
-	while (end > start && std::isspace(static_cast<unsigned char>(value[end - 1]))) {
-		end--;
-	}
-	return value.substr(start, end - start);
+inline std::string TrimAscii(std::string value) {
+	StringUtil::Trim(value);
+	return value;
 }
 
 inline std::string TrimTrailingSlash(std::string value) {

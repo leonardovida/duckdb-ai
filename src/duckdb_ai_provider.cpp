@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cctype>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -2853,7 +2852,7 @@ std::string ChatMessagesJson(const std::string &prompt, const CompletionOptions 
 
 size_t FirstNonWhitespace(const std::string &input) {
 	size_t pos = 0;
-	while (pos < input.size() && std::isspace(static_cast<unsigned char>(input[pos]))) {
+	while (pos < input.size() && StringUtil::CharacterIsSpace(input[pos])) {
 		pos++;
 	}
 	return pos;
@@ -2951,7 +2950,7 @@ bool OpenAIExplicitCacheModel(const std::string &model) {
 int ReadModelVersion(const std::string &name, size_t &pos) {
 	int number = 0;
 	size_t digits = 0;
-	while (pos + digits < name.size() && std::isdigit(static_cast<unsigned char>(name[pos + digits]))) {
+	while (pos + digits < name.size() && StringUtil::CharacterIsDigit(name[pos + digits])) {
 		number = digits < 3 ? number * 10 + (name[pos + digits] - '0') : number;
 		digits++;
 	}

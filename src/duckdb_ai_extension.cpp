@@ -68,7 +68,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
-#include <cctype>
 #include <cmath>
 #include <condition_variable>
 #include <cstdlib>
@@ -777,16 +776,14 @@ struct AiPromptSqlBindData : public FunctionData {
 	}
 };
 
-std::string LowerAscii(std::string input);
+std::string LowerAscii(const std::string &input);
 
 std::string LowerAscii(const Identifier &input) {
 	return LowerAscii(input.GetIdentifierName());
 }
 
-std::string LowerAscii(std::string input) {
-	std::transform(input.begin(), input.end(), input.begin(),
-	               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-	return input;
+std::string LowerAscii(const std::string &input) {
+	return StringUtil::Lower(input);
 }
 
 std::string NormalizeResponseFormatValue(const std::string &value, const std::string &function_name) {
@@ -805,7 +802,7 @@ void ValidateResponseSchemaValue(const std::string &schema, const std::string &f
 	}
 	auto first = schema.size();
 	for (idx_t i = 0; i < schema.size(); i++) {
-		if (!std::isspace(static_cast<unsigned char>(schema[i]))) {
+		if (!StringUtil::CharacterIsSpace(schema[i])) {
 			first = i;
 			break;
 		}
@@ -1731,6 +1728,7 @@ bool TryReadSecretString(const KeyValueSecret &secret, const std::string &key, s
 	}
 	value = value.DefaultCastAs(LogicalType::VARCHAR);
 	target = StringValue::Get(value);
+	StringUtil::Trim(target);
 	return !target.empty();
 }
 
@@ -2732,11 +2730,11 @@ std::vector<JOB> PrepareProviderJobs(ClientContext &context, DataChunk &args, co
 
 std::string TrimJsonWhitespace(const std::string &input) {
 	idx_t start = 0;
-	while (start < input.size() && std::isspace(static_cast<unsigned char>(input[start]))) {
+	while (start < input.size() && StringUtil::CharacterIsSpace(input[start])) {
 		start++;
 	}
 	idx_t end = input.size();
-	while (end > start && std::isspace(static_cast<unsigned char>(input[end - 1]))) {
+	while (end > start && StringUtil::CharacterIsSpace(input[end - 1])) {
 		end--;
 	}
 	return input.substr(start, end - start);
@@ -3659,7 +3657,7 @@ bool ParseRerankScore(const std::string &input, double &score) {
 	}
 	auto text = StripReplyLabel(CleanLabelReply(UnquoteLabelReply(TrimAscii(StripMarkdownJsonFence(input)))));
 	auto is_digit = [&](size_t position) {
-		return position < text.size() && std::isdigit(static_cast<unsigned char>(text[position]));
+		return position < text.size() && StringUtil::CharacterIsDigit(text[position]);
 	};
 	size_t end = 0;
 	while (is_digit(end)) {
@@ -3679,7 +3677,7 @@ bool ParseRerankScore(const std::string &input, double &score) {
 	if (end == 0 || (end == 1 && integer_digits == 0)) {
 		return false;
 	}
-	if (end < text.size() && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '.' ||
+	if (end < text.size() && (StringUtil::CharacterIsAlphaNumeric(text[end]) || text[end] == '.' ||
 	                          (text[end] == ',' && is_digit(end + 1)) || ContinuesAsAnotherNumber(text.substr(end)))) {
 		return false;
 	}
@@ -4852,8 +4850,8 @@ size_t ReplyLabelEnd(const std::string &reply) {
 		return 0;
 	}
 	for (idx_t i = 0; i < colon; i++) {
-		auto c = static_cast<unsigned char>(reply[i]);
-		if (!std::isalpha(c) && c != ' ' && c != '_' && c != '*') {
+		auto c = reply[i];
+		if (!StringUtil::CharacterIsAlpha(c) && c != ' ' && c != '_' && c != '*') {
 			return 0;
 		}
 	}
@@ -4883,9 +4881,9 @@ bool ContinuesWord(const std::string &text, size_t position) {
 	if (position >= text.size()) {
 		return false;
 	}
-	auto c = static_cast<unsigned char>(text[position]);
-	if (c < 0x80) {
-		return std::isalnum(c) || c == '+' || c == '#';
+	auto c = text[position];
+	if (static_cast<unsigned char>(c) < 0x80) {
+		return StringUtil::CharacterIsAlphaNumeric(c) || c == '+' || c == '#';
 	}
 	int length = 0;
 	auto codepoint = Utf8Proc::UTF8ToCodepoint(text.data() + position, length, text.size() - position);
@@ -5430,7 +5428,7 @@ bool StartsWithSqlKeyword(const std::string &text) {
 	     {"select", "with", "from", "values", "table", "pivot", "unpivot", "summarize", "describe", "("}) {
 		std::string prefix(keyword);
 		if (StartsWith(lowered, prefix) && (prefix == "(" || lowered.size() == prefix.size() ||
-		                                    !std::isalnum(static_cast<unsigned char>(lowered[prefix.size()])))) {
+		                                    !StringUtil::CharacterIsAlphaNumeric(lowered[prefix.size()]))) {
 			return true;
 		}
 	}
@@ -5440,12 +5438,12 @@ bool StartsWithSqlKeyword(const std::string &text) {
 //! Returns the tag of a dollar-quoted string that starts at the position, such as "$$" or "$body$", or an empty string.
 std::string DollarQuoteTag(const std::string &sql, size_t start) {
 	// A '$' inside a name, such as a$b$c, does not start a string.
-	if (sql[start] != '$' || (start > 0 && (std::isalnum(static_cast<unsigned char>(sql[start - 1])) ||
+	if (sql[start] != '$' || (start > 0 && (StringUtil::CharacterIsAlphaNumeric(sql[start - 1]) ||
 	                                        sql[start - 1] == '_' || sql[start - 1] == '$'))) {
 		return "";
 	}
 	auto end = start + 1;
-	while (end < sql.size() && (std::isalnum(static_cast<unsigned char>(sql[end])) || sql[end] == '_')) {
+	while (end < sql.size() && (StringUtil::CharacterIsAlphaNumeric(sql[end]) || sql[end] == '_')) {
 		end++;
 	}
 	// $1 is a parameter.
@@ -5461,9 +5459,8 @@ size_t FirstStatementEnd(const std::string &sql) {
 		auto c = sql[i];
 		if (c == '\'' || c == '"') {
 			// In E'it\'s', a backslash escapes the quote.
-			const bool escapes =
-			    c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') &&
-			    (i == 1 || !(std::isalnum(static_cast<unsigned char>(sql[i - 2])) || sql[i - 2] == '_'));
+			const bool escapes = c == '\'' && i > 0 && (sql[i - 1] == 'E' || sql[i - 1] == 'e') &&
+			                     (i == 1 || !(StringUtil::CharacterIsAlphaNumeric(sql[i - 2]) || sql[i - 2] == '_'));
 			for (i++; i < sql.size(); i++) {
 				if (escapes && sql[i] == '\\') {
 					i++;
@@ -5525,7 +5522,7 @@ std::string WithoutMarks(const std::string &line) {
 //! Returns whether a line starts with a keyword such as "Where" or "And", which can continue a query.
 bool StartsWithClause(const std::string &line) {
 	auto text = WithoutMarks(line);
-	auto end = std::find_if(text.begin(), text.end(), [](unsigned char c) { return !std::isalpha(c); });
+	auto end = std::find_if(text.begin(), text.end(), [](char c) { return !StringUtil::CharacterIsAlpha(c); });
 	auto category = Parser::IsKeyword(std::string(text.begin(), end));
 	return category == KeywordCategory::KEYWORD_RESERVED || category == KeywordCategory::KEYWORD_TYPE_FUNC;
 }
@@ -5541,9 +5538,12 @@ bool IsSentence(const std::string &line) {
 	if (text.empty()) {
 		return false;
 	}
-	auto first = static_cast<unsigned char>(text[0]);
-	auto second = text.size() > 1 ? static_cast<unsigned char>(text[1]) : ' ';
-	if (first < 0x80 && (!std::isupper(first) || std::isupper(second) || std::isdigit(second))) {
+	auto is_upper = [](char c) {
+		return c >= 'A' && c <= 'Z';
+	};
+	auto second = text.size() > 1 ? text[1] : ' ';
+	if (static_cast<unsigned char>(text[0]) < 0x80 &&
+	    (!is_upper(text[0]) || is_upper(second) || StringUtil::CharacterIsDigit(second))) {
 		return false;
 	}
 	// "Id::" starts a cast.
@@ -6956,7 +6956,7 @@ bool ParseAiBooleanResult(const std::string &input, bool &value) {
 	}
 	normalized = StripReplyLabel(normalized);
 	size_t end = 0;
-	while (end < normalized.size() && std::isalnum(static_cast<unsigned char>(normalized[end]))) {
+	while (end < normalized.size() && StringUtil::CharacterIsAlphaNumeric(normalized[end])) {
 		end++;
 	}
 	auto word = normalized.substr(0, end);
@@ -7464,7 +7464,7 @@ idx_t ExtractLineNumber(const std::string &error_message) {
 	auto lower = LowerAscii(error_message);
 	for (auto position = lower.find("line"); position != std::string::npos;
 	     position = lower.find("line", position + 1)) {
-		const bool starts_word = position == 0 || !std::isalnum(static_cast<unsigned char>(lower[position - 1]));
+		const bool starts_word = position == 0 || !StringUtil::CharacterIsAlphaNumeric(lower[position - 1]);
 		if (starts_word && ReadLineNumber(lower, position + 4, line) != std::string::npos) {
 			return line;
 		}
