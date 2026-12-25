@@ -763,7 +763,8 @@ public:
 		    prefix +
 		    "ai_eval_outputs JOIN unnest(?) WITH ORDINALITY AS cases(input_hash,seq) "
 		    "ON substr(request_key,65,64)=input_hash WHERE eval_name=? AND starts_with(request_key,?) "
-		    "AND substr(request_key,129)::BIGINT BETWEEN 1 AND ? ORDER BY seq, substr(request_key,129)::BIGINT");
+		    "AND substr(request_key,129)::BIGINT BETWEEN 1 AND ? ORDER BY seq ASC, substr(request_key,129)::BIGINT "
+		    "ASC");
 		if (statement->HasError()) {
 			throw InvalidInputException("ai_eval: %s", statement->GetError());
 		}
@@ -1194,7 +1195,7 @@ CREATE MACRO ai_eval_judge(p_input, p_actual, p_expected, p_rubric, p_provider, 
 CREATE MACRO ai_eval_history(p_eval) AS TABLE
     SELECT l.*, r.completed_at, r.dataset_hash, r.config_hash, r.policy
     FROM main.ai_eval_runs r JOIN main.ai_eval_leaderboard l USING (eval_name, run_id)
-    WHERE r.eval_name = p_eval ORDER BY r.completed_at DESC, l.selected DESC, l.provider, l.model;
+    WHERE r.eval_name = p_eval ORDER BY r.completed_at DESC, l.selected DESC, l.provider ASC, l.model ASC;
 
 CREATE MACRO ai_eval_details(p_eval) AS TABLE
     SELECT t.*, CASE WHEN o.probability IS NULL THEN o.prediction
@@ -1237,7 +1238,7 @@ SELECT candidate, cases, trials,
        countif(successes > 0) / cases AS pass_at_k,
        countif(successes = trials) / cases AS pass_all_k
 FROM grouped CROSS JOIN expected_trials GROUP BY candidate, cases, trials
-ORDER BY candidate;
+ORDER BY candidate ASC;
 )SQL");
 	for (auto &statement : parser.statements) {
 		auto &info = statement->Cast<CreateStatement>().info->Cast<CreateMacroInfo>();

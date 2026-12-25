@@ -158,10 +158,11 @@ def run(duckdb, library=None):
             rows = query("SELECT ai_auto('triage','accept live') AS r;")
             assert rows == [{"r": {"value": "yes", "error": None, "provider": "openai", "model": "gpt-6-luna"}}], rows
             assert [(m, t) for m, t, _ in calls] == [("gpt-6-luna", "Answer yes or no: accept live")], calls
-            rows = query("SELECT * FROM ai_eval('triage');")
-            assert not calls and sum(r["reused"] for r in rows) == 30, rows
+            for order in ("asc", "desc"):
+                rows = query(f"SET default_order='{order}'; SELECT * FROM ai_eval('triage');")
+                assert not calls and sum(r["reused"] for r in rows) == 30, (order, rows)
             rows = query("SELECT count(*) AS n FROM ai_eval_details('triage') WHERE passed;")
-            assert rows == [{"n": 60}], rows
+            assert rows == [{"n": 90}], rows
             rows = query(
                 """
                 INSERT INTO triage VALUES (20,'accept new','yes','dev','normal',false,'verified');

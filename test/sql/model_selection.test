@@ -44,6 +44,22 @@ SELECT batch_size, correct FROM ai_select_model('tied') WHERE selected;
 ----
 1	1
 
+# The default order of the session does not change the winner.
+foreach order asc desc
+
+statement ok
+SET default_order = '${order}';
+
+query I
+SELECT model FROM ai_select_model('holdout', min_accuracy := 0.5) WHERE selected;
+----
+cheap
+
+endloop
+
+statement ok
+RESET default_order;
+
 statement ok
 CREATE TABLE partial AS SELECT * FROM holdout WHERE model='accurate';
 

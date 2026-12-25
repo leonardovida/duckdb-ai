@@ -476,6 +476,21 @@ def failures(session):
     assert rows[9] == {"n": 101, "errors": 0, "attempts": 0}, rows[9]
     mock.reset()
 
+    # New rows go before rows that failed, whatever the default order of the session is.
+    for order in ("asc", "desc"):
+        rows = session.rows(
+            f"SET default_order = '{order}';"
+            "CREATE TABLE src AS SELECT i AS id, IF(i BETWEEN 1 AND 4, 'bad ', 'billing ') || i AS message"
+            " FROM range(6) t(i);"
+            + enrich(LABELS + ", max_rows := 5")
+            + "SELECT list(id ORDER BY id ASC) AS ids FROM out;"
+            + enrich(LABELS + ", max_rows := 1")
+        )
+        check(rows[0], succeeded=1, failed=4, remaining=1)
+        assert rows[1] == {"ids": [0, 1, 2, 3, 4]}, (order, rows[1])
+        check(rows[2], succeeded=1, failed=0, remaining=4)
+        mock.reset()
+
     # A reply or a message of the provider that mentions HTTP 401 or 503 is still the failure of its row.
     quoted = (
         "INSERT INTO src VALUES (200, 'neutral HTTP 401'), (201, 'bad: HTTP 503'), (202, 'neutral: request failed');"

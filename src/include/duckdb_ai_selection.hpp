@@ -60,10 +60,12 @@ WITH predictions AS MATERIALIZED (
     FROM metrics
 )
 SELECT *, rejected_by IS NULL AND row_number() OVER (
-    ORDER BY rejected_by IS NOT NULL, cost_per_correct_usd, correct DESC, provider, model, batch_size, threshold
+    ORDER BY rejected_by IS NOT NULL ASC, cost_per_correct_usd ASC, correct DESC, provider ASC, model ASC,
+             batch_size ASC, threshold ASC
 ) = 1 AS selected
 FROM assessed
-ORDER BY selected DESC, rejected_by IS NOT NULL, cost_per_correct_usd, correct DESC, provider, model, batch_size, threshold
+ORDER BY selected DESC, rejected_by IS NOT NULL ASC, cost_per_correct_usd ASC NULLS LAST, correct DESC, provider ASC,
+         model ASC, batch_size ASC, threshold ASC
 )SQL");
 	auto &info = parser.statements.at(0)->Cast<CreateStatement>().info->Cast<CreateMacroInfo>();
 	info.SetSchema(Identifier::DefaultSchema());

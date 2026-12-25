@@ -694,8 +694,12 @@ void Enrichment::Plan() {
 	pending = Number(*Query("SELECT count(*) FROM ai_enrich_rows"), 0);
 	if (request.max_rows > 0 && pending > request.max_rows) {
 		// Rows that failed before go last, so they cannot keep new rows waiting.
-		Query("CREATE OR REPLACE TEMP TABLE ai_enrich_rows AS FROM ai_enrich_rows ORDER BY failed_attempts, " +
-		      Keys("") + " LIMIT " + std::to_string(request.max_rows));
+		string order = "failed_attempts ASC";
+		for (auto &key : request.keys) {
+			order += ", " + Quote(key) + " ASC";
+		}
+		Query("CREATE OR REPLACE TEMP TABLE ai_enrich_rows AS FROM ai_enrich_rows ORDER BY " + order + " LIMIT " +
+		      std::to_string(request.max_rows));
 		not_selected = pending - request.max_rows;
 	}
 	if (target_exists) {
