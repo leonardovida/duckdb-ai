@@ -74,6 +74,10 @@ const std::vector<ModelPrice> &BuiltinModelPrices() {
 	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
 	    {"perplexity", "pplx-decider-v1-27b", "completion", 0.02, 0.00,
 	     "https://docs.perplexity.ai/docs/decisions/decisions", "decision model input tokens only", "2026-12-12", true},
+	    {"perplexity", "guardian-1-decider", "completion", 0.02, 0.00, "https://docs.perplexity.ai/docs/pricing",
+	     "decision model input tokens only", "2026-12-25", true},
+	    {"perplexity", "guardian-decider-latest", "completion", 0.02, 0.00, "https://docs.perplexity.ai/docs/pricing",
+	     "decision model input tokens only", "2026-12-25", true},
 	    {"cloudflare", "@cf/meta/llama-3.2-1b-instruct", "completion", 0.027, 0.201,
 	     "https://developers.cloudflare.com/workers-ai/platform/pricing/", "Workers AI standard token rates",
 	     "2026-12-12"},
@@ -636,10 +640,11 @@ std::vector<CatalogModel> ModelCatalog() {
 		}
 		models.push_back({{provider, model, task, -1, -1, "", "", ""}, true});
 	};
-	for (auto model : {"autotrust-jev", "clef", "clef-flash", "d1", "d1-omni", "d3", "kev", "laya", "nimble",
-	                   "nimble-v3", "pplx-decider", "pplx-decider-flash", "strands-decider", "tev1", "tev1:0.8b"}) {
+	for (auto model : {"autotrust-jev", "clef", "clef-2", "clef-flash", "d1", "d1-omni", "d3", "d3.1-nano", "kev",
+	                   "laya", "nemotron-3.5-decision", "nimble", "nimble-v3", "pplx-decider", "pplx-decider-flash",
+	                   "strands-decider", "tev1", "tev1:0.8b"}) {
 		models.push_back({{"ollama", model, "decision", -1, -1, std::string("https://ollama.com/library/") + model,
-		                   "Ollama library", "2026-12-12", true},
+		                   "Ollama library", "2026-12-25", true},
 		                  false});
 	}
 	// IDs with no verified comparable price are discoverable without implying a zero rate.
