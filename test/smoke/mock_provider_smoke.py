@@ -1785,7 +1785,7 @@ def assert_provider_metadata(output: str):
         "https://bedrock-mantle.us-west-2.api.aws/v1",
         "https://api.cloudflare.com/client/v4/accounts/duckdb-ai-account/ai/v1",
         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
-        "https://aiplatform.googleapis.com/v1/projects/duckdb-ai-test/locations/us-central1/endpoints/openapi",
+        "https://us-central1-aiplatform.googleapis.com/v1/projects/duckdb-ai-test/locations/us-central1/endpoints/openapi",
         "https://api.moonshot.ai/v1",
         "https://qianfan.baidubce.com/v2",
         "https://tokenhub.tencentmaas.com/v1",

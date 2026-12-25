@@ -216,12 +216,13 @@ class Mock:
 def main(duckdb):
     mock = Mock()
 
-    def run(sql, provider, base_url=mock.url):
+    def run(sql, provider, base_url=mock.url, **variables):
         mock.requests.clear()
         mock.paths.clear()
         env = {k: v for k, v in os.environ.items() if not k.startswith(("DUCKDB_AI_", provider.upper()))}
         env.update(DUCKDB_AGENT_MODE="0")
         env.update({f"{provider.upper()}_API_KEY": "mock-key-1234", f"{provider.upper()}_BASE_URL": base_url})
+        env.update(variables)
         setup = f"SET duckdb_ai_provider = '{provider}'; SET duckdb_ai_retry_count = 0; SET duckdb_ai_use_builtin_model_prices = true;"
         result = subprocess.run(
             [str(duckdb), "-init", os.devnull, "-batch", "-bail", "-jsonlines"],
@@ -369,6 +370,7 @@ def main(duckdb):
         "embeddings": [[2.0]],
     }
     deployment = "/openai/deployments/d"
+    location = "/v1/projects/p/locations/l/endpoints"
     for provider, base_url, chat_path, embedding_path in [
         ("anthropic", "", "/v1/messages", None),
         ("anthropic", "/v1/", "/v1/messages", None),
@@ -392,6 +394,8 @@ def main(duckdb):
             None,
         ),
         ("bedrock", "/bedrock-mantle.r.api.aws", "/bedrock-mantle.r.api.aws/v1/chat/completions", None),
+        ("vertex", "/v1/projects/p/locations/l", f"{location}/openapi/chat/completions", None),
+        ("vertex", f"{location}/123", f"{location}/123/chat/completions", None),
     ]:
         for query, path in (("ai_complete('hi')", chat_path), ("ai_embed('2')[1]::VARCHAR", embedding_path)):
             if path:
@@ -432,6 +436,21 @@ def main(duckdb):
     ]:
         row = run(f"SELECT ai_provider_base_url('{provider}') AS r;", provider, base_url)[0]
         assert row["r"] == (expected or base_url + "/openai"), (provider, base_url, row)
+    # On Vertex AI, only the global location has the plain host.
+    for location, host in (
+        ("", "aiplatform.googleapis.com"),
+        ("global", "aiplatform.googleapis.com"),
+        ("europe-west4", "europe-west4-aiplatform.googleapis.com"),
+        ("us", "aiplatform.us.rep.googleapis.com"),
+        ("eu", "aiplatform.eu.rep.googleapis.com"),
+    ):
+        project = {"GOOGLE_CLOUD_PROJECT": "p", "GOOGLE_CLOUD_LOCATION": location}
+        row = run("SELECT ai_provider_base_url('vertex') AS r;", "vertex", "", **project)[0]
+        expected = f"https://{host}/v1/projects/p/locations/{location or 'global'}/endpoints/openapi"
+        assert row["r"] == expected, (location, row)
+    # The URL of a workspace, copied from the browser.
+    rows = run("SELECT ai_complete('hi') AS r;", "databricks", "", DATABRICKS_HOST=f"{root}/?o=123")
+    assert rows == [{"r": "ok"}] and mock.paths == ["/serving-endpoints/chat/completions?o=123"], (rows, mock.paths)
 
     # A large body is sent at once, instead of after a second of waiting for permission.
     mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}

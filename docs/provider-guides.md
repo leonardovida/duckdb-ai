@@ -1507,7 +1507,12 @@ resolve to the same provider. Embeddings are not configured by default.
 
 Vertex AI's OpenAI-compatible endpoint is project and location scoped. Set a
 full base URL, or set `GOOGLE_CLOUD_PROJECT` and optionally
-`GOOGLE_CLOUD_LOCATION`.
+`GOOGLE_CLOUD_LOCATION`. The default location is `global`. A region such as
+`europe-west4` and the multi-regions `us` and `eu` have
+[hosts of their own](https://docs.cloud.google.com/vertex-ai/generative-ai/docs/learn/locations),
+which the extension uses. For a model that you deployed yourself, set
+`VERTEX_BASE_URL` to its endpoint, such as
+`https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/endpoints/1234567890`.
 
 ```sh
 export GOOGLE_CLOUD_PROJECT='my-project'
