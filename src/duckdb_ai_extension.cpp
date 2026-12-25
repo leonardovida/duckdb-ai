@@ -26,6 +26,7 @@
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/view_catalog_entry.hpp"
 #include "duckdb/common/operator/double_cast_operator.hpp"
+#include "duckdb/common/sql_identifier.hpp"
 #include "duckdb/common/vector/list_vector.hpp"
 #include "duckdb/common/vector/struct_vector.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -11819,7 +11820,14 @@ struct ExternalModelParseData : public ParserExtensionParseData {
 	}
 
 	string ToString() const override {
-		return "CREATE EXTERNAL MODEL " + name;
+		std::string text = replace ? "CREATE OR REPLACE EXTERNAL MODEL " : "CREATE EXTERNAL MODEL ";
+		text += SQLQuotedIdentifier(name) + " WITH (";
+		const char *separator = "";
+		for (auto &option : std::map<std::string, std::string>(options.begin(), options.end())) {
+			text += separator + option.first + " = " + SQLString(option.second);
+			separator = ", ";
+		}
+		return text + ")";
 	}
 };
 
