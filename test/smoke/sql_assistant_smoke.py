@@ -33,7 +33,10 @@ def main(duckdb):
                 state["peak"] = max(state["peak"], state["running"])
             time.sleep(state["delay"])
             text = body["messages"][-1]["content"]
-            status, payload = 200, {"choices": [{"message": {"content": state["answer"] or text}}]}
+            answer = state["answer"]
+            if isinstance(answer, list):
+                answer = answer[min(len(requests), len(answer)) - 1]
+            status, payload = 200, {"choices": [{"message": {"content": answer or text}}]}
             if "reject this group" in text:
                 status, payload = 400, {"error": {"message": "rejected"}}
             with lock:
@@ -110,6 +113,32 @@ def main(duckdb):
     query = "FROM ai_query_data('how many orders');"
     rows = run(query + "INSERT INTO orders VALUES (20); " + query, "SELECT count(*) AS n FROM orders")
     assert rows == [{"n": 20}, {"n": 21}] and len(requests) == 1, (rows, len(requests))
+
+    # SQL that does not bind is not cached, so the next run asks the model again. The error shows the SQL.
+    broken, right = "SELECT order_id FROM orders", "SELECT max(id) AS n FROM orders"
+    run("FROM ai_query_data('q');", broken, error=f"Generated SQL: {broken}")
+    rows = run(
+        "SELECT count(*) AS n FROM ai_query_data('q', on_error := 'null');"
+        "FROM ai_query_data('q'); FROM ai_query_data('q');"
+        "SELECT error AS n FROM ai_usage() WHERE event = 'ai_query_data_bind_error';",
+        [broken, right],
+    )
+    assert [row["n"] for row in rows[:3]] == [0, 19, 19] and len(requests) == 2, (rows, len(requests))
+    assert "order_id" in rows[3]["n"], rows
+
+    # Neither is SQL that no longer binds. The schema context of the call did not change.
+    query = "FROM ai_query_data('q', 'CREATE TABLE lines(a INTEGER)');"
+    rows = run(
+        f"CREATE TABLE lines AS SELECT 1 AS a; {query} ALTER TABLE lines RENAME a TO b; {query} {query}",
+        ["SELECT a AS n FROM lines", "SELECT b AS n FROM lines"],
+    )
+    assert rows == [{"n": 1}] * 3 and len(requests) == 2, (rows, len(requests))
+
+    # Generated SQL can use the CTEs of the surrounding query, also when it is checked first.
+    for attempts in (0, 1):
+        query = f"FROM ai_query_data('q', 'CREATE TABLE recent(n INTEGER)', fix_attempts := {attempts});"
+        rows = run("WITH recent AS (SELECT 42 AS n) " + query, "SELECT n FROM recent")
+        assert rows == [{"n": 42}] and len(requests) == 1, (rows, len(requests))
 
     # Table functions of DuckDB's own extensions that are named after a change are not read-only. A new one belongs in
     # FunctionHasSideEffects(), or in this set when it only reads.

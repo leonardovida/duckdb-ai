@@ -6176,7 +6176,7 @@ void ClearResponseCache(ClientContext &context) {
 }
 
 void RecordLocalUsageEvent(ClientContext *context, const std::string &event_name, int64_t input_chars,
-                           int64_t response_chars) {
+                           int64_t response_chars, const std::string &error) {
 	UsageEvent event;
 	event.created_at = CurrentTimestamp();
 	event.event = event_name;
@@ -6200,8 +6200,8 @@ void RecordLocalUsageEvent(ClientContext *context, const std::string &event_name
 	event.retries = 0;
 	event.http_status = 0;
 	event.cache_hit = false;
-	event.status = "ok";
-	event.error = "";
+	event.status = error.empty() ? "ok" : "error";
+	event.error = error;
 	event.estimated_cost_usd = -1;
 	event.tenant = context ? LockedTenant(*context) : "";
 	auto &state = context ? RuntimeState(*context) : FallbackRuntimeState();

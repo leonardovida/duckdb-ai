@@ -1482,14 +1482,15 @@ least recently used entries; oversized entries bypass caching. Use `on_error := 
 an empty error-shaped relation instead of failing the bind; the error is
 recorded in `ai_usage()`.
 
-With `fix_attempts := N` (0 to 5, default 0), the function verifies the
-generated SQL binds against the current catalog before returning it. When
-binding fails (a hallucinated column, a wrong function name, a typo), the
-DuckDB bind error is fed back to the model for up to `N` correction rounds.
-Each correction is a regular model call and appears in `ai_usage()` alongside an
-`ai_query_data_fix_attempt` event. Cached SQL is re-verified on cache hits when
-`fix_attempts > 0`, so entries that stopped binding after a schema change are
-repaired instead of failing.
+The generated SQL has to bind in the surrounding query. When it does not (a
+hallucinated column, a wrong function name, a typo), the error shows the SQL and
+`ai_usage()` has an `ai_query_data_bind_error` event. Such SQL is not cached, so
+the next run asks the model again. With `fix_attempts := N` (0 to 5, default 0),
+the DuckDB bind error is fed back to the model for up to `N` correction rounds
+first. Each correction is a regular model call and appears in `ai_usage()`
+alongside an `ai_query_data_fix_attempt` event. Cached SQL is checked on every
+cache hit, so an entry that stopped binding after a schema change is generated
+again.
 
 `dbt_manifest` accepts constant JSON text, a JSON value or a nested STRUCT. It is a semantic context input, not a file path. The supported
 artifact is dbt's `semantic_manifest.json`, whose top-level `semantic_models`

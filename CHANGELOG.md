@@ -61,6 +61,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - A failed event stream in `ai_provider_call()` and a failed Cloudflare decision tell the provider's reason. [#199](https://github.com/leonardovida/duckdb-ai/pull/199)
 - `ai_agg()` and `ai_summarize_agg()` keep rows whole when a group is longer than `max_context_chars`. They cut it after an exact number of characters, so the model could read `total 17` in one request and `9190` in another. [#201](https://github.com/leonardovida/duckdb-ai/pull/201)
 - `response_schema` in `ai_agg()` applies to the final answer of such a group. Every part of the group had to match it too, so the facts in it were lost before the last request. [#201](https://github.com/leonardovida/duckdb-ai/pull/201)
+- `ai_query_data()` does not cache SQL that does not bind, such as a query with a column that does not exist. Running the statement again returned the same broken query without asking the model. A cached query that no longer binds, for example after a column was renamed, is generated again. [#203](https://github.com/leonardovida/duckdb-ai/pull/203)
+- `ai_query_data(..., on_error := 'null')` returns an empty result when the generated SQL does not bind, as documented. The statement failed. The error now shows the generated SQL. [#203](https://github.com/leonardovida/duckdb-ai/pull/203)
+- `ai_query_data(..., fix_attempts := 2)` accepts SQL that uses a CTE of the surrounding query. [#203](https://github.com/leonardovida/duckdb-ai/pull/203)
 
 ## 0.13.1 - 2026-12-24
 

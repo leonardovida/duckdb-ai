@@ -91,8 +91,8 @@ when the question changes.
 `ai_query_data` calls the model while DuckDB binds the query, before any rows
 are read. It caches the generated SQL in the current DuckDB instance, keyed by
 the question, the schema context, the model and the options. Running the same
-statement again reuses the cached SQL without another provider call. Check the
-cache with `SELECT * FROM ai_query_cache_stats();`.
+statement again reuses the cached SQL without another provider call, as long as
+that SQL still binds. Check the cache with `SELECT * FROM ai_query_cache_stats();`.
 
 ## Retry when generated SQL does not bind
 

@@ -456,9 +456,9 @@ void ClearResponseCache();
 void ClearResponseCache(ClientContext &context);
 //! Record local deterministic work that does not call a provider, such as ai_schema_prompt().
 void RecordLocalUsageEvent(const std::string &event, int64_t input_chars, int64_t response_chars);
-//! Record local deterministic work against a specific client context.
+//! Record local deterministic work against a specific client context. An error sets the status to "error".
 void RecordLocalUsageEvent(ClientContext *context, const std::string &event, int64_t input_chars,
-                           int64_t response_chars);
+                           int64_t response_chars, const std::string &error = "");
 //! Return the built-in model pricing catalog.
 std::vector<ModelPrice> ModelPrices();
 
