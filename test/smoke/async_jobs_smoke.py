@@ -392,12 +392,15 @@ def run(duckdb_path):
                 database, "SELECT custom_id FROM ai_batch_results('night') WHERE error IS NOT NULL ORDER BY custom_id;"
             )
             assert [row["custom_id"] for row in failed] == ["b", "d"], failed
+            # Other calls accept the full endpoint as the base URL, so batch jobs do too.
+            env["OPENAI_BASE_URL"] = base_url + "/chat/completions"
             query(
                 database,
                 "INSERT INTO main.ai_batch_jobs(job_key,model,task,inputs) "
                 "SELECT 'retry', * FROM ai_batch_retry('night'); SELECT * FROM ai_batch_submit('retry');",
             )
             query(database, "SELECT * FROM ai_batch_resume('retry');")
+            env["OPENAI_BASE_URL"] = base_url
             retry = query(database, "SELECT custom_id, value, error FROM ai_batch_results('retry') ORDER BY custom_id;")
             assert retry == [{"custom_id": k, "value": "answer:" + k, "error": None} for k in ("b", "d")], retry
             assert not query(database, "SELECT * FROM ai_batch_retry('retry');")

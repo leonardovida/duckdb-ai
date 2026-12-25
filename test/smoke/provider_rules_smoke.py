@@ -495,6 +495,11 @@ def main(duckdb):
         ("ollama", "0.0.0.0", "http://127.0.0.1:11434"),
         ("ollama", "::1", "http://[::1]:11434"),
         ("ollama", "[::]:8000", "http://[::1]:8000"),
+        ("ollama", "http://0.0.0.0:8000", "http://127.0.0.1:8000"),
+        ("ollama", "http://[::]:8000/v1", "http://[::1]:8000"),
+        ("ollama", "http://0.0.0.0.example.com", "http://0.0.0.0.example.com"),
+        ("ollama", "ollama.com", "https://ollama.com"),
+        ("ollama", "https://ollama.com/api", "https://ollama.com"),
     ]:
         row = run(f"SELECT ai_provider_base_url('{provider}') AS r;", provider, base_url)[0]
         assert row["r"] == (expected or base_url + "/openai"), (provider, base_url, row)

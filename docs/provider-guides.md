@@ -420,6 +420,9 @@ same forms as Ollama itself, such as `192.168.1.5`, `localhost:11500` or
 `0.0.0.0`. A missing port means 11434. The base URLs in Ollama's documentation,
 `http://localhost:11434/api` and `http://localhost:11434/v1`, work too.
 
+For [Ollama's cloud](https://docs.ollama.com/cloud), set
+`OLLAMA_HOST=ollama.com` and `OLLAMA_API_KEY`.
+
 Ollama has a limited context, often 4,096 tokens on small machines. A longer
 prompt fails with a clear error instead of losing its beginning. Raise the limit
 for the server with `OLLAMA_CONTEXT_LENGTH=16384 ollama serve`, or for one call:
