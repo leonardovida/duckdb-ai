@@ -515,7 +515,7 @@ every supported provider:
 | Provider | Models | Endpoint | Credentials |
 | --- | --- | --- | --- |
 | `openai` | `gpt-6-luna` | `/v1/decisions` | `OPENAI_API_KEY` |
-| `gemini` | `gemini-decision-1` | `/v1beta/decisions` | `GEMINI_API_KEY` |
+| `gemini` | `gemini-decision-1` (default), `gemini-decision-2` | `/v1beta/decisions` | `GEMINI_API_KEY` |
 | `typesafe` (alias `jev`) | `jev-latest` (default), `jev-preview`, `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0` | `/v1/systemone` | `TYPESAFE_API_KEY` |
 | `cloudflare` | `clef` (default), `clef-2`, `clef-omni`, `clef-flash` | Workers AI `/ai/run/@cf/cloudflare/<model>` | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID` |
 | `perplexity` | `pplx-decider-v1.1-27b` (default), `pplx-decider-v1.3`, `pplx-decider-flash-v1.3` | `/v1/decisions` | `PERPLEXITY_API_KEY` |
@@ -527,9 +527,11 @@ built-in list. [OpenAI Decisions](https://developers.openai.com/api/docs/guides/
 accepts up to 400 questions and requires at least two choices. An OpenAI refusal
 fails the row, preserving the all-or-nothing contract for its typed answers.
 Use `ai_provider_call` if you need to inspect partial answers.
-[Gemini Decision 1](https://aistudio.google.com/docs/decisions-api) supports
+[Gemini Decision 1 and 2](https://aistudio.google.com/docs/decisions-api) support
 up to 1,000 questions with 2 to 255 options per choice. This typed interface
-uses text inputs and 2 to 10 score levels across providers.
+uses text inputs and 2 to 10 score levels across providers. Tune your thresholds
+again when you change to `gemini-decision-2`: it uses the full range from 0 to 1
+for yes/no questions and computes the confidence of a score in another way.
 
 Example:
 
@@ -1793,7 +1795,7 @@ Estimate one request locally at the catalog's USD rates. Specify `completion`,
 Counts are nonnegative integers. Input includes cache reads and writes,
 which default to zero and together cannot exceed input. For Anthropic,
 add uncached, read and write counts to obtain total input first. Embedding
-and Gemini Decision 1 calls take zero output, reads and writes.
+and Gemini Decision calls take zero output, reads and writes.
 
 ```sql
 SELECT ai_estimate_cost('openai', 'gpt-6-luna', 'decision', 1000, 0) AS usd;

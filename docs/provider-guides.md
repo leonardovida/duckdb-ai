@@ -196,7 +196,7 @@ for question types and result fields.
 | Provider | Default model | Setup |
 | --- | --- | --- |
 | [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions) | `gpt-6-luna` | `OPENAI_API_KEY` |
-| [Google Decisions](https://aistudio.google.com/docs/decisions-api) | `gemini-decision-1` | `GEMINI_API_KEY` |
+| [Google Decisions](https://aistudio.google.com/docs/decisions-api) | `gemini-decision-1` (also `gemini-decision-2`) | `GEMINI_API_KEY` |
 | [TypeSafe Jev](#typesafe-jev) | `jev-latest` | `TYPESAFE_API_KEY` |
 | Cloudflare Clef | `clef` (also `clef-2`, `clef-omni`, `clef-flash`) | `CLOUDFLARE_API_KEY` and `CLOUDFLARE_ACCOUNT_ID`, as for [Workers AI](#cloudflare-workers-ai) |
 | Perplexity | `pplx-decider-v1.1-27b` (also `pplx-decider-v1.3` and `pplx-decider-flash-v1.3`) | `PERPLEXITY_API_KEY` |
@@ -618,7 +618,10 @@ Gemini chat and embeddings use Google's OpenAI-compatible endpoint.
 For typed decisions, use the same credentials and `provider := 'gemini'`.
 The extension sends text to Google's [Decisions API](https://aistudio.google.com/docs/decisions-api)
 at `/v1beta/decisions` with the `x-goog-api-key` header. It selects
-`gemini-decision-1` independently of the chat model.
+`gemini-decision-1` independently of the chat model. Pass
+`model := 'gemini-decision-2'` or set `GEMINI_DECISION_MODEL` for the newer
+model, which has the same price. Its probabilities differ, so
+[tune your thresholds again](https://aistudio.google.com/docs/decisions-api).
 
 ```sql
 SELECT ai_decision_request_json('My order is damaged.',
@@ -627,9 +630,10 @@ SELECT ai_decision_request_json('My order is damaged.',
 
 Replace `ai_decision_request_json` with `ai_decide` to call the model.
 [Gemini Decision 1](https://aistudio.google.com/docs/models/gemini-decision-1)
-charges for shared input once plus the questions, with zero output tokens.
+and [2](https://aistudio.google.com/docs/models/gemini-decision-2)
+charge for shared input once plus the questions, with zero output tokens.
 Local response caching and `pack_rows` work in DuckDB. Google lists no
-provider context caching or asynchronous Batch API for this model.
+provider context caching or asynchronous Batch API for these models.
 
 ```sh
 export GEMINI_API_KEY='...'
