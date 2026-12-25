@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from chat_smoke import ANSWER, WORDS
+from connection_reuse_smoke import allow_open_files
 from tenants_smoke import Database, fails
 
 FIRST = WORDS[0]
@@ -48,7 +49,7 @@ def pieces(library):
             assert not reader.done(), "a read without new text returned at once"
             db.server.gate.set()
             assert reader.result() == 1
-        while not db.run("FROM ai_chat_read(getvariable('chat'), position := 4) WHERE finished"):
+        while not db.run("FROM ai_chat_read(getvariable('chat'), position := 1) WHERE finished"):
             pass
         db.read(0, f"('{ANSWER}', 4, true)")
         db.read(2, f"('{WORDS[2]}{WORDS[3]}', 4, true)")
@@ -160,6 +161,21 @@ def file_limit(library):
         assert answer.result() == 1
 
 
+def many_files(library):
+    """A request also works in a process with 1,100 open files. Apple's libcurl cannot do that, and says so."""
+    question = "SELECT ai_complete('Hi', retry_count := 0)"
+    with Chats(library) as db:
+        held = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+        try:
+            db.run(question)
+        except AssertionError as error:
+            assert "too many open files" in str(error) and "use a build with libcurl 8.11 or later" in str(error), error
+        finally:
+            for file in held:
+                os.close(file)
+        db.run(question)
+
+
 def errors(library):
     conversation = "[{role: 'user', content: 'Hi'}]"
     with Chats(library, "cut") as db:
@@ -238,6 +254,8 @@ def limit(library):
     """One tenant that opens too many answers does not keep others from starting one."""
     with Chats(library) as db:
         db.server.gate.clear()
+        # An answer that waits for its turn counts too, and needs no open files.
+        db.run("SET GLOBAL duckdb_ai_max_concurrent_requests = 8")
         acme = db.connect("acme")
         for _ in range(256):
             db.start(connection=acme)
@@ -256,11 +274,19 @@ if __name__ == "__main__":
     # The database reads its defaults from the environment of this process.
     for name in [name for name in os.environ if name.startswith("DUCKDB_AI_")]:
         del os.environ[name]
-    # An open answer needs four files with its side of the server. macOS starts a program with a limit of 256.
-    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
-    if soft != resource.RLIM_INFINITY and soft < 4096:
-        resource.setrlimit(resource.RLIMIT_NOFILE, (4096 if hard == resource.RLIM_INFINITY else min(4096, hard), hard))
-    checks = (pieces, many_readers, time_limit, cancelled, file_limit, errors, closes, outlives_its_client, tenants)
+    allow_open_files(4096)
+    checks = (
+        pieces,
+        many_readers,
+        time_limit,
+        cancelled,
+        file_limit,
+        many_files,
+        errors,
+        closes,
+        outlives_its_client,
+        tenants,
+    )
     for check in (*checks, limit):
         started = time.monotonic()
         check(args.library)

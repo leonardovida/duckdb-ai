@@ -51,6 +51,9 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace duckdb {
 namespace duckdb_ai {
@@ -552,27 +555,37 @@ CURLSH *SharedCurlHandle() {
 }
 
 struct CurlEasyHandle {
-	CurlEasyHandle() {
+	~CurlEasyHandle() {
+		Close();
+	}
+
+	CURL *Get() {
+		if (handle) {
+			curl_easy_reset(handle);
+			return handle;
+		}
 		EnsureCurlGlobalInit();
 		handle = curl_easy_init();
 		if (!handle) {
 			throw IOException("Could not initialize libcurl for AI request");
 		}
+		return handle;
 	}
 
-	~CurlEasyHandle() {
+	void Close() {
 		if (handle) {
 			curl_easy_cleanup(handle);
+			handle = nullptr;
 		}
 	}
 
-	CURL *handle;
+private:
+	CURL *handle = nullptr;
 };
 
-CURL *ThreadLocalCurlHandle() {
+CurlEasyHandle &ThreadLocalCurl() {
 	thread_local CurlEasyHandle handle;
-	curl_easy_reset(handle.handle);
-	return handle.handle;
+	return handle;
 }
 
 //! The environment variable that names the file with the certificate authorities to trust.
@@ -1748,29 +1761,56 @@ std::string TruncateErrorBody(std::string body) {
 	return body.substr(0, cut) + "... (" + std::to_string(body.size() - cut) + " more bytes)";
 }
 
+//! What keeps this process from opening a connection. curl reports both as a wrong argument or as a server that it
+//! cannot reach.
+enum class FileLimit : uint8_t {
+	NONE,
+	//! The process can open no more files.
+	PROCESS,
+	//! The process can, but libcurl cannot use a connection with such a high number. Before version 8.11, it waits with
+	//! select() on macOS.
+	CURL
+};
+
+FileLimit ReachedFileLimit() {
+#ifndef _WIN32
+	int files[2];
+	if (pipe(files) != 0) {
+		return errno == EMFILE || errno == ENFILE ? FileLimit::PROCESS : FileLimit::NONE;
+	}
+	// The end of the text can be read at once.
+	close(files[1]);
+	auto readable = 1;
+	if (files[0] >= FD_SETSIZE) {
+		curl_waitfd connection {files[0], CURL_WAIT_POLLIN, 0};
+		auto multi = curl_multi_init();
+		readable = 0;
+		curl_multi_wait(multi, &connection, 1, 0, &readable);
+		curl_multi_cleanup(multi);
+	}
+	close(files[0]);
+	return readable == 0 ? FileLimit::CURL : FileLimit::NONE;
+#else
+	return FileLimit::NONE;
+#endif
+}
+
 class TransportException : public IOException {
 public:
-	TransportException(CURLcode code_p, long proxy_status_p, bool at_file_limit_p, const std::string &message)
-	    : IOException(message), code(code_p), proxy_status(proxy_status_p), at_file_limit(at_file_limit_p) {
+	TransportException(CURLcode code_p, long proxy_status_p, FileLimit file_limit_p, const std::string &message)
+	    : IOException(message), code(code_p), proxy_status(proxy_status_p), file_limit(file_limit_p) {
 	}
 
 	bool IsTemporary() const {
-		return at_file_limit || (proxy_status == 0 ? IsDroppedConnection(code) : IsRetryableHttpStatus(proxy_status));
+		return file_limit != FileLimit::NONE ||
+		       (proxy_status == 0 ? IsDroppedConnection(code) : IsRetryableHttpStatus(proxy_status));
 	}
 
 	CURLcode code;
 	//! The HTTP status of a proxy that refused to connect to the server, or 0.
 	long proxy_status;
-	//! Whether this process could not open another file or connection.
-	bool at_file_limit;
+	FileLimit file_limit;
 };
-
-//! Returns whether this process has reached its limit of open files. curl reports that as a server it cannot reach.
-bool AtFileLimit() {
-	errno = 0;
-	std::ifstream file("/dev/null");
-	return !file.is_open() && (errno == EMFILE || errno == ENFILE);
-}
 
 //! curl reports a refusing proxy as a failed read, and says what is wrong with a certificate only in its error buffer.
 std::string TransportError(CURLcode code, long proxy_status, const std::string &detail) {
@@ -1803,7 +1843,7 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 	}
 	int64_t total_elapsed_ms = 0;
 	for (long attempt = 0; attempt <= retry_count; attempt++) {
-		auto curl = ThreadLocalCurlHandle();
+		auto curl = ThreadLocalCurl().Get();
 		ResponseWriteState response(MaxHttpResponseBytes());
 		response.on_data = on_data ? &on_data : nullptr;
 		CurlHeaderCapture header_capture;
@@ -1905,9 +1945,14 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 			if (proxy_status >= 200 && proxy_status < 300) {
 				proxy_status = 0;
 			}
-			auto at_file_limit = proxy_status == 0 && AtFileLimit();
-			auto reason = at_file_limit ? "too many open files" : TransportError(result, proxy_status, error_detail);
-			throw TransportException(result, proxy_status, at_file_limit,
+			auto file_limit = proxy_status == 0 ? ReachedFileLimit() : FileLimit::NONE;
+			if (file_limit == FileLimit::CURL) {
+				// The handle keeps files with high numbers open.
+				ThreadLocalCurl().Close();
+			}
+			auto reason = file_limit == FileLimit::NONE ? TransportError(result, proxy_status, error_detail)
+			                                            : "too many open files";
+			throw TransportException(result, proxy_status, file_limit,
 			                         "AI provider request failed: " + reason + " (" + UrlOrigin(url) + ")");
 		}
 		if (throw_http_errors && (status < 200 || status >= 300)) {
@@ -2115,9 +2160,15 @@ std::string TransportHint(const ProviderConfig &config, const CompletionOptions 
                           const TransportException &error) {
 	auto code = error.code;
 	auto proxy = ProxyVariable(url);
-	if (error.at_file_limit) {
+	if (error.file_limit == FileLimit::PROCESS) {
 		return "\nThis process has reached its limit of open files. Raise it before you start DuckDB, for example "
 		       "with \"ulimit -n 4096\", or run fewer requests at the same time.";
+	}
+	if (error.file_limit == FileLimit::CURL) {
+		return "\nThe libcurl " + std::string(curl_version_info(CURLVERSION_NOW)->version) +
+		       " of this build cannot use a connection while the process has " + std::to_string(FD_SETSIZE) +
+		       " open files. Run fewer requests at the same time, or use a build with libcurl 8.11 or later, such as "
+		       "the published extension.";
 	}
 	if (error.proxy_status == 407) {
 		return "\nThe proxy in " + proxy + " needs a user name and a password.";
@@ -2608,7 +2659,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 					limits->Finish(0);
 				}
 				if (transport) {
-					throw TransportException(transport->code, transport->proxy_status, transport->at_file_limit,
+					throw TransportException(transport->code, transport->proxy_status, transport->file_limit,
 					                         ErrorMessage(ex) + TransportHint(config, options, url, *transport));
 				}
 				throw;

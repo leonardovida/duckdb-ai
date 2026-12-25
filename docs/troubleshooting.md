@@ -41,6 +41,7 @@ WHERE family = 'completion';
 | `requires a base URL` | The provider has no fixed address | Pass `base_url := 'http://localhost:8000/v1'` or set the variable in the message. |
 | `Could not connect to server` or `Couldn't connect to server` | Nothing answers at the URL in the message | For Ollama, start it and run `ollama pull llama3.2`. Otherwise check `base_url`. |
 | `too many open files` | The process reached its limit of open files. On macOS this is often 256, and each request uses up to 3. | Raise the limit before you start DuckDB, for example with `ulimit -n 4096`, or lower `max_concurrent_requests`. |
+| `cannot use a connection while the process has 1024 open files` | libcurl before version 8.11 has this limit on macOS, whatever `ulimit -n` says. A build from source uses Apple's libcurl, which can be older. | Use the published extension, or run fewer requests at the same time. |
 | `the proxy returned HTTP` | The proxy of your network refused the connection | Ask whoever manages it to allow the host. See [proxy and TLS](best-practices.md#corporate-proxy-and-tls). |
 | `certificate` | This machine does not trust the server's certificate, often because a proxy inspects traffic | Set `SSL_CERT_FILE` to a PEM file with the certificate authority. See [proxy and TLS](best-practices.md#corporate-proxy-and-tls). |
 | `did not return JSON`, `returned an empty reply` or `It redirects to` | The URL leads to a web page or another address, not to the API | Check `base_url`: the scheme (`https`), the host and the path (often `/v1`). |
