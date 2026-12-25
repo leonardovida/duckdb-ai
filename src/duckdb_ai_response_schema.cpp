@@ -4,6 +4,7 @@
 #include "duckdb_ai_yyjson.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/string_util.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -99,41 +100,16 @@ std::string MutableJson(yyjson_mut_val *value) {
 
 class SchemaAdapter {
 public:
-	SchemaAdapter(const SchemaRules &rules, yyjson_mut_doc *doc) : rules(rules), doc(doc) {
+	SchemaAdapter(const SchemaRules &rules, yyjson_mut_doc *doc)
+	    : rules(rules), doc(doc), root(duckdb_yyjson::yyjson_mut_doc_get_root(doc)) {
 	}
 
-	//! Schemas that apply to the same object decide together which properties it has. None of them can forbid the
-	//! properties of the others, so they are not closable.
-	void Adapt(yyjson_mut_val *schema, bool closable) {
-		if (!duckdb_yyjson::yyjson_mut_is_obj(schema)) {
-			// "true" stands for any value.
-			strict = false;
-			return;
+	void Adapt() {
+		FindReferences(root, true);
+		for (idx_t i = 0; i < combined.size(); i++) {
+			FindReferences(combined[i], false);
 		}
-		UseAnyOf(schema);
-		auto lists_properties = Has(schema, "properties");
-		if (rules.closed_objects && closable && lists_properties && !Has(schema, "additionalProperties") &&
-		    !HasAny(schema, {"allOf", "anyOf", "oneOf", "$ref", "if", "not", "dependentSchemas", "dependencies",
-		                     "patternProperties", "unevaluatedProperties"})) {
-			duckdb_yyjson::yyjson_mut_obj_add_false(doc, schema, "additionalProperties");
-			changed = true;
-		}
-		DescribeLimits(schema);
-		strict = strict && AllowsStrict(schema);
-
-		for (auto keyword : {"properties", "patternProperties", "$defs", "definitions"}) {
-			AdaptMembers(Get(schema, keyword), true);
-		}
-		for (auto keyword : {"items", "additionalItems", "additionalProperties"}) {
-			auto child = Get(schema, keyword);
-			if (duckdb_yyjson::yyjson_mut_is_obj(child)) {
-				Adapt(child, true);
-			}
-		}
-		AdaptElements(Get(schema, "items"), true);
-		AdaptElements(Get(schema, "prefixItems"), true);
-		AdaptElements(Get(schema, "anyOf"), closable && !lists_properties);
-		AdaptElements(Get(schema, "allOf"), false);
+		Adapt(root, true);
 	}
 
 	bool changed = false;
@@ -152,15 +128,103 @@ private:
 		return std::any_of(keywords.begin(), keywords.end(), [&](const char *keyword) { return Has(schema, keyword); });
 	}
 
+	//! Whether one keyword alone decides which properties an object has.
+	static bool HasOnePart(yyjson_mut_val *schema) {
+		if (HasAny(schema, {"if", "not", "dependentSchemas", "dependencies", "unevaluatedProperties"})) {
+			return false;
+		}
+		auto parts = duckdb_yyjson::yyjson_mut_arr_size(Get(schema, "allOf"));
+		for (auto keyword : {"properties", "patternProperties", "anyOf", "oneOf", "$ref"}) {
+			parts += Has(schema, keyword);
+		}
+		return parts <= 1;
+	}
+
+	//! Calls visit(child, closable) for the schemas in a schema. The parts that apply to the same object decide
+	//! together which properties it has. None of them can forbid the properties of the others, so they are not
+	//! closable.
+	template <class VISIT>
+	static void VisitSchemas(yyjson_mut_val *schema, bool closable, const VISIT &visit) {
+		yyjson_mut_val *key;
+		yyjson_mut_val *child;
+		size_t index, count;
+		for (auto keyword : {"properties", "patternProperties", "$defs", "definitions"}) {
+			yyjson_mut_obj_foreach(Get(schema, keyword), index, count, key, child) {
+				visit(child, true);
+			}
+		}
+		yyjson_mut_obj_foreach(Get(schema, "dependentSchemas"), index, count, key, child) {
+			visit(child, false);
+		}
+		auto visit_all = [&](const char *keyword, bool child_closable) {
+			auto children = Get(schema, keyword);
+			if (duckdb_yyjson::yyjson_mut_is_obj(children)) {
+				visit(children, child_closable);
+			}
+			yyjson_mut_arr_foreach(children, index, count, child) {
+				visit(child, child_closable);
+			}
+		};
+		for (auto keyword : {"items", "additionalItems", "additionalProperties", "prefixItems"}) {
+			visit_all(keyword, true);
+		}
+		closable = closable && HasOnePart(schema);
+		for (auto keyword : {"anyOf", "oneOf", "allOf", "then", "else"}) {
+			visit_all(keyword, closable);
+		}
+	}
+
+	//! A reference can combine an object with other schemas, and its path can name a keyword that UseAnyOf replaces.
+	void FindReferences(yyjson_mut_val *schema, bool closable) {
+		auto reference = Get(schema, "$ref");
+		if (duckdb_yyjson::yyjson_mut_is_str(reference)) {
+			auto path = StringUtil::URLDecode(duckdb_yyjson::yyjson_mut_get_str(reference));
+			if (StringUtil::Contains(path, "/oneOf/") || StringUtil::Contains(path, "/allOf/")) {
+				keep_keywords = true;
+			}
+			if (StartsWith(path, "#") && !(closable && HasOnePart(schema))) {
+				auto target = duckdb_yyjson::yyjson_mut_ptr_getn(root, path.data() + 1, path.size() - 1);
+				if (target && !IsCombined(target)) {
+					combined.push_back(target);
+				}
+			}
+		}
+		VisitSchemas(schema, closable,
+		             [&](yyjson_mut_val *child, bool child_closable) { FindReferences(child, child_closable); });
+	}
+
+	bool IsCombined(yyjson_mut_val *schema) const {
+		return std::find(combined.begin(), combined.end(), schema) != combined.end();
+	}
+
+	void Adapt(yyjson_mut_val *schema, bool closable) {
+		if (!duckdb_yyjson::yyjson_mut_is_obj(schema)) {
+			// "true" stands for any value.
+			strict = false;
+			return;
+		}
+		UseAnyOf(schema);
+		closable = closable && !IsCombined(schema);
+		if (rules.closed_objects && closable && HasOnePart(schema) && Has(schema, "properties") &&
+		    !Has(schema, "additionalProperties")) {
+			duckdb_yyjson::yyjson_mut_obj_add_false(doc, schema, "additionalProperties");
+			changed = true;
+		}
+		DescribeLimits(schema);
+		strict = strict && AllowsStrict(schema);
+		VisitSchemas(schema, closable,
+		             [&](yyjson_mut_val *child, bool child_closable) { Adapt(child, child_closable); });
+	}
+
 	//! Providers accept anyOf, but often no oneOf, allOf, or other keywords next to a reference.
 	void UseAnyOf(yyjson_mut_val *schema) {
 		if (Has(schema, "anyOf")) {
 			return;
 		}
-		if (Has(schema, "oneOf")) {
+		if (Has(schema, "oneOf") && !keep_keywords) {
 			// A reply that matches one schema also matches any. Only the validation here sees the difference.
 			duckdb_yyjson::yyjson_mut_obj_rename_key(doc, schema, "oneOf", "anyOf");
-		} else if (duckdb_yyjson::yyjson_mut_arr_size(Get(schema, "allOf")) == 1) {
+		} else if (duckdb_yyjson::yyjson_mut_arr_size(Get(schema, "allOf")) == 1 && !keep_keywords) {
 			duckdb_yyjson::yyjson_mut_obj_rename_key(doc, schema, "allOf", "anyOf");
 		} else if (Has(schema, "$ref") && duckdb_yyjson::yyjson_mut_obj_size(schema) > 1 &&
 		           !HasAny(schema, {"$defs", "definitions"})) {
@@ -173,23 +237,6 @@ private:
 			return;
 		}
 		changed = true;
-	}
-
-	void AdaptMembers(yyjson_mut_val *schemas, bool closable) {
-		yyjson_mut_val *key;
-		yyjson_mut_val *schema;
-		size_t index, count;
-		yyjson_mut_obj_foreach(schemas, index, count, key, schema) {
-			Adapt(schema, closable);
-		}
-	}
-
-	void AdaptElements(yyjson_mut_val *schemas, bool closable) {
-		yyjson_mut_val *schema;
-		size_t index, count;
-		yyjson_mut_arr_foreach(schemas, index, count, schema) {
-			Adapt(schema, closable);
-		}
 	}
 
 	void DescribeLimits(yyjson_mut_val *schema) {
@@ -274,6 +321,10 @@ private:
 
 	const SchemaRules &rules;
 	yyjson_mut_doc *doc;
+	yyjson_mut_val *root;
+	//! Schemas that a reference combines with others.
+	std::vector<yyjson_mut_val *> combined;
+	bool keep_keywords = false;
 };
 
 } // namespace
@@ -295,7 +346,7 @@ ProviderSchema SchemaForProvider(const std::string &provider, const std::string 
 	}
 	auto root = duckdb_yyjson::yyjson_mut_doc_get_root(doc.get());
 	SchemaAdapter adapter(rules, doc.get());
-	adapter.Adapt(root, true);
+	adapter.Adapt();
 	if (adapter.changed) {
 		result.json = MutableJson(root);
 	}

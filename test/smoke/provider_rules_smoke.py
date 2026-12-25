@@ -126,6 +126,24 @@ def check_schemas(mock, run):
     # A gateway passes the schema on to Claude.
     body = ask("openrouter", json_call(record), model="anthropic/claude-sonnet-5-6")[1]
     assert "maxItems" not in json.dumps(body["response_format"]).replace("maxItems: 3", ""), body
+    # An object that a reference combines with other schemas has to allow their properties.
+    base = {"type": "object", "properties": {"a": {"const": "x"}}, "required": ["a"]}
+    named = {"properties": {"name": {"type": "string"}}, "required": ["name"]}
+    definitions = {"base": base, "link": {"$ref": "#/$defs/base"}, "alone": base}
+    for combine in ({"allOf": [{"$ref": "#/$defs/link"}, named]}, {"$ref": "#/$defs/link", **named}):
+        extended = {
+            "type": "object",
+            "properties": {"b": combine, "c": {"$ref": "#/$defs/alone"}},
+            "$defs": definitions,
+        }
+        body = ask("openai", json_call(extended), {"b": {"a": "x", "name": "Ada"}})[1]["response_format"]["json_schema"]
+        assert body["schema"]["$defs"] == {**definitions, "alone": {**base, "additionalProperties": False}}, body
+        assert body["strict"] is False, body
+    # A reference into "oneOf" still finds its target.
+    options = {"oneOf": [{"type": "integer"}, {"type": "string"}]}
+    inner = {"type": "object", "properties": {"n": {"$ref": "#/$defs/id/oneOf/0"}}, "$defs": {"id": options}}
+    body = ask("openai", json_call(inner), {"n": 1})[1]["response_format"]["json_schema"]
+    assert body["schema"]["$defs"]["id"] == options and body["strict"] is False, body
     # Free-form objects stay as they are: closing them would only allow an empty object.
     free = {"type": "object", "properties": {"any": {"type": "object"}}, "required": ["any"]}
     body = ask("openai", json_call(free), {"any": {"a": 1}})[1]["response_format"]["json_schema"]
