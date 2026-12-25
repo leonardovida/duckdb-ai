@@ -2187,17 +2187,48 @@ struct SecretResolutionCacheEntry {
 	duckdb_ai::CompletionOptions resolved_options;
 };
 
-struct ProviderExecutorState : public ObjectCacheEntry {
+//! How many requests a call may send at the same time.
+struct ProviderWorkerLimit {
+	//! The calling thread and its helpers. 0 means the default.
+	idx_t workers = 0;
+	//! Set when all requests are for one tenant with a limit of its own.
+	std::string tenant;
+	idx_t tenant_requests = 0;
+};
+
+//! The tasks of one RunProviderTasks call. It lives on the stack of the calling thread, which waits for running tasks.
+struct ProviderTaskSet {
+	ProviderTaskSet(const std::function<void(idx_t)> &task, idx_t task_count, const ProviderWorkerLimit &limit)
+	    : task(task), task_count(task_count), limit(limit) {
+	}
+
+	bool HasTasks() const {
+		return !error && next_task < task_count;
+	}
+
+	const std::function<void(idx_t)> &task;
+	const idx_t task_count;
+	const ProviderWorkerLimit &limit;
+	idx_t next_task = 0;
+	idx_t running = 0;
+	//! Pool workers that run a task of this set.
+	idx_t helpers = 0;
+	std::exception_ptr error;
+	std::condition_variable done;
+};
+
+//! Threads that send provider requests for the threads that run a query. Queries take turns: a worker runs one task and
+//! then picks one of the next query, so a long job does not hold up a short one.
+class ProviderExecutorState : public ObjectCacheEntry {
+public:
 	~ProviderExecutorState() override {
 		{
 			std::lock_guard<std::mutex> lock(mutex);
 			shutdown = true;
 		}
-		cv.notify_all();
+		work_available.notify_all();
 		for (auto &worker : workers) {
-			if (worker.joinable()) {
-				worker.join();
-			}
+			worker.join();
 		}
 	}
 
@@ -2213,38 +2244,148 @@ struct ProviderExecutorState : public ObjectCacheEntry {
 		return optional_idx {};
 	}
 
-	void EnsureWorkers(idx_t requested_workers) {
-		std::lock_guard<std::mutex> lock(mutex);
-		while (workers.size() < requested_workers) {
-			workers.emplace_back([this]() {
-				while (true) {
-					std::function<void()> task;
-					{
-						std::unique_lock<std::mutex> lock {mutex};
-						cv.wait(lock, [&]() { return shutdown || !this->queue.empty(); });
-						if (shutdown && this->queue.empty()) {
-							return;
-						}
-						task = std::move(this->queue.front());
-						this->queue.pop_front();
-					}
-					task();
-				}
-			});
+	//! Runs the tasks on the calling thread and on free workers. Returns when all of them ended. The calling thread
+	//! never waits for a task that has not started, so a task can call Run() too.
+	void Run(ProviderTaskSet &set, const void *query_id) {
+		std::unique_lock<std::mutex> lock(mutex);
+		auto query = std::find_if(queries.begin(), queries.end(),
+		                          [&](const QueryTasks &entry) { return entry.query_id == query_id; });
+		if (query == queries.end()) {
+			query = queries.emplace(queries.end());
+			query->query_id = query_id;
+		}
+		query->sets.push_back(&set);
+		AddWorkers();
+		work_available.notify_one();
+		while (set.HasTasks()) {
+			RunTask(set, lock);
+		}
+		set.done.wait(lock, [&]() { return set.running == 0; });
+		query->sets.remove(&set);
+		if (query->sets.empty()) {
+			queries.erase(query);
 		}
 	}
 
-	void Submit(std::function<void()> task) {
-		{
-			std::lock_guard<std::mutex> lock(mutex);
-			queue.push_back(std::move(task));
+private:
+	struct QueryTasks {
+		//! One query keeps the number of workers of its largest set, however many DuckDB threads run it.
+		idx_t MaxHelpers() const {
+			idx_t result = 0;
+			for (auto set : sets) {
+				result = MaxValue(result, set->limit.workers - 1);
+			}
+			return result;
 		}
-		cv.notify_one();
+
+		const void *query_id = nullptr;
+		std::list<ProviderTaskSet *> sets;
+		idx_t helpers = 0;
+	};
+
+	//! The next query whose turn it is, with the set to help, or queries.end().
+	std::list<QueryTasks>::iterator NextQuery(ProviderTaskSet *&next_set) {
+		for (auto query = queries.begin(); query != queries.end(); ++query) {
+			if (query->helpers >= query->MaxHelpers()) {
+				continue;
+			}
+			for (auto set : query->sets) {
+				if (set->HasTasks() && set->helpers < set->limit.workers - 1 && TenantHasSlot(*set)) {
+					next_set = set;
+					return query;
+				}
+			}
+		}
+		return queries.end();
+	}
+
+	//! A worker that takes a task over the limit of its tenant only waits, while other tenants could use it.
+	bool TenantHasSlot(const ProviderTaskSet &set) const {
+		if (!set.limit.tenant_requests) {
+			return true;
+		}
+		auto entry = tenant_tasks.find(set.limit.tenant);
+		return entry == tenant_tasks.end() || entry->second < set.limit.tenant_requests;
+	}
+
+	void Work() {
+		std::unique_lock<std::mutex> lock(mutex);
+		while (true) {
+			ProviderTaskSet *set = nullptr;
+			auto query = queries.end();
+			work_available.wait(lock, [&]() {
+				query = NextQuery(set);
+				return shutdown || query != queries.end();
+			});
+			if (query == queries.end()) {
+				return;
+			}
+			queries.splice(queries.end(), queries, query);
+			query->helpers++;
+			set->helpers++;
+			ProviderTaskSet *more = nullptr;
+			if (NextQuery(more) != queries.end()) {
+				work_available.notify_one();
+			}
+			RunTask(*set, lock);
+			// The caller of Run() needs the lock to continue, so the set and the query still exist.
+			set->helpers--;
+			query->helpers--;
+		}
+	}
+
+	void RunTask(ProviderTaskSet &set, std::unique_lock<std::mutex> &lock) {
+		auto task_index = set.next_task++;
+		set.running++;
+		if (set.limit.tenant_requests) {
+			tenant_tasks[set.limit.tenant]++;
+		}
+		lock.unlock();
+		std::exception_ptr error;
+		try {
+			set.task(task_index);
+		} catch (...) {
+			error = std::current_exception();
+		}
+		lock.lock();
+		set.running--;
+		if (error && !set.error) {
+			set.error = error;
+		}
+		if (set.limit.tenant_requests) {
+			auto entry = tenant_tasks.find(set.limit.tenant);
+			if (--entry->second == 0) {
+				tenant_tasks.erase(entry);
+			}
+			work_available.notify_one();
+		}
+		if (set.running == 0) {
+			set.done.notify_one();
+		}
+	}
+
+	//! Enough workers for every running query, up to the maximum.
+	void AddWorkers() {
+		idx_t needed = 0;
+		for (auto &query : queries) {
+			needed += query.MaxHelpers();
+		}
+		needed = MinValue<idx_t>(needed, MAX_PROVIDER_CHUNK_WORKERS);
+		try {
+			while (workers.size() < needed) {
+				workers.emplace_back([this]() { Work(); });
+			}
+		} catch (std::exception &) {
+			// The system has no thread left. The workers that exist and the calling threads do the work.
+			return;
+		}
 	}
 
 	std::mutex mutex;
-	std::condition_variable cv;
-	std::deque<std::function<void()>> queue;
+	std::condition_variable work_available;
+	//! In the order of their turns.
+	std::list<QueryTasks> queries;
+	std::unordered_map<std::string, idx_t> tenant_tasks;
 	std::vector<std::thread> workers;
 	bool shutdown = false;
 };
@@ -2343,104 +2484,65 @@ void ApplyAiProviderSecretCached(ClientContext &context, duckdb_ai::CompletionOp
 	cache.push_back(std::move(entry));
 }
 
-idx_t ProviderWorkerCount(idx_t task_count, idx_t cap) {
-	if (cap == 0) {
-		// Workers wait for the network, so the number of CPU cores does not matter.
-		cap = DEFAULT_PROVIDER_CHUNK_WORKERS;
+//! The limit for tasks that all use these options.
+ProviderWorkerLimit WorkerLimit(const duckdb_ai::CompletionOptions &options) {
+	ProviderWorkerLimit limit;
+	limit.workers = NumericCast<idx_t>(MaxValue<int64_t>(0, duckdb_ai::EffectiveMaxConcurrentRequests(options)));
+	if (!options.tenant.empty() && options.has_tenant_max_concurrent_requests &&
+	    options.tenant_max_concurrent_requests > 0) {
+		// Rows over the limit would wait on workers that other tenants could use.
+		limit.tenant = options.tenant;
+		limit.tenant_requests = NumericCast<idx_t>(options.tenant_max_concurrent_requests);
 	}
-	return std::min<idx_t>(task_count, std::min<idx_t>(cap, MAX_PROVIDER_CHUNK_WORKERS));
+	return limit;
 }
 
 template <class JOB>
-idx_t ProviderWorkerCount(const std::vector<JOB> &jobs) {
-	if (jobs.size() <= 1) {
-		return 1;
-	}
-	idx_t cap = 0;
-	auto &first = jobs.front().options;
-	auto one_tenant =
-	    std::all_of(jobs.begin(), jobs.end(), [&](const JOB &job) { return job.options.tenant == first.tenant; });
-	if (one_tenant && !first.tenant.empty() && first.has_tenant_max_concurrent_requests &&
-	    first.tenant_max_concurrent_requests > 0) {
-		// Rows over the limit would wait on workers that other tenants could use.
-		cap = NumericCast<idx_t>(first.tenant_max_concurrent_requests);
-	}
+ProviderWorkerLimit WorkerLimit(const std::vector<JOB> &jobs) {
+	auto limit = WorkerLimit(jobs.front().options);
 	for (auto &job : jobs) {
-		auto limit = duckdb_ai::EffectiveMaxConcurrentRequests(job.options);
-		if (limit > 0) {
-			cap = cap == 0 ? NumericCast<idx_t>(limit) : MinValue<idx_t>(cap, NumericCast<idx_t>(limit));
+		auto workers = NumericCast<idx_t>(MaxValue<int64_t>(0, duckdb_ai::EffectiveMaxConcurrentRequests(job.options)));
+		if (workers > 0) {
+			limit.workers = limit.workers == 0 ? workers : MinValue(limit.workers, workers);
+		}
+		if (job.options.tenant != limit.tenant) {
+			// Rows of several tenants share the workers.
+			limit.tenant.clear();
+			limit.tenant_requests = 0;
 		}
 	}
-	return ProviderWorkerCount(jobs.size(), cap);
+	return limit;
 }
 
-//! Runs task(0..task_count) on the provider executor, whose long-lived threads keep their curl handles. The calling
-//! thread also takes tasks and only waits for tasks that are running, so a nested call never waits on queued workers.
+//! Runs task(0..task_count) on this thread and on the provider executor, whose long-lived threads keep their curl
+//! handles.
 void RunProviderTasks(const duckdb_ai::CompletionOptions &options, idx_t task_count,
-                      const std::function<void(idx_t)> &task, idx_t worker_limit = 0) {
-	auto cap = worker_limit ? worker_limit : NumericCast<idx_t>(duckdb_ai::EffectiveMaxConcurrentRequests(options));
-	auto worker_count = ProviderWorkerCount(task_count, cap);
-	if (worker_count <= 1) {
+                      const std::function<void(idx_t)> &task, ProviderWorkerLimit limit) {
+	if (limit.workers == 0) {
+		// Workers wait for the network, so the number of CPU cores does not matter.
+		limit.workers = limit.tenant_requests ? limit.tenant_requests : DEFAULT_PROVIDER_CHUNK_WORKERS;
+	}
+	if (limit.tenant_requests) {
+		limit.workers = MinValue(limit.workers, limit.tenant_requests);
+	}
+	limit.workers = MinValue(task_count, MinValue(limit.workers, MAX_PROVIDER_CHUNK_WORKERS));
+	if (limit.workers <= 1) {
 		for (idx_t i = 0; i < task_count; i++) {
 			task(i);
 		}
 		return;
 	}
+	ProviderTaskSet set(task, task_count, limit);
+	auto query_id = options.client_context ? duckdb_ai::QueryIdentity(*options.client_context) : &set;
+	ProviderExecutor(options).Run(set, query_id);
+	if (set.error) {
+		std::rethrow_exception(set.error);
+	}
+}
 
-	struct TaskState {
-		std::mutex mutex;
-		std::condition_variable cv;
-		idx_t next_task = 0;
-		idx_t running = 0;
-		std::exception_ptr error;
-	};
-	auto state = std::make_shared<TaskState>();
-	// Queued workers can start after this function returns; they then find no task left and never touch task.
-	auto task_ptr = &task;
-	auto take_tasks = [state, task_count, task_ptr]() {
-		while (true) {
-			idx_t task_index;
-			{
-				std::lock_guard<std::mutex> lock(state->mutex);
-				if (state->error || state->next_task >= task_count) {
-					return;
-				}
-				task_index = state->next_task++;
-				state->running++;
-			}
-			std::exception_ptr error;
-			try {
-				(*task_ptr)(task_index);
-			} catch (...) {
-				error = std::current_exception();
-			}
-			{
-				std::lock_guard<std::mutex> lock(state->mutex);
-				state->running--;
-				if (error && !state->error) {
-					state->error = error;
-				}
-			}
-			state->cv.notify_all();
-		}
-	};
-	auto &executor = ProviderExecutor(options);
-	executor.EnsureWorkers(worker_count - 1);
-	try {
-		for (idx_t worker = 1; worker < worker_count; worker++) {
-			executor.Submit(take_tasks);
-		}
-	} catch (...) {
-		// A partial submission must also drain running callbacks before their captured data goes out of scope.
-		std::lock_guard<std::mutex> lock(state->mutex);
-		state->error = std::current_exception();
-	}
-	take_tasks();
-	std::unique_lock<std::mutex> lock(state->mutex);
-	state->cv.wait(lock, [&]() { return state->running == 0; });
-	if (state->error) {
-		std::rethrow_exception(state->error);
-	}
+void RunProviderTasks(const duckdb_ai::CompletionOptions &options, idx_t task_count,
+                      const std::function<void(idx_t)> &task) {
+	RunProviderTasks(options, task_count, task, WorkerLimit(options));
 }
 
 duckdb_ai::TaskRunner ProviderTaskRunner(const duckdb_ai::CompletionOptions &options) {
@@ -2479,7 +2581,7 @@ void RunProviderJobs(std::vector<JOB> &jobs, CALLBACK callback) {
 			stop.store(true);
 		}
 	};
-	RunProviderTasks(jobs.front().options, jobs.size(), run_one, ProviderWorkerCount(jobs));
+	RunProviderTasks(jobs.front().options, jobs.size(), run_one, WorkerLimit(jobs));
 }
 
 bool ReadRuntimeOptions(ClientContext &context, const duckdb_ai::CompletionOptions &base_options, bool has_model_arg,
@@ -3832,7 +3934,7 @@ void AiEmbedFunction(DataChunk &args, ExpressionState &state, Vector &output) {
 	if (groups.size() == 1) {
 		embed_group(0);
 	} else if (!groups.empty()) {
-		RunProviderTasks(jobs.front().options, groups.size(), embed_group, ProviderWorkerCount(jobs));
+		RunProviderTasks(jobs.front().options, groups.size(), embed_group, WorkerLimit(jobs));
 	}
 
 	// Copy each embedding straight into the child vector; boxing every element in a Value is slow at 1000+ dimensions.
@@ -11864,7 +11966,19 @@ namespace {
 
 //! One worker per open stream, separate from the workers that rows share: a stream keeps its thread until the answer is
 //! complete.
-struct ChatStreamExecutorState : public ProviderExecutorState {
+class ChatStreamExecutorState : public ObjectCacheEntry {
+public:
+	~ChatStreamExecutorState() override {
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			shutdown = true;
+		}
+		cv.notify_all();
+		for (auto &worker : workers) {
+			worker.join();
+		}
+	}
+
 	static std::string ObjectType() {
 		return "duckdb_ai_chat_stream_executor";
 	}
@@ -11873,26 +11987,55 @@ struct ChatStreamExecutorState : public ProviderExecutorState {
 		return ObjectType();
 	}
 
-	std::atomic<idx_t> streams {0};
+	optional_idx GetEstimatedCacheMemory() const override {
+		return optional_idx {};
+	}
+
+	void Start(std::function<void()> stream) {
+		{
+			std::lock_guard<std::mutex> lock(mutex);
+			if (workers.size() < streams + 1) {
+				workers.emplace_back([this]() { Work(); });
+			}
+			queue.push_back(std::move(stream));
+			streams++;
+		}
+		cv.notify_one();
+	}
+
+private:
+	void Work() {
+		std::unique_lock<std::mutex> lock(mutex);
+		while (true) {
+			cv.wait(lock, [&]() { return shutdown || !queue.empty(); });
+			if (queue.empty()) {
+				return;
+			}
+			auto stream = std::move(queue.front());
+			queue.pop_front();
+			lock.unlock();
+			stream();
+			stream = nullptr;
+			lock.lock();
+			streams--;
+		}
+	}
+
+	std::mutex mutex;
+	std::condition_variable cv;
+	std::deque<std::function<void()>> queue;
+	std::vector<std::thread> workers;
+	//! Streams that are queued or running.
+	idx_t streams = 0;
+	bool shutdown = false;
 };
 
 } // namespace
 
 void RunChatStream(ClientContext &context, const std::function<void()> &task) {
-	auto &executor = *ObjectCache::GetObjectCache(context).GetOrCreate<ChatStreamExecutorState>(
-	    ChatStreamExecutorState::ObjectType());
-	auto run = [&executor, task]() {
-		task();
-		executor.streams--;
-	};
-	auto streams = ++executor.streams;
-	try {
-		executor.EnsureWorkers(streams);
-		executor.Submit(run);
-	} catch (...) {
-		executor.streams--;
-		throw;
-	}
+	ObjectCache::GetObjectCache(context)
+	    .GetOrCreate<ChatStreamExecutorState>(ChatStreamExecutorState::ObjectType())
+	    ->Start(task);
 }
 
 void RunTrialTasks(const CompletionOptions &options, idx_t count, const std::function<void(idx_t)> &callback) {

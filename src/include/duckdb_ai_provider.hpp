@@ -317,6 +317,9 @@ ProviderCheck CheckProvider(const CompletionOptions &options);
 //! dropped when a query ends, so call it before each one.
 void ShareQueryLimits(ClientContext &from, ClientContext &to);
 
+//! Tells the running queries apart. Connections that share the limits of a query belong to that query.
+const void *QueryIdentity(ClientContext &context);
+
 //! Snapshot non-secret environment defaults into options once for a query bind.
 void SnapshotEnvironmentOptions(CompletionOptions &options);
 //! Normalize provider aliases such as claude -> anthropic and local -> openai_compatible.

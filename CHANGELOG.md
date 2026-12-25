@@ -10,9 +10,11 @@ include SQL API changes and patch versions should preserve the SQL API.
 ### Features
 
 - `ai_model_catalog()`, `ai_model_prices()` and cost estimates include TypeSafe `jev-1.16.0`. Estimates use the standard price of $0.042 per million input tokens, not the lower introductory price that ends on December 31, 2026. [#176](https://github.com/leonardovida/duckdb-ai/pull/176)
+- Queries of one database take turns at the provider. Each query has its own workers, up to 64 in total, and a free worker or request slot goes to the query that has waited longest. A question no longer waits for the bulk job of another connection: 16 short calls next to a 400-row job took 4.7 seconds and now take 0.6. [#194](https://github.com/leonardovida/duckdb-ai/pull/194)
 
 ### Fixed
 
+- Calls without `max_concurrent_requests` no longer use up the request slots of calls that have it when a tenant is set. [#194](https://github.com/leonardovida/duckdb-ai/pull/194)
 - With `cache := true`, a query that waits for the same request as another connection no longer fails when that other query is cancelled or reaches its own deadline, budget, request limit or shorter timeout. It sends the request itself. It failed with `Interrupted!` or with the limit of the other query. [#182](https://github.com/leonardovida/duckdb-ai/pull/182)
 - Reasoning in front of an answer is also removed when the reply has only the closing tag, as in `reasoning</think>answer`. DeepSeek, Qwen, MiniMax and other models reply like that on servers without a reasoning parser. The reasoning became part of the answer, and `ai_classify()` could read its first word as the label. `[THINK]` and `<thought>` blocks are removed too. [#183](https://github.com/leonardovida/duckdb-ai/pull/183)
 - A reply that ends inside its reasoning is an error instead of an empty string. [#183](https://github.com/leonardovida/duckdb-ai/pull/183)
