@@ -111,6 +111,12 @@ def with_tenants(library):
         assert not job.done() and elapsed < 4 * ANSWER_SECONDS, elapsed
         job.result()
 
+    # The limit of the tenant also raises the number of workers over the default of 8.
+    settings = "SET GLOBAL duckdb_ai_tenant_max_concurrent_requests = 32"
+    with Database(library, settings) as db:
+        elapsed = db.seconds(ASK.format("wide", "", 32), db.connect("wide"))
+        assert elapsed < 3 * ANSWER_SECONDS and db.server.peak > 16, (elapsed, db.server.peak)
+
 
 def failures(library):
     """A failed or cancelled query leaves its workers and its place in the queue to the others."""

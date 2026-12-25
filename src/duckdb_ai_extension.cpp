@@ -2520,7 +2520,7 @@ void RunProviderTasks(const duckdb_ai::CompletionOptions &options, idx_t task_co
                       const std::function<void(idx_t)> &task, ProviderWorkerLimit limit) {
 	if (limit.workers == 0) {
 		// Workers wait for the network, so the number of CPU cores does not matter.
-		limit.workers = DEFAULT_PROVIDER_CHUNK_WORKERS;
+		limit.workers = limit.tenant_requests ? limit.tenant_requests : DEFAULT_PROVIDER_CHUNK_WORKERS;
 	}
 	if (limit.tenant_requests) {
 		limit.workers = MinValue(limit.workers, limit.tenant_requests);
