@@ -3156,17 +3156,16 @@ std::vector<std::vector<double>> ParseEmbeddingArrays(const ProviderConfig &conf
 	return embeddings;
 }
 
-//! Reads the token counts of an embedding response. An embedding only has input tokens, so a server can report one
-//! count: Ollama sends prompt_eval_count, and some gateways send only total_tokens.
+//! Reads the token counts of an embedding response. An embedding only has input tokens, so one count is enough: Ollama
+//! sends prompt_eval_count, and some gateways send only total_tokens.
 void ReadEmbeddingUsage(duckdb_yyjson::yyjson_val *root, int64_t &prompt_tokens, int64_t &total_tokens) {
 	prompt_tokens = FindYyjsonIntegerValue(root, "prompt_tokens");
 	total_tokens = FindYyjsonIntegerValue(root, "total_tokens");
-	if (prompt_tokens < 0) {
-		auto evaluated = YyjsonIntegerOrMissing(root, "prompt_eval_count");
-		prompt_tokens = evaluated < 0 ? total_tokens : evaluated;
+	if (prompt_tokens < 0 && total_tokens < 0) {
+		total_tokens = YyjsonIntegerOrMissing(root, "prompt_eval_count");
 	}
-	if (total_tokens < 0) {
-		total_tokens = prompt_tokens;
+	if (prompt_tokens < 0) {
+		prompt_tokens = total_tokens;
 	}
 }
 

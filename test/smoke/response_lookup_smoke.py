@@ -207,7 +207,8 @@ def run(duckdb):
             )
             for usage, expected_prompt in (
                 ('"usage":{"prompt_tokens":5,"total_tokens":7}', "[3, 2]"),
-                ('"prompt_tokens":9223372036854775808,"usage":{"prompt_tokens":5,"total_tokens":7}', "[NULL, NULL]"),
+                # Embeddings have only input tokens, so the total stands in for a count that cannot be read.
+                ('"prompt_tokens":9223372036854775808,"usage":{"prompt_tokens":5,"total_tokens":7}', "[4, 3]"),
             ):
                 body = "{" + field + "," + usage + "}"
                 rows = execute(
