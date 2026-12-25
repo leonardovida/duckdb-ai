@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check LIMIT/OFFSET evaluation order with a deterministic stateful provider."""
+"""Check with a deterministic stateful provider that the model does not see the rows that OFFSET skips."""
 
 import argparse
 import json
@@ -58,14 +58,14 @@ def run(duckdb):
         return json.loads(result.stdout)
 
     try:
-        rows = execute("FROM range(10) t(i) LIMIT 1 OFFSET 1;")
-        assert rows == [{"i": 1, "response": "2"}], (rows, prompts)
-        # Do not prescribe evaluation beyond the rows needed for the result.
-        assert prompts[:2] == ["0", "1"], prompts
-        prompts.clear()
-        rows = execute("FROM (SELECT i FROM range(10) t(i) LIMIT 1 OFFSET 1) input;")
-        assert rows == [{"i": 1, "response": "1"}], (rows, prompts)
-        assert prompts == ["1"], prompts
+        for source in (
+            "FROM range(10) t(i) LIMIT 1 OFFSET 1;",
+            "FROM (SELECT i FROM range(10) t(i) LIMIT 1 OFFSET 1) input;",
+        ):
+            prompts.clear()
+            rows = execute(source)
+            assert rows == [{"i": 1, "response": "1"}], (source, rows, prompts)
+            assert prompts == ["1"], (source, prompts)
     finally:
         server.shutdown()
         server.server_close()

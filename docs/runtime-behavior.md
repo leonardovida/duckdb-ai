@@ -21,6 +21,37 @@ calls were deterministic.
 Local helper functions such as `ai_count_tokens()` and
 `ai_is_read_only_sql()` remain deterministic and do not call providers.
 
+## Rows that cost a call
+
+A model function runs once for each row that DuckDB passes to it. DuckDB
+computes the columns of a `SELECT` before it sorts and limits the rows, so the
+extension moves model calls to a later step of the query plan. This query makes
+10 calls, however many tickets there are:
+
+```sql
+SELECT ticket_id, ai_summarize(body) AS summary
+FROM tickets
+ORDER BY created_at DESC
+LIMIT 10;
+```
+
+The model sees only the rows that are left after `WHERE`, `LIMIT`, `OFFSET`,
+`DISTINCT ON`, `QUALIFY`, `USING SAMPLE` and `WHERE x IN (SELECT ...)`. This
+includes model calls in a view, a subquery or a `WITH` query. Version 0.13.1 and
+earlier do this for `WHERE`, and for `LIMIT` without `ORDER BY` and `OFFSET`.
+
+These queries need more calls than they return rows:
+
+- The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
+  `GROUP BY`. With `WHERE ai_filter(...) LIMIT 5` the model sees blocks of 2,048
+  rows until 5 of them pass.
+- A join, a `GROUP BY` or a `UNION ALL` reads the answers. Join and group the
+  input first and call the model on the result.
+- `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
+
+To set a limit that no query can pass, use
+[`max_requests_per_query`](#limit-requests-per-query).
+
 ## Prompt shape
 
 Completion functions accept one user prompt plus an optional system prompt.

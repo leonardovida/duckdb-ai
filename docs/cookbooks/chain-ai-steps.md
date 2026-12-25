@@ -34,6 +34,7 @@ These behaviors are covered by the extension's tests, so you can rely on them:
 | `CASE WHEN <condition> THEN ai_...(x) END` | Only rows where the condition is true. |
 | `WHERE <condition>` before a model function in `SELECT` | Only rows that pass the filter. |
 | `WHERE <condition> AND ai_filter(x, ...)` with conditions on columns of the same table | Only rows that pass the other conditions, in either order. |
+| `ORDER BY ... LIMIT 10`, `OFFSET`, `DISTINCT ON` or `QUALIFY` after a model function in `SELECT` | Only the rows that the query returns, from the release after 0.13.1. Earlier versions call the model for every row. |
 | Reading several fields of a call from a subquery: `SELECT r.a, r.b FROM (SELECT ai_...(x) AS r ...)` | One per row. |
 
 Avoid these patterns:
@@ -44,7 +45,8 @@ Avoid these patterns:
 | `SELECT ai_redact(x) AS clean, ai_summarize(clean)` | Binder error: an alias with side effects cannot be reused in the same `SELECT`. | Compute `clean` in a subquery or an earlier step table. |
 | `ai_summarize(coalesce(x, ''))` | The task functions, such as `ai_summarize` and `ai_classify`, still send a paid request for an empty string. `ai_complete`, `ai_extract_record`, `ai_chat` and `ai_embed` raise an error for it. | Pass NULL through. NULL inputs make no call. |
 | `ai_filter(x, ...)` in the same `WHERE` as a join, `IN (SELECT ...)`, `EXISTS` or a scalar subquery | DuckDB can filter a table before it joins it, so the model also sees rows that the join drops. | Join in a `WITH ... AS MATERIALIZED` step and call the model on its result. |
-| `... LIMIT 100 OFFSET 1000` on the outer query | `OFFSET` can still call the model for the skipped rows. | Page inside the input subquery. |
+| A join, `GROUP BY` or `UNION ALL` over a subquery that calls a model | The model sees every row of the subquery, also those that the outer query drops. | Join, group or limit the input, then call the model on the result. |
+| `WHERE ai_filter(x, ...) LIMIT 5` | The model sees rows in blocks of 2,048 until 5 of them pass. | Bound the input: `FROM (SELECT * FROM t ORDER BY id LIMIT 200)`. |
 | Rerunning a `CREATE OR REPLACE TABLE ... AS SELECT ai_...` | Every row is sent again. | Insert only rows missing from the step table, as below. |
 
 ## Combine steps before chaining them
