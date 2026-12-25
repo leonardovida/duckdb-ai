@@ -4671,8 +4671,8 @@ std::string BuildTaskSystemPrompt(AiTaskKind task, const std::string &parameter)
 		       "asks for structured data.";
 	case AiTaskKind::FILTER:
 		// Small models answer "false" to nearly every text when they are asked for "true or false", or when the
-		// question does not follow the text.
-		return "Decide whether a text meets a condition. Return only yes or no.";
+		// question does not follow the text. Without "in English", they answer a German text with "Ja".
+		return "Decide whether a text meets a condition. Return only yes or no, in English.";
 	default:
 		throw InternalException("Unknown AI task kind");
 	}
@@ -4684,7 +4684,7 @@ std::string BuildTaskUserPrompt(AiTaskKind task, const std::string &input, const
 		return "Extraction request:\n" + parameter + "\n\nText:\n" + input;
 	case AiTaskKind::FILTER:
 		return "Text:\n" + input + "\n\nCondition:\n" + parameter +
-		       "\n\nDoes the text meet the condition? Return only yes or no.";
+		       "\n\nDoes the text meet the condition? Return only yes or no, in English.";
 	default:
 		return "Text:\n" + input;
 	}
