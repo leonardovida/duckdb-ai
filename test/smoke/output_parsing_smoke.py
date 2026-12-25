@@ -198,6 +198,9 @@ def run(duckdb_path):
             ("billing: no~NL~technical: yes", "[technical]"),
             ("Billing (no - it is paid); Technical (yes)", "[technical]"),
             ("billing: no~NL~technical: no", "[]"),
+            ("billing: [ ]~NL~technical: [x]", "[technical]"),
+            ("billing: []~NL~technical: [x]", "[technical]"),
+            ("No label applies.~NL~[]", "[]"),
             ("None.", "[]"),
             ("None~NL~~NL~The text is about something else.", "[]"),
             ('["none"]', "[]"),
@@ -234,6 +237,7 @@ def run(duckdb_path):
             '{"category": "other", "warnings": []}',
             "No label applies: billing, technical",
             "- [x] billing~NL~- [ ] technical",
+            "- [ ] billing~NL~- [ ] technical",
         ):
             query(f"SELECT ai_classify_labels({reply(text)}, {labels});", error="outside the allowed label set")
         text = "billing: no, it is paid~NL~technical: yes, a crash"

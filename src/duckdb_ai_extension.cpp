@@ -4807,6 +4807,12 @@ bool ReadLabelSequence(const std::vector<std::string> &labels, const std::string
                        std::vector<std::string> &outputs) {
 	outputs.clear();
 	auto text = LowerAscii(TrimAscii(reply));
+	// An empty box says that a label does not apply: "[ ] billing".
+	for (std::string box : {"[ ]", "[]", "( )", "()"}) {
+		if (StringUtil::Contains(text, box)) {
+			return false;
+		}
+	}
 	for (size_t position = 0; position < text.size();) {
 		// The longest label wins, as "terms" is also the start of "terms and conditions".
 		size_t length = 0;
@@ -4868,8 +4874,14 @@ bool LabelsFromJson(const std::vector<std::string> &labels, const std::string &r
 		return duckdb_yyjson::yyjson_is_arr(value);
 	};
 	if (duckdb_yyjson::yyjson_is_arr(root)) {
-		// "[ ]" next to other text is a box that is not ticked.
-		return payload != "[ ]" && read(root, outputs);
+		// Next to a label, "[ ]" is a box that is not ticked.
+		auto text = LowerAscii(reply);
+		return (duckdb_yyjson::yyjson_arr_size(root) > 0 ||
+		        std::none_of(labels.begin(), labels.end(),
+		                     [&](const std::string &label) {
+			                     return StringUtil::Contains(text, LowerAscii(TrimAscii(label)));
+		                     })) &&
+		       read(root, outputs);
 	}
 	// A field such as "labels" decides alone: {"labels": ["other"], "warnings": []} has no label of the list.
 	std::vector<duckdb_yyjson::yyjson_val *> fields;
@@ -5071,7 +5083,7 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		return true;
 	}
 	// A list with a remark after some labels: "billing: the invoice is wrong", or "billing: no".
-	const std::vector<std::string> denials = {"no", "false", "0", "none", "n/a", "not applicable"};
+	const std::vector<std::string> denials = {"no", "false", "0", "none", "n/a", "not applicable", "[ ]", "[]"};
 	std::vector<std::string> named;
 	bool denied = false;
 	idx_t others = 0;
