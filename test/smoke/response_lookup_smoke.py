@@ -189,7 +189,7 @@ def run(duckdb):
                 5,
                 None,
             ),
-            ('{"embedding":[1,2]', None, None, None),
+            ('{"embedding":[1,2],"text":"cut o', None, None, None),
             ('null', None, None, None),
         ]
         for body, values, prompt_tokens, total_tokens in scalar_cases:
@@ -202,7 +202,8 @@ def run(duckdb):
             error = rows[0]["error"]
             if values is None:
                 # Usage rows hold the plain message, like the HTTP error cases above.
-                assert error == "AI provider embedding response contained an empty embedding: " + body, error
+                reason = "returned invalid JSON" if "cut o" in body else "response contained an empty embedding: "
+                assert reason in error and error.endswith(": " + body), error
             else:
                 assert error is None, rows
             assert rows == [
@@ -282,7 +283,10 @@ def run(duckdb):
                 ], (body, rows)
                 assert requests[0]["input"] == ["lookup 0", "lookup 1"], requests
                 checks += 1
-            for body in ('{"embeddings":', 'null'):
+            for body, diagnostic in (
+                ('{"embeddings":', "returned invalid JSON (malformed JSON"),
+                ("null", "AI provider embedding response returned 0 embeddings for 2 inputs"),
+            ):
                 rows = execute(
                     f"""
                     CREATE TEMP TABLE result AS
@@ -292,7 +296,7 @@ def run(duckdb):
                 )
                 assert len(rows) == 2 and all(row["successes"] == 0 for row in rows), rows
                 for row in rows:
-                    assert row["error"] == "AI provider embedding response returned 0 embeddings for 2 inputs", rows
+                    assert diagnostic in row["error"], rows
                 checks += 1
 
         # Ollama scalar lookup never falls back to the singular field.

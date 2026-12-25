@@ -268,8 +268,9 @@ a retry can cost more than one call. `ai_usage()` reports `retries` per call.
 
 Retries use exponential backoff that starts at about one second, with
 jitter. HTTP `Retry-After` and `retry-after-ms` headers on provider responses
-take precedence over the configured backoff. Every retry wait, including one requested by
-`Retry-After`, is capped at 60 seconds.
+take precedence over the configured backoff, unless they ask for no wait at all.
+Every retry wait, including one requested by `Retry-After`, is capped at 60
+seconds.
 
 Usage events keep one `operation_id` for all input events produced by a packed
 request. Hierarchical aggregate children additionally carry a

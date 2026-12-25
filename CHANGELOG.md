@@ -68,6 +68,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - The secret of a provider is found when the provider comes from `DUCKDB_AI_PROVIDER` or is the default, Ollama. The secret was ignored, and the error asked for `CREATE SECRET` although it existed. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
 - An external model with neither a `credential` nor a `location` uses the secret of its provider. It failed with a missing API key. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
 - `duckdb_ai_response_format` and `duckdb_ai_response_schema` no longer apply to functions with an output format of their own, such as `ai_classify()`, `ai_filter()`, `ai_summarize()` and `ai_sql()`. These asked the model for the JSON of the session, which then failed as a label or came back as the summary. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
+- A web page, an empty reply or a redirect instead of an answer is reported as such, with the address to check. `ai_decide()` and `ai_provider_call()` said that an event stream ended early, and `ai_embed()` that an embedding was empty. [#205](https://github.com/leonardovida/duckdb-ai/pull/205)
+- Retries follow a `Retry-After` header with a fraction of a second. A delay of 0 or a time in the past uses the normal backoff, where it used up all retries at once. [#205](https://github.com/leonardovida/duckdb-ai/pull/205)
 
 ## 0.13.1 - 2026-12-24
 
