@@ -111,6 +111,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - The table descriptions of `ai_schema_prompt()` and the functions that write SQL show a generated column as `GENERATED ALWAYS AS (...)`. The list of columns called its expression a `DEFAULT`. [#231](https://github.com/leonardovida/duckdb-ai/pull/231)
 - `ai_build_classifier()` and `ai_classify_optimized()` use options such as `tenant`, `tenant_budget_usd`, `allowed_hosts`, `deadline_ms`, `cache` and `log_tags` also for their embedding requests. They applied only to the requests for labels. [#232](https://github.com/leonardovida/duckdb-ai/pull/232)
 - `ai_models()` shows the built-in prices for a model name with a date, such as `claude-haiku-5-5-20261015`, and for `@cf/cloudflare/...` decision models, as cost estimates do. They were NULL. [#233](https://github.com/leonardovida/duckdb-ai/pull/233)
+- An answer that an OpenAI model declined keeps its token counts and cost in `ai_usage()`, like a declined answer of Claude or Gemini. Next to a refusal, empty content is an error and no longer an empty answer. [#234](https://github.com/leonardovida/duckdb-ai/pull/234)
 
 ## 0.13.1 - 2026-12-24
 

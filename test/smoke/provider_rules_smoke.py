@@ -281,6 +281,12 @@ def main(duckdb):
         assert row == {"value": "", "error": None, "total_tokens": 10}, (reason, row)
     thinking = [{"type": "thinking", "thinking": "Nothing to say.", "signature": "s"}]
     assert answer("anthropic", None, "end_turn", content=thinking)["value"] == ""
+    # OpenAI's models decline in their own words. Some gateways send empty content next to them.
+    for text in (None, ""):
+        row = answer("openai", text, "stop", refusal="I cannot assist with that.")
+        assert row["value"] is None and "declined to answer (refusal: I cannot assist with that.)" in row["error"], row
+        assert row["total_tokens"] == 10, row
+    assert answer("openai", "Done", "stop", refusal=None)["value"] == "Done"
     # vLLM reports a model that never ended its reasoning like this.
     row = answer("openai", None, "stop", reasoning="hmm")
     assert row["value"] is None and "contained only reasoning" in row["error"], row
