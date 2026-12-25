@@ -5170,6 +5170,68 @@ ProviderCapabilities GetProviderCapabilities(const CompletionOptions &options, b
 
 namespace {
 
+//! Reads the JSON options of an external model. The root of the document is an object.
+YyjsonDocPtr ReadModelProfileOptions(const std::string &json) {
+	std::string error;
+	auto document = ReadYyjsonDocument(json, error);
+	auto root = document ? duckdb_yyjson::yyjson_doc_get_root(document.get()) : nullptr;
+	if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
+		throw InvalidInputException("External model options must be a JSON object%s",
+		                            error.empty() ? "" : ": " + error);
+	}
+	return document;
+}
+
+void ApplyModelProfileLimits(duckdb_yyjson::yyjson_val *root, ProviderCapabilities &capabilities) {
+	auto apply_limit = [&](const char *name, int64_t &target, int64_t maximum) {
+		if (!YyjsonObjectGet(root, name)) {
+			return false;
+		}
+		int64_t value;
+		if (!YyjsonDirectInteger(root, name, value)) {
+			throw InvalidInputException("External model option \"%s\" must be a positive integer", name);
+		}
+		if (value <= 0 || value > maximum) {
+			throw InvalidInputException("External model option \"%s\" must be between 1 and %lld", name,
+			                            static_cast<long long>(maximum));
+		}
+		target = value;
+		return true;
+	};
+	if (!apply_limit("max_batch_inputs", capabilities.max_batch_inputs, 1000000)) {
+		apply_limit("max_inputs", capabilities.max_batch_inputs, 1000000);
+	}
+	apply_limit("max_batch_tokens", capabilities.max_batch_tokens, 1000000000);
+	apply_limit("max_request_bytes", capabilities.max_request_bytes,
+	            static_cast<int64_t>(MAX_HTTP_RESPONSE_BYTES_LIMIT));
+	apply_limit("context_size", capabilities.context_window_tokens, 1000000000);
+	apply_limit("max_input_tokens", capabilities.max_input_tokens, 1000000000);
+	capabilities.context_tokens =
+	    capabilities.context_window_tokens > 0 ? capabilities.context_window_tokens : capabilities.max_input_tokens;
+	auto multiplier = YyjsonObjectGet(root, "token_estimate_multiplier");
+	if (multiplier) {
+		if (!duckdb_yyjson::yyjson_is_num(multiplier)) {
+			throw InvalidInputException("token_estimate_multiplier must be a number between 1 and 16");
+		}
+		auto value = duckdb_yyjson::yyjson_get_num(multiplier);
+		if (!std::isfinite(value) || value < 1 || value > 16) {
+			throw InvalidInputException("token_estimate_multiplier must be a number between 1 and 16");
+		}
+		capabilities.token_estimate_multiplier = value;
+	}
+	apply_limit("embedding_dimensions", capabilities.embedding_dimensions, 1000000);
+	auto native_batch = YyjsonObjectGet(root, "native_batch_support");
+	if (!native_batch) {
+		native_batch = YyjsonObjectGet(root, "native_batch_jobs");
+	}
+	if (native_batch) {
+		if (!duckdb_yyjson::yyjson_is_bool(native_batch)) {
+			throw InvalidInputException("External model native_batch_support must be a boolean");
+		}
+		capabilities.native_batch_jobs = duckdb_yyjson::yyjson_get_bool(native_batch);
+	}
+}
+
 ProviderCapabilities ProviderLimits(const ProviderConfig &config, const CompletionOptions &options) {
 	if (!config.base_url.empty()) {
 		UrlHost(config.base_url);
@@ -5203,59 +5265,8 @@ ProviderCapabilities ProviderLimits(const ProviderConfig &config, const Completi
 		}
 	}
 	if (!options.model_options.empty()) {
-		std::string error;
-		auto document = ReadYyjsonDocument(options.model_options, error);
-		auto root = document ? duckdb_yyjson::yyjson_doc_get_root(document.get()) : nullptr;
-		if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
-			throw InvalidInputException("External model options must be a JSON object: %s", error);
-		}
-		auto apply_limit = [&](const char *name, int64_t &target, int64_t maximum) {
-			if (!YyjsonObjectGet(root, name)) {
-				return false;
-			}
-			int64_t value;
-			if (!YyjsonDirectInteger(root, name, value)) {
-				throw InvalidInputException("External model option \"%s\" must be a positive integer", name);
-			}
-			if (value <= 0 || value > maximum) {
-				throw InvalidInputException("External model option \"%s\" must be between 1 and %lld", name,
-				                            static_cast<long long>(maximum));
-			}
-			target = value;
-			return true;
-		};
-		if (!apply_limit("max_batch_inputs", capabilities.max_batch_inputs, 1000000)) {
-			apply_limit("max_inputs", capabilities.max_batch_inputs, 1000000);
-		}
-		apply_limit("max_batch_tokens", capabilities.max_batch_tokens, 1000000000);
-		apply_limit("max_request_bytes", capabilities.max_request_bytes,
-		            static_cast<int64_t>(MAX_HTTP_RESPONSE_BYTES_LIMIT));
-		apply_limit("context_size", capabilities.context_window_tokens, 1000000000);
-		apply_limit("max_input_tokens", capabilities.max_input_tokens, 1000000000);
-		capabilities.context_tokens =
-		    capabilities.context_window_tokens > 0 ? capabilities.context_window_tokens : capabilities.max_input_tokens;
-		auto multiplier = YyjsonObjectGet(root, "token_estimate_multiplier");
-		if (multiplier) {
-			if (!duckdb_yyjson::yyjson_is_num(multiplier)) {
-				throw InvalidInputException("token_estimate_multiplier must be a number between 1 and 16");
-			}
-			auto value = duckdb_yyjson::yyjson_get_num(multiplier);
-			if (!std::isfinite(value) || value < 1 || value > 16) {
-				throw InvalidInputException("token_estimate_multiplier must be a number between 1 and 16");
-			}
-			capabilities.token_estimate_multiplier = value;
-		}
-		apply_limit("embedding_dimensions", capabilities.embedding_dimensions, 1000000);
-		auto native_batch = YyjsonObjectGet(root, "native_batch_support");
-		if (!native_batch) {
-			native_batch = YyjsonObjectGet(root, "native_batch_jobs");
-		}
-		if (native_batch) {
-			if (!duckdb_yyjson::yyjson_is_bool(native_batch)) {
-				throw InvalidInputException("External model native_batch_support must be a boolean");
-			}
-			capabilities.native_batch_jobs = duckdb_yyjson::yyjson_get_bool(native_batch);
-		}
+		auto document = ReadModelProfileOptions(options.model_options);
+		ApplyModelProfileLimits(duckdb_yyjson::yyjson_doc_get_root(document.get()), capabilities);
 	}
 	return capabilities;
 }
@@ -5266,12 +5277,8 @@ void ApplyModelProfileOptions(CompletionOptions &options) {
 	if (options.model_options.empty()) {
 		return;
 	}
-	std::string error;
-	auto document = ReadYyjsonDocument(options.model_options, error);
-	auto root = document ? duckdb_yyjson::yyjson_doc_get_root(document.get()) : nullptr;
-	if (!root || !duckdb_yyjson::yyjson_is_obj(root)) {
-		throw InvalidInputException("External model options must be a JSON object: %s", error);
-	}
+	auto document = ReadModelProfileOptions(options.model_options);
+	auto root = duckdb_yyjson::yyjson_doc_get_root(document.get());
 	auto apply_price = [&](const char *name, bool &has_value, double &target) {
 		double value;
 		if (!YyjsonDirectDouble(root, name, value)) {
@@ -5289,6 +5296,38 @@ void ApplyModelProfileOptions(CompletionOptions &options) {
 	            options.input_token_price_per_million);
 	apply_price("output_token_price_per_million", options.has_output_token_price_per_million,
 	            options.output_token_price_per_million);
+}
+
+void ValidateModelProfileOptions(const std::string &json) {
+	static const vector<string> prices = {"input_token_price_per_million", "output_token_price_per_million"};
+	static const vector<string> limits = {"max_batch_inputs",          "max_inputs",           "max_batch_tokens",
+	                                      "max_request_bytes",         "context_size",         "max_input_tokens",
+	                                      "token_estimate_multiplier", "embedding_dimensions", "native_batch_support"};
+	auto document = ReadModelProfileOptions(json);
+	auto root = duckdb_yyjson::yyjson_doc_get_root(document.get());
+	size_t index;
+	size_t count;
+	duckdb_yyjson::yyjson_val *key;
+	duckdb_yyjson::yyjson_val *value;
+	yyjson_obj_foreach(root, index, count, key, value) {
+		std::string name(duckdb_yyjson::yyjson_get_str(key), duckdb_yyjson::yyjson_get_len(key));
+		if (std::find(prices.begin(), prices.end(), name) != prices.end()) {
+			if (!duckdb_yyjson::yyjson_is_num(value)) {
+				throw InvalidInputException("External model option \"%s\" must be a finite non-negative number", name);
+			}
+		} else if (std::find(limits.begin(), limits.end(), name) == limits.end() && name != "native_batch_jobs") {
+			auto supported = limits;
+			supported.insert(supported.end(), prices.begin(), prices.end());
+			throw InvalidInputException("Unsupported external model option \"%s\" in options.%s\nSupported options: %s",
+			                            name, StringUtil::CandidatesErrorMessage(supported, name, "Did you mean", 3),
+			                            StringUtil::Join(supported, ", "));
+		}
+	}
+	CompletionOptions options;
+	options.model_options = json;
+	ApplyModelProfileOptions(options);
+	ProviderCapabilities capabilities;
+	ApplyModelProfileLimits(root, capabilities);
 }
 
 int64_t EstimateTokenCount(const std::string &input) {

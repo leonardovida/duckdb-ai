@@ -98,6 +98,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - The documentation listed `HTTP_PROXY`, which libcurl ignores. For `http://` endpoints, set `http_proxy`. [#217](https://github.com/leonardovida/duckdb-ai/pull/217)
 - Spaces and line breaks around an API key, a base URL or a model name are ignored in environment variables and secrets. A key from a file or a Kubernetes secret often ends with a line break, and then every call failed with an error that did not name the key. [#218](https://github.com/leonardovida/duckdb-ai/pull/218)
 - `ai_decide()`, `ai_jev()`, `ai_filter()` and `ai_eval()` accept a probability or a score that is just above its maximum because the server added up rounded numbers, such as 2.00000001 on a scale from 0 to 2. The row failed. [#219](https://github.com/leonardovida/duckdb-ai/pull/219)
+- `CREATE EXTERNAL MODEL` rejects an unknown name or an invalid value in `options`. A misspelled limit, such as `max_batch_input`, or a price in quotes had no effect, and `ai_models()` showed the model as valid. [#220](https://github.com/leonardovida/duckdb-ai/pull/220)
 
 ## 0.13.1 - 2026-12-24
 

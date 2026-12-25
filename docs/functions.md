@@ -2734,6 +2734,7 @@ A profile alone never opts a non-Jev provider into sharing rows.
 Profiles can also set non-negative `input_token_price_per_million` and
 `output_token_price_per_million`; an explicit per-call or session price takes
 precedence.
+An unknown name or an invalid value in `options` is an error.
 
 `ai_models()` result columns: `name`, `provider`, `model`, `location`,
 `credential`, `model_type`, `capabilities`, `options`, `max_batch_inputs`,

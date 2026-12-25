@@ -1754,6 +1754,74 @@ CREATE EXTERNAL MODEL invalid_model_type WITH (
 ----
 Binder Error: CREATE EXTERNAL MODEL model_type must be completion, embedding or decision
 
+# A misspelled option or a value of the wrong type is an error and not ignored.
+statement error
+CREATE EXTERNAL MODEL invalid_options WITH (
+  provider = 'openai', model = 'gpt-profile', options = '{"max_batch_input":4}'
+);
+----
+<REGEX>:.*Unsupported external model option "max_batch_input" in options.*Did you mean.*max_batch_inputs.*Supported options: max_batch_inputs,.*
+
+statement error
+CREATE EXTERNAL MODEL invalid_options WITH (
+  provider = 'openai', model = 'gpt-profile', options = '{"input_token_price_per_million":"0.5"}'
+);
+----
+External model option "input_token_price_per_million" must be a finite non-negative number
+
+statement error
+CREATE EXTERNAL MODEL invalid_options WITH (
+  provider = 'openai', model = 'gpt-profile', options = '{"max_batch_inputs":"4"}'
+);
+----
+External model option "max_batch_inputs" must be a positive integer
+
+statement error
+CREATE EXTERNAL MODEL invalid_options WITH (
+  provider = 'openai', model = 'gpt-profile', options = '{"context_size":1.5}'
+);
+----
+External model option "context_size" must be a positive integer
+
+statement error
+CREATE EXTERNAL MODEL invalid_options WITH (
+  provider = 'openai', model = 'gpt-profile', options = '{"token_estimate_multiplier":0.5}'
+);
+----
+token_estimate_multiplier must be a number between 1 and 16
+
+statement error
+CREATE EXTERNAL MODEL invalid_options WITH (
+  provider = 'openai', model = 'gpt-profile', options = '["max_batch_inputs"]'
+);
+----
+External model options must be a JSON object
+
+query I
+SELECT count(*) FROM ai_models() WHERE name = 'invalid_options';
+----
+0
+
+# A profile that an older version saved keeps working, and ai_models() shows the option that has no effect.
+statement ok
+CREATE SECRET __duckdb_ai_model_saved_before (
+  TYPE duckdb_ai_model, AI_PROVIDER 'openai', MODEL 'gpt-profile', OPTIONS '{"max_batch_input":4,"max_input_tokens":1000}'
+);
+
+query TII
+SELECT split_part(validation_status, '.', 1), max_batch_inputs, context_tokens
+FROM ai_models() WHERE name = 'saved_before';
+----
+invalid: Unsupported external model option "max_batch_input" in options	512	1000
+
+query I
+SELECT contains(ai_completion_request_json('hello', profile := 'saved_before'), '"model":"gpt-profile"');
+----
+true
+
+statement ok
+DROP SECRET __duckdb_ai_model_saved_before;
+
 statement ok
 CREATE EXTERNAL MODEL ai_test_model WITH (
   provider = 'openai',
