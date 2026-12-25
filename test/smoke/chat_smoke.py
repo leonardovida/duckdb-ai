@@ -19,7 +19,9 @@ ANSWER = "".join(WORDS)
 
 
 class ChatServer:
-    """OpenAI, Anthropic and Ollama chat on one port. The first path segment picks the behavior."""
+    """OpenAI, Anthropic and Ollama chat on one port. The first path segment picks the behavior.
+
+    A list such as "503,ok" is one behavior per call, and the last one stays."""
 
     def __init__(self):
         self.calls = []
@@ -45,8 +47,10 @@ class ChatServer:
 
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-                mode = self.path.split("/")[1]
+                turns = self.path.split("/")[1].split(",")
                 with owner.lock:
+                    turn = [call[1] for call in owner.calls].count(self.path)
+                    mode = turns[min(turn, len(turns) - 1)]
                     owner.calls.append((mode, self.path, body))
                     owner.active += 1
                     owner.peak = max(owner.peak, owner.active)

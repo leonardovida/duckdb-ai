@@ -5370,6 +5370,8 @@ struct AttemptOutcome {
 	bool try_next = false;
 	//! The provider could not serve the request at all: an outage, a rate limit or a timeout.
 	bool unavailable = false;
+	//! The provider answered this call, even if the answer cannot be used. False for a cached answer.
+	bool replied = false;
 };
 
 //! The one path for every text request: build and check the payload, fetch it (or a cached copy), parse it, and
@@ -5428,10 +5430,12 @@ CompletionResult RunTextRequest(const std::string &prompt, ProviderConfig config
 	if (response.status < 200 || response.status >= 300) {
 		outcome.try_next = true;
 		outcome.unavailable = IsRetryableHttpStatus(response.status);
+		outcome.replied = !outcome.unavailable;
 		auto error = ProviderErrorDetail(config, response);
 		RecordFailedUsageEvent(config, prompt, request_options, response.status, error, response.retries);
 		throw IOException("%s", error);
 	}
+	outcome.replied = !response.cache_hit;
 	CompletionResult result;
 	bool parsed = false;
 	try {
@@ -5501,9 +5505,14 @@ bool ModelAvailable(ProviderRuntimeState &state, const std::string &key) {
 	return true;
 }
 
-void RecordModelHealth(ProviderRuntimeState &state, const std::string &key, bool available) {
+//! Counts outages in a row, which end with any answer of the provider. A cached answer or a local limit says nothing
+//! about the provider.
+void RecordModelHealth(ProviderRuntimeState &state, const std::string &key, const AttemptOutcome &outcome) {
+	if (!outcome.replied && !outcome.unavailable) {
+		return;
+	}
 	std::lock_guard<std::mutex> lock(state.provider_control_mutex);
-	if (available) {
+	if (outcome.replied) {
 		state.model_health.erase(key);
 		return;
 	}
@@ -5591,13 +5600,13 @@ CompletionResult CompleteWithFallback(const std::string &prompt, ProviderConfig 
 				*request_options.answered_by = {attempt.config.provider, attempt.config.model};
 			}
 			auto result = RunTextRequest(prompt, attempt.config, attempt.options, false, validate_result, outcome);
-			RecordModelHealth(state, attempt.health_key, true);
+			RecordModelHealth(state, attempt.health_key, outcome);
 			return result;
 		} catch (InterruptException &) {
 			throw;
 		} catch (std::exception &ex) {
-			if (!attempt.config_error && (outcome.try_next || outcome.unavailable)) {
-				RecordModelHealth(state, attempt.health_key, !outcome.unavailable);
+			if (!attempt.config_error) {
+				RecordModelHealth(state, attempt.health_key, outcome);
 			}
 			auto stop = last || started || !outcome.try_next;
 			if (stop && errors.empty()) {
