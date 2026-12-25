@@ -9069,7 +9069,21 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 			                                              "cache"};
 			static const std::set<std::string> decide_only = {"provider", "profile", "secret_name"};
 			if (!allowed.count(option) && (jev || !decide_only.count(option))) {
-				throw BinderException("Unsupported %s option: %s", name, option);
+				vector<string> supported(allowed.begin(), allowed.end());
+				supported.insert(supported.end(), {"batch_size", "max_request_bytes"});
+				if (name != "ai_decision_request_json") {
+					supported.emplace_back("include_probabilities");
+				}
+				if (!jev) {
+					supported.insert(supported.end(), {"pack_rows", "profile", "provider"});
+				}
+				if (name == "ai_decide") {
+					supported.insert(supported.end(), {"eval", "eval_run"});
+				}
+				std::sort(supported.begin(), supported.end());
+				throw BinderException("Unsupported %s option: %s.%s\nSupported options: %s", name, option,
+				                      StringUtil::CandidatesErrorMessage(supported, option, "Did you mean", 3),
+				                      StringUtil::Join(supported, ", "));
 			}
 			ApplyNamedOption(context, data->options, *arguments[i], option);
 		}

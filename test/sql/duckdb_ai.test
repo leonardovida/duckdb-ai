@@ -2111,7 +2111,7 @@ ai_decide score criteria requires 2 to 10 levels
 statement error
 SELECT ai_decide('text', {u: ['a', 'b']}, temperature := 0.1);
 ----
-Unsupported ai_decide option: temperature
+<REGEX>:.*Unsupported ai_decide option: temperature.*Supported options: allowed_hosts,.*on_error.*provider.*
 
 # ai_jev stays pinned to TypeSafe, so it does not accept a provider.
 statement error
