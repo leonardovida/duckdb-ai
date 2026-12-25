@@ -479,10 +479,16 @@ For text completions, choose `gpt-6.3-astra`, `gpt-6.2-astra`,
 `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`
 or `gpt-6-luna`. The existing default
 remains `gpt-5.6-luna`. These models support this extension's Chat Completions
-requests without tools. GPT-6 reasoning requests omit the `temperature` option.
-GPT-6 Sol, GPT-6 Luna and GPT-6.1 Terra preserve it when
-`request_options := '{"reasoning_effort":"none"}'` disables reasoning.
+requests without tools.
 Use `request_options` for provider-native controls such as `reasoning_effort`.
+
+OpenAI rejects `temperature` when a model reasons, so the extension leaves it out
+for GPT-5 and later and for `o1`, `o3` and `o4-mini`. To use a temperature, turn
+reasoning off with `request_options := '{"reasoning_effort":"none"}'`. GPT-5.1 to
+GPT-5.4 do not reason by default and need no option. GPT-5, GPT-6 Astra and the Sol
+models from GPT-6.1 on always reason. The same applies to these models on Azure and
+Amazon Bedrock and with `openai_compatible`.
+
 With `prompt_cache := true` and a stable system prompt, the extension uses an
 explicit cache breakpoint for GPT-6. Built-in estimates apply
 [standard long-context rates](https://developers.openai.com/api/docs/pricing)
@@ -531,8 +537,8 @@ The default deployment name is `gpt-5.6-luna`, because Azure no longer offers
 
 `max_tokens` goes out as `max_completion_tokens`, which reasoning models require.
 A `BASE_URL` with an `api-version` from before September 2024 gets the older
-`max_tokens`. For a deployment with the name of a GPT-6 model, the extension omits
-`temperature`, as it does for OpenAI.
+`max_tokens`. For a deployment with the name of a reasoning model, the extension
+leaves out `temperature`, [as it does for OpenAI](#openai).
 
 ## Claude / Anthropic
 
