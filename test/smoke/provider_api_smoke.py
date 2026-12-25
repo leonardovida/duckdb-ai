@@ -27,7 +27,11 @@ def run(duckdb_path):
                 event = {"choices": [{"delta": {"reasoning_content": "reason", "tool_calls": []}}]}
                 response = "data: " + json.dumps(event) + "\r\n\r\n"
                 if body.get("model") == "stream-error":
-                    response += 'data: {"type":"error"}\n\n'
+                    error = {"type": "overloaded_error", "message": "Overloaded, try again later"}
+                    failure = {"type": "error", "error": error}
+                    if self.path.endswith("responses"):
+                        failure = {"type": "response.failed", "response": {"status": "failed", "error": error}}
+                    response += "data: " + json.dumps(failure) + "\n\n"
                 elif self.path.endswith("messages"):
                     response += 'data: {"type":"message_stop"}\n\n'
                 elif self.path.endswith("responses"):
@@ -107,7 +111,7 @@ def run(duckdb_path):
         )
         if fail:
             assert result.returncode != 0, result.stdout
-            return
+            return result.stderr
         assert result.returncode == 0, result.stderr
         return json.loads(json.loads(result.stdout.strip().splitlines()[-1])[0]["response"])
 
@@ -180,7 +184,9 @@ def run(duckdb_path):
             assert query("hunyuan", {**api_bodies[api], "stream": True}, api)["events"]
         for model in ("http-error", "json-error", "invalid-json"):
             query("deepseek", {**body, "model": model}, fail=True)
-        query("deepseek", {**body, "model": "stream-error", "stream": True}, fail=True)
+        for api, stream_body in (("chat", body), ("responses", api_bodies["responses"])):
+            error = query("qwen", {**stream_body, "model": "stream-error", "stream": True}, api, fail=True)
+            assert "Overloaded, try again later" in error, error
         assert query("deepseek", {**body, "model": "tool-only"})["choices"][0]["message"] == body["messages"][0]
         before = len(requests)
         query("deepseek", {"messages": []}, fail=True)
