@@ -82,10 +82,11 @@ text. Raise the limit or lower the reasoning effort in the
 ## A query makes more calls than expected
 
 Model functions run once per input row, and once for each place they appear in
-the query. Put `LIMIT` in a subquery below the model call, and save results in
-a table before reading several fields. `SELECT * FROM ai_usage_summary();`
-shows the calls and estimated cost. [Batch planning](cookbooks/batch-planning.md)
-estimates them in advance.
+the query. Put `LIMIT`, joins and groups in a subquery below the model call, and
+save results in a table before reading several fields. See
+[which rows cost a call](runtime-behavior.md#rows-that-cost-a-call).
+`SELECT * FROM ai_usage_summary();` shows the calls and estimated cost.
+[Batch planning](cookbooks/batch-planning.md) estimates them in advance.
 
 ## Report a problem
 

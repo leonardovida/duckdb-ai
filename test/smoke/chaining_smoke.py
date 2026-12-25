@@ -144,6 +144,46 @@ def run(duckdb_path):
         for condition in ("i % 10 = 0", "i % 40 < 4", "NOT (j % 80 > 6)", "k::INTEGER = i AND k::INTEGER % 10 = 0"):
             for clause in (f"{condition} AND ai_complete(k) <> ''", f"ai_complete(k) <> '' AND {condition}"):
                 assert count(f"SELECT count(*) {rows}{clause};") == 4, clause
+        # The model sees only the rows that the query returns, also when a view or a subquery calls it.
+        tickets = (
+            "CREATE TABLE tickets AS SELECT i AS id, i % 4 AS team, 'x' || i AS body FROM range(40) t(i); "
+            "CREATE VIEW answers AS SELECT *, ai_complete(body) AS answer FROM tickets; "
+        )
+        for select, ids in (
+            ("SELECT id, ai_complete(body) AS answer FROM tickets ORDER BY id DESC LIMIT 3", [39, 38, 37]),
+            (
+                "SELECT id, list_transform([body], lambda x: ai_complete(x))[1] AS answer FROM tickets ORDER BY id LIMIT 2",
+                [0, 1],
+            ),
+            ("FROM answers ORDER BY id LIMIT 2 OFFSET 10", [10, 11]),
+            ("FROM answers LIMIT 2 OFFSET 10", [10, 11]),
+            ("FROM answers WHERE team = 1 ORDER BY id LIMIT 2", [1, 5]),
+            ("FROM (SELECT *, upper(answer) AS loud FROM answers) ORDER BY id LIMIT 2", [0, 1]),
+            ("SELECT DISTINCT ON (team) * FROM answers ORDER BY team, id", [0, 1, 2, 3]),
+            (
+                "FROM answers QUALIFY row_number() OVER (PARTITION BY team ORDER BY id DESC) = 1 ORDER BY id",
+                [36, 37, 38, 39],
+            ),
+            ("FROM answers WHERE id IN (SELECT 10 * i FROM range(3) t(i)) ORDER BY id", [0, 10, 20]),
+            (
+                "SELECT i AS id, (SELECT answer FROM answers WHERE team = i ORDER BY id LIMIT 1) AS answer FROM range(4) t(i)",
+                [0, 1, 2, 3],
+            ),
+            ("SELECT * FROM (SELECT * FROM answers) USING SAMPLE 3 ROWS", ["any"] * 3),
+        ):
+            calls.clear()
+            rows = query(f"{tickets}{select};")
+            assert len(calls) == len(rows) == len(ids), (select, len(calls), rows)
+            assert ids[0] == "any" or [row["id"] for row in rows] == ids, (select, rows)
+            assert all(row["answer"] == f"ok:x{row['id']}" for row in rows), (select, rows)
+        # The rows that the query returns depend on these answers, so the model sees all rows.
+        for select in (
+            "SELECT id FROM answers ORDER BY length(answer), id LIMIT 2",
+            "SELECT id FROM answers WHERE answer IN ('ok:x0', 'ok:x1') ORDER BY id LIMIT 2",
+        ):
+            calls.clear()
+            assert query(f"{tickets}{select};") == [{"id": 0}, {"id": 1}], select
+            assert len(calls) == 40, (select, len(calls))
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
@@ -207,7 +247,9 @@ def run(duckdb_path):
         server.shutdown()
         server.server_close()
         thread.join()
-    print("Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, subquery fields, cookbook reruns")
+    print(
+        "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, subquery fields, cookbook reruns"
+    )
 
 
 if __name__ == "__main__":

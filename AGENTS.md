@@ -30,6 +30,7 @@ source-backed, and validated against the local DuckDB extension tooling.
 | `ai_enrich`: which rows to call, batches, saving | `src/duckdb_ai_enrich.cpp` (a new row function also needs an entry in `EnrichTasks()`) |
 | `ai_enrich` jobs that run in the background | `src/duckdb_ai_enrich_jobs.cpp` |
 | `ai_chat` messages, `ai_chat_stream` and answers read with `ai_chat_read` | `src/duckdb_ai_chat.cpp` |
+| Query plans: which rows are left when the model is called | `src/duckdb_ai_optimizer.cpp` |
 | Work that goes on after its statement, and its connections | `src/duckdb_ai_background.cpp` |
 | Tenants, `ai_lock_tenant` and helper connections | `src/duckdb_ai_tenants.cpp` |
 | `ai_eval`, `ai_auto` and graders | `src/duckdb_ai_evals.cpp` |
