@@ -229,6 +229,19 @@ def check_tenants(duckdb):
                 fails("", sql, TENANTS["acme"])
             assert provider.authorizations == [], provider.authorizations
 
+            # A job goes on after its client has left. Only its own team and the owner see it.
+            job = "FROM ai_enrich('docs', key := 'id', input := 'body', target := 'out', task := 'summarize', {});"
+            assert rows(job.format("background := true"), "acme")[0]["status"] == "running"
+            jobs = "SELECT tenant, status, succeeded FROM ai_enrich_jobs();"
+            expected = [{"tenant": "acme", "status": "done", "succeeded": 3}]
+            deadline = time.monotonic() + 20
+            while rows(jobs, "acme") != expected:
+                assert time.monotonic() < deadline, rows(jobs, "acme")
+                time.sleep(0.1)
+            assert rows(jobs, "owner") == expected
+            assert not rows(jobs, "globex")
+            assert rows("SELECT count(value)::INTEGER AS n FROM srv.out;", "acme", connect=False) == [{"n": 3}]
+
             # The token that every server prints is no way in, because a client can start a server too.
             for token in (TOKEN, "token-of-acme"):
                 fails("Authentication failed", "SELECT 1;", token)
@@ -236,7 +249,7 @@ def check_tenants(duckdb):
             fails("Authentication failed", "SELECT 1;", TENANTS["acme"])
     finally:
         provider.close()
-    return 5
+    return 6
 
 
 def check_local_guards(duckdb):

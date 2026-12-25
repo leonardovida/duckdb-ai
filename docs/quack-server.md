@@ -88,6 +88,32 @@ the query, and with it the calls to the model.
 finishes it and pays for the calls. A client can stop it with `quack_cancel`. On the
 server, limit each query with `SET GLOBAL max_execution_time`, in milliseconds.
 
+## Run long jobs in the background
+
+A client does not have to stay connected while the server labels a large table. With
+`background := true`, `ai_enrich` returns a job at once and the server sends the
+calls. Available in the release after 0.13.1.
+
+```sql
+CONNECT srv;
+FROM ai_enrich('tickets', key := 'id', input := 'message',
+               task := 'classify', labels := ['billing', 'support'],
+               target := 'ticket_labels', background := true);
+```
+
+Any client can look at the progress later, and stop the job:
+
+```sql
+SELECT job_id, status, finished_calls, calls, error FROM ai_enrich_jobs();
+CALL ai_enrich_cancel('⟨job_id⟩');
+```
+
+The job saves its answers every few seconds, so clients can already use the first
+labels. `max_execution_time` does not stop a job. Before you stop the server, cancel
+the jobs that still run. Otherwise the answers of the last seconds are lost. After a
+restart, run the same `ai_enrich` statement to continue. See
+[`ai_enrich_jobs()`](functions.md#ai_enrich_jobs).
+
 ## What clients share
 
 Each `CONNECT`ed client gets its own server session, but the extension's state is

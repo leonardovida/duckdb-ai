@@ -1,8 +1,10 @@
 #define DUCKDB_EXTENSION_MAIN
 
 #include "ai_extension.hpp"
+#include "duckdb_ai_background.hpp"
 #include "duckdb_ai_chat.hpp"
 #include "duckdb_ai_enrich.hpp"
+#include "duckdb_ai_enrich_jobs.hpp"
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_function_docs.hpp"
 #include "duckdb_ai_provider.hpp"
@@ -7127,8 +7129,9 @@ void AiRecommendedBatchSizeFunction(DataChunk &args, ExpressionState &, Vector &
 //! Functions that a SELECT can call although they change data, settings or external resources.
 bool FunctionHasSideEffects(const std::string &name) {
 	static const std::unordered_set<std::string> functions = {
-	    "add_grammar_extension", "ai_clear_cache", "ai_clear_usage", "ai_deprovision_endpoint", "ai_enrich", "ai_eval",
-	    "ai_provider_call", "ai_provision_endpoint", "ai_batch_init", "ai_batch_resume", "ai_batch_submit",
+	    "add_grammar_extension", "ai_clear_cache", "ai_clear_usage", "ai_deprovision_endpoint", "ai_enrich",
+	    "ai_enrich_cancel", "ai_eval", "ai_provider_call", "ai_provision_endpoint", "ai_quack_login",
+	    "ai_quack_session", "ai_set_tenant_token", "ai_batch_init", "ai_batch_resume", "ai_batch_submit",
 	    "ai_init_registry", "ai_init_trace_review", "ai_trace_ingest", "checkpoint", "create_external_resource",
 	    "deregister_external_resource", "destroy_external_resource", "disable_logging", "disable_profiling",
 	    "duckdb_ai_create_external_model", "remove_grammar_extension", "enable_logging", "enable_profiling",
@@ -12420,6 +12423,8 @@ static void LoadInternal(ExtensionLoader &loader) {
 	auto enrich_function = duckdb_ai::EnrichFunction();
 	AddCompletionNamedParameters(enrich_function, true, false);
 	duckdb_ai::RegisterDocumentedFunction(loader, std::move(enrich_function));
+	duckdb_ai::RegisterBackgroundWork(loader);
+	duckdb_ai::RegisterEnrichJobs(loader);
 	TableFunction config_function("ai_config", {}, AiConfigFunction, AiConfigBind, AiClearUsageInit);
 	for (auto name : {"provider", "model", "secret", "profile", "base_url"}) {
 		AddNamedParameter(config_function, name, LogicalType::VARCHAR);

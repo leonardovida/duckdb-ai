@@ -193,6 +193,11 @@ static const AiFunctionDocumentation AI_FUNCTION_DOCUMENTATION[] = {
      "'support'], target := 'ticket_labels');",
      "FROM ai_enrich('docs', key := 'id', input := 'body', task := 'embed', target := 'doc_vectors', dry_run := "
      "true);"},
+    {"ai_enrich_jobs",
+     "Table function: lists the ai_enrich runs that were started with background := true, with their progress.",
+     "SELECT job_id, status, target, finished_calls, calls FROM ai_enrich_jobs();"},
+    {"ai_enrich_cancel", "Table function: stops a background run of ai_enrich and keeps the answers it already has.",
+     "CALL ai_enrich_cancel('3f0c4c4e-6f1c-4f43-8a43-6a4f3f1f0b5e');"},
     {"ai_config",
      "Table function: shows the provider, model and key source each kind of call uses, without calling it.",
      "SELECT family, ready, provider, model, problem FROM ai_config();", "FROM ai_config(provider := 'openai');"},

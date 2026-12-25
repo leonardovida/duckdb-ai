@@ -27,6 +27,8 @@ set(EXTENSION_SOURCES
     src/duckdb_ai_json.cpp
     src/duckdb_ai_evals.cpp
     src/duckdb_ai_enrich.cpp
+    src/duckdb_ai_background.cpp
+    src/duckdb_ai_enrich_jobs.cpp
     src/duckdb_ai_chat.cpp
     src/duckdb_ai_tenants.cpp
     src/duckdb_ai_function_docs.cpp)

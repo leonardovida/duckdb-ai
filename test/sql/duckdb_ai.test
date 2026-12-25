@@ -320,6 +320,7 @@ SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
   ('SELECT (WITH x AS (UPDATE t SET a = 1 RETURNING *) SELECT count(*) FROM x)'),
   ('SELECT 1 UNION ALL (WITH x AS (DELETE FROM t RETURNING a) FROM x)'),
   ('FROM ai_enrich(''t'', key := ''a'', input := ''b'', task := ''summarize'', target := ''c'')'),
+  ('FROM ai_enrich_cancel(''x'')'), ('FROM ai_set_tenant_token(''a'', ''b'')'), ('SELECT ai_quack_login(''a'', ''b'', ''c'')'),
   ('SELECT 1 WHERE EXISTS (FROM AI_Clear_Cache())'),
   ('SELECT coalesce(nextval(''s''), 1)'),
   ('FROM postgres_execute(''db'', ''DROP TABLE t'')'),
@@ -333,7 +334,7 @@ SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
   ('FROM t PIVOT (sum(b) FOR nextval(''s'') IN (1, 2))'), ('FROM t AT (VERSION => nextval(''s''))'),
   ('FROM query(''SELECT 1'')')) t(q)) GROUP BY ok;
 ----
-false	24
+false	27
 
 query II
 SELECT ok, count(*) FROM (SELECT ai_is_read_only_sql(q) AS ok FROM (VALUES
