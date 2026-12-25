@@ -424,6 +424,7 @@ def run(duckdb_path):
                 "The query:~NL~SELECT count(*) AS v -- all rows:~NL~FROM range(3)",
                 "SELECT count(*) AS v -- all rows:\nFROM range(3)",
             ),
+            ("(Note: v is a number.)~NL~SELECT 48 AS v~NL~*This returns 48.*", "SELECT 48 AS v"),
             # The first fenced block with SQL, as a table or a plan can come before it.
             ("```~NL~id | name~NL~```~NL~```sql~NL~SELECT 49 AS v~NL~```", "SELECT 49 AS v"),
             ("LOAD json;~NL~SELECT 50 AS v;", "SELECT 50 AS v"),
@@ -440,7 +441,10 @@ def run(duckdb_path):
             query(f"SELECT ai_sql({reply(text)});", error=f"expected a SELECT statement, got {statement}")
         for text in [
             "SELECT a, sum(b)~NL~FRM t~NL~UNION ALL~NL~SELECT 1, 2",
+            # Without its last lines, each of these would count every row.
             "The query:~NL~SELECT count(*)~NL~-- Source table:~NL~FROM t~NL~WHERE a = = 1",
+            "SELECT count(*) FROM t~NL~WHERE a::~NL~INTEGER = = 1",
+            "SELECT count(*) FROM t~NL~WHERE a = = 1~NL~This counts rows.",
         ]:
             query(f"SELECT ai_sql({reply(text)});", error="syntax error")
 

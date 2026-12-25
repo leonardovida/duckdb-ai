@@ -5248,7 +5248,7 @@ std::string StripMarkdownSqlFence(const std::string &input) {
 }
 
 //! Returns the type of the only statement in the text, or INVALID_STATEMENT when it does not parse as one.
-StatementType ParseStatementType(const std::string &sql);
+StatementType ParseStatementType(const std::string &sql, size_t *error_position = nullptr);
 
 bool StartsWithSqlKeyword(const std::string &text) {
 	auto lowered = LowerAscii(text.substr(0, 12));
@@ -5340,32 +5340,31 @@ std::string FirstStatement(const std::string &sql) {
 	return TrimAscii(sql.substr(0, FirstStatementEnd(sql)));
 }
 
-//! Returns whether a line is prose around the query in a model reply, such as "This returns one row." or
-//! "Explanation:". SQL has no line with one of these endings that starts with a capitalized word.
+//! Returns whether a line looks like prose around the query in a model reply, such as "This returns one row." or
+//! "Explanation:". SQL rarely has a line with one of these endings that starts with a capitalized word.
 bool IsSentence(const std::string &line) {
 	auto text = TrimAscii(line);
-	if (text.empty()) {
-		return false;
-	}
-	auto ends_with = [&](const std::vector<std::string> &endings) {
-		return std::any_of(endings.begin(), endings.end(),
-		                   [&](const std::string &ending) { return StringUtil::EndsWith(text, ending); });
-	};
 	if (StartsWith(text, "**") || StartsWith(text, "# ") || StartsWith(text, "##")) {
 		return true;
 	}
+	// Italics, a quote or parentheses can surround a note.
+	text.erase(0, text.find_first_not_of("*_>( "));
+	text.erase(text.find_last_not_of("*_) ") + 1);
+	if (text.empty()) {
+		return false;
+	}
 	auto first = static_cast<unsigned char>(text[0]);
 	auto second = text.size() > 1 ? static_cast<unsigned char>(text[1]) : ' ';
-	const bool capitalized = first >= 0x80 || (std::isupper(first) && !std::isupper(second) && !std::isdigit(second));
-	if (!capitalized) {
-		// A comment can end like prose, as in "FROM users -- source table:".
-		text = TrimAscii(text.substr(0, MinValue(text.find("--"), text.find("/*"))));
+	if (first < 0x80 && (!std::isupper(first) || std::isupper(second) || std::isdigit(second))) {
+		return false;
 	}
-	if (ends_with({":", "：", "：**"})) {
-		return true;
+	for (auto ending : {".", "!", ":", "。", "！", "："}) {
+		// "Id::" starts a cast.
+		if (StringUtil::EndsWith(text, ending) && !StringUtil::EndsWith(text, "::")) {
+			return true;
+		}
 	}
-	return capitalized &&
-	       (ends_with({".", "!", "。", "！"}) || StringUtil::EndsWith(text.substr(0, text.find(' ')), ":"));
+	return StringUtil::EndsWith(text.substr(0, text.find(' ')), ":");
 }
 
 //! Returns the first fenced block that is SQL, as a model can show a table before the query. Without one, returns the
@@ -5396,25 +5395,25 @@ bool StartsStatement(const std::string &line) {
 	return StartsWithSqlKeyword(line) || other_statements.count(line.substr(0, line.find(' '))) > 0;
 }
 
-//! Returns the longest text that starts at this line, ends before a line of prose or with the reply, and parses as a
-//! statement. Returns an empty string when no text does.
-std::string LongestStatement(const std::vector<std::string> &lines, size_t first) {
-	std::string text;
-	std::vector<size_t> ends;
-	for (auto i = first; i < lines.size(); i++) {
-		if (i > first && IsSentence(lines[i])) {
-			ends.push_back(text.size());
-		}
-		text += lines[i] + "\n";
-	}
-	ends.push_back(text.size());
-	for (; !ends.empty(); ends.pop_back()) {
-		auto statement = FirstStatement(text.substr(0, ends.back()));
-		if (ParseStatementType(statement) != StatementType::INVALID_STATEMENT) {
+//! Returns the statement at the start of the text without the prose that follows it, or an empty string when the
+//! statement has a syntax error.
+std::string StatementBeforeProse(std::string text) {
+	text = TrimAscii(text);
+	while (true) {
+		auto statement = FirstStatement(text);
+		size_t error_position = 0;
+		if (ParseStatementType(statement, &error_position) != StatementType::INVALID_STATEMENT) {
 			return statement;
 		}
+		// The query ends above a line of prose only when the parser stops in that line. Comments and strings can look
+		// like prose too, and a cut at another line could drop a filter.
+		auto line_start = text.rfind('\n', error_position);
+		if (line_start == std::string::npos ||
+		    !IsSentence(text.substr(line_start + 1, text.find('\n', line_start + 1) - line_start - 1))) {
+			return "";
+		}
+		text.resize(line_start);
 	}
-	return "";
 }
 
 //! Finds the query in a model reply: a fenced block, otherwise the text after a "SQL:" label or a line of prose. Text
@@ -5445,20 +5444,21 @@ std::string ExtractGeneratedSql(const std::string &input) {
 		break;
 	}
 	// The query is below a line of prose.
-	auto lines = StringUtil::Split(output, '\n');
-	for (size_t i = 0; i < lines.size(); i++) {
-		if (!StartsStatement(TrimAscii(lines[i]))) {
-			continue;
+	for (size_t start = 0; start < output.size(); start++) {
+		auto line = TrimAscii(output.substr(start, output.find('\n', start) - start));
+		if (StartsStatement(line)) {
+			auto statement = StatementBeforeProse(output.substr(start));
+			if (!statement.empty()) {
+				return statement;
+			}
+			// Prose can start with a keyword: "With this schema, the query is:". Any other line starts a statement with
+			// a syntax error, and its last lines can be a valid query that does something else.
+			if (!IsSentence(line)) {
+				return FirstStatement(output.substr(start));
+			}
 		}
-		auto statement = LongestStatement(lines, i);
-		if (!statement.empty()) {
-			return statement;
-		}
-		// Prose can start with a keyword: "With this schema, the query is:". Any other line starts a statement with a
-		// syntax error, and its last lines can be a valid query that does something else.
-		if (!IsSentence(lines[i])) {
-			lines.erase(lines.begin(), lines.begin() + i);
-			output = StringUtil::Join(lines, "\n");
+		start = output.find('\n', start);
+		if (start == std::string::npos) {
 			break;
 		}
 	}
@@ -7024,11 +7024,16 @@ void RequireReadOnlyNode(QueryNode &node) {
 	    });
 }
 
-StatementType ParseStatementType(const std::string &sql) {
+StatementType ParseStatementType(const std::string &sql, size_t *error_position) {
 	auto parser = Parser::GetBuiltinParser();
 	try {
 		parser.ParseQuery(sql);
-	} catch (std::exception &) {
+	} catch (std::exception &ex) {
+		ErrorData error(ex);
+		auto position = error.ExtraInfo().find("position");
+		if (error_position && position != error.ExtraInfo().end()) {
+			*error_position = std::stoull(position->second);
+		}
 		return StatementType::INVALID_STATEMENT;
 	}
 	return parser.statements.size() == 1 ? parser.statements[0]->type : StatementType::INVALID_STATEMENT;
