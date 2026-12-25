@@ -58,6 +58,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Usage logs in the `otlp_json` format have a time, a severity number and `ai.cache_hit`. Some collectors, such as Quickwit, drop a record without a time, and the tokens of a cached answer looked like new ones. [#198](https://github.com/leonardovida/duckdb-ai/pull/198)
 - `ai_parse_document()` no longer hides the error of a partly parsed document. By default the query fails, and `fail_on_error := false` returns the parsed elements and a row with the error. [#199](https://github.com/leonardovida/duckdb-ai/pull/199)
 - A failed event stream in `ai_provider_call()` and a failed Cloudflare decision tell the provider's reason. [#199](https://github.com/leonardovida/duckdb-ai/pull/199)
+- `ai_agg()` and `ai_summarize_agg()` keep rows whole when a group is longer than `max_context_chars`. They cut it after an exact number of characters, so the model could read `total 17` in one request and `9190` in another. [#201](https://github.com/leonardovida/duckdb-ai/pull/201)
+- `response_schema` in `ai_agg()` applies to the final answer of such a group. Every part of the group had to match it too, so the facts in it were lost before the last request. [#201](https://github.com/leonardovida/duckdb-ai/pull/201)
 
 ## 0.13.1 - 2026-12-24
 

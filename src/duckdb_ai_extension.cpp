@@ -4362,7 +4362,10 @@ std::string BuildAiAggregatePrompt(const AiAggregateBindData &bind_data, const s
 		    bind_data.instruction + "\n\nInput values:\n";
 	}
 	prompt += values;
-	prompt += "\n\nInput row count: " + std::to_string(row_count);
+	if (!intermediate) {
+		// A portion holds only some of the rows.
+		prompt += "\n\nInput row count: " + std::to_string(row_count);
+	}
 	return prompt;
 }
 
@@ -4370,24 +4373,37 @@ idx_t CharacterCount(const std::string &text) {
 	return NumericCast<idx_t>(duckdb_ai::Utf8CharacterCount(text));
 }
 
-//! Splits UTF-8 text into pieces of at most max_chars characters, never inside a character.
-std::vector<std::string> SplitAggregateValues(const std::string &values, idx_t max_chars) {
+//! Splits text into pieces of at most max_chars characters. Rows stay whole, so that no fact ends up in two requests.
+//! Only a row that is too long itself is split, between two words if possible and never inside a UTF-8 character.
+std::vector<std::string> SplitAggregateValues(const std::string &values, const std::string &separator,
+                                              idx_t max_chars) {
 	std::vector<std::string> chunks;
 	idx_t start = 0;
-	idx_t characters = 0;
-	for (idx_t i = 0; i < values.size(); i++) {
-		if ((static_cast<unsigned char>(values[i]) & 0xc0U) == 0x80) {
-			continue;
+	while (start < values.size()) {
+		auto end = start;
+		for (idx_t characters = 0; end < values.size(); end++) {
+			if ((static_cast<unsigned char>(values[end]) & 0xc0U) != 0x80 && characters++ == max_chars) {
+				break;
+			}
 		}
-		if (characters == max_chars) {
-			chunks.push_back(values.substr(start, i - start));
-			start = i;
-			characters = 0;
+		auto next = end;
+		if (end < values.size()) {
+			// The separator may start right after the last character that fits.
+			auto window = values.substr(start, end - start + separator.size());
+			auto row_end = separator.empty() ? std::string::npos : window.rfind(separator);
+			auto word_end = window.find_last_of(" \t\r\n", end - start - 1);
+			if (row_end != std::string::npos) {
+				end = start + row_end;
+				next = end + separator.size();
+			} else if (word_end != std::string::npos && word_end >= (end - start) / 2) {
+				end = start + word_end + 1;
+				next = end;
+			}
 		}
-		characters++;
-	}
-	if (start < values.size()) {
-		chunks.push_back(values.substr(start));
+		if (end > start) {
+			chunks.push_back(values.substr(start, end - start));
+		}
+		start = next;
 	}
 	return chunks;
 }
@@ -4406,7 +4422,7 @@ std::vector<std::string> PackAggregateValues(const std::vector<std::string> &val
 				packed.clear();
 				packed_chars = 0;
 			}
-			auto split = SplitAggregateValues(value, max_chars);
+			auto split = SplitAggregateValues(value, separator, max_chars);
 			chunks.insert(chunks.end(), std::make_move_iterator(split.begin()), std::make_move_iterator(split.end()));
 			continue;
 		}
@@ -4445,7 +4461,7 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 		                            static_cast<unsigned long long>(bind_data.max_context_chars));
 	}
 
-	auto chunks = SplitAggregateValues(values, bind_data.max_context_chars);
+	auto chunks = SplitAggregateValues(values, bind_data.separator, bind_data.max_context_chars);
 	for (idx_t level = 0; chunks.size() > 1; level++) {
 		if (level >= 32) {
 			throw InvalidInputException("AI aggregate hierarchical reduction did not converge after 32 levels");
@@ -4462,6 +4478,9 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 			job.input = std::move(chunks[i]);
 			job.options = bind_data.options;
 			job.options.function_name += "_map";
+			// The schema describes the final answer. A portion that had to match it would lose the other evidence.
+			job.options.response_format.clear();
+			job.options.response_schema.clear();
 			job.options.parent_operation_id = root_operation_id;
 			job.options.operation_id = root_operation_id + ":map:" + std::to_string(level) + ":" + std::to_string(i);
 			job.fail_on_error = bind_data.options.fail_on_error;

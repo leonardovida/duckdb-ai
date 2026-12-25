@@ -2694,6 +2694,54 @@ def assert_hierarchical_aggregate(output: str):
         raise AssertionError(f"non-converging aggregate was not stopped promptly: {non_converging_requests} requests")
 
 
+def run_duckdb_aggregate_rows(duckdb_path: Path, base_url: str):
+    rows = [f"Order {i} total {i * i * 1117} EUR" for i in range(1, 41)]
+    note = " ".join(f"word{i}" for i in range(60))
+    sql = f"""
+        SET duckdb_ai_provider = 'openai';
+        SET duckdb_ai_aggregate_model = 'mock-aggregate';
+        SET duckdb_ai_base_url = '{base_url}';
+        SET duckdb_ai_timeout_seconds = 5;
+        SELECT ai_agg(value, 'Add the totals', max_context_chars := 150,
+                      response_schema := '{{"type":"object","properties":{{"sum":{{"type":"integer"}}}}}}'
+                      ORDER BY i)
+        FROM (SELECT i, 'Order ' || i || ' total ' || (i * i * 1117) || ' EUR' AS value FROM range(1, 41) t(i));
+        SELECT ai_agg(value, 'Read the note', max_context_chars := 150) FROM (SELECT '{note}' AS value);
+    """
+    result = subprocess.run(
+        [str(duckdb_path), "-bail", "-c", sql],
+        cwd=repo_root(),
+        env={**os.environ, "OPENAI_API_KEY": "test-key"},
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise AssertionError(f"duckdb aggregate rows smoke exited with {result.returncode}\n{result.stdout}")
+    portions, answers = [], []
+    for request in MockProviderHandler.completion_requests:
+        prompt = request["messages"][-1]["content"]
+        values = prompt.split("\n\nInput values:\n", 1)[1]
+        final = "Input row count: " in prompt
+        if final != ("response_format" in request) and "Read the note" not in prompt:
+            raise AssertionError(f"only the final request may have the row count and the answer schema: {request}")
+        if final:
+            answers.append(values)
+        elif "Order" in values or "word" in values:
+            portions.append(values)
+    if len(answers) != 2 or not answers[0].endswith("Input row count: 40"):
+        raise AssertionError(f"expected one final request for each group, got {answers}")
+    if max(len(portion) for portion in portions) > 150:
+        raise AssertionError(f"a request is longer than max_context_chars: {portions}")
+    sent = [row for portion in portions if "Order" in portion for row in portion.split("\n---\n")]
+    if sorted(sent) != sorted(rows):
+        raise AssertionError(f"rows of a large group must reach the model whole and once: {sent}")
+    words = [word for portion in portions if "word" in portion for word in portion.split()]
+    if sorted(words) != sorted(note.split()):
+        raise AssertionError(f"a long row must be split between words: {words}")
+
+
 def run_duckdb_optimized_classifier(duckdb_path: Path, base_url: str) -> str:
     sql = f"""
         SET duckdb_ai_provider = 'openai';
@@ -3003,6 +3051,8 @@ def main():
         MockProviderHandler.reset()
         hierarchical_output = run_duckdb_hierarchical_aggregate(args.duckdb, f"http://127.0.0.1:{port}")
         assert_hierarchical_aggregate(hierarchical_output)
+        MockProviderHandler.reset()
+        run_duckdb_aggregate_rows(args.duckdb, f"http://127.0.0.1:{port}")
         MockProviderHandler.reset()
         optimized_classifier_output = run_duckdb_optimized_classifier(args.duckdb, f"http://127.0.0.1:{port}")
         assert_optimized_classifier(optimized_classifier_output)

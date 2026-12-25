@@ -170,9 +170,11 @@ select just the missing vectors.
 ## Context-safe aggregate reduction
 
 `ai_agg()` and `ai_summarize_agg()` never truncate grouped input. Groups within
-`max_context_chars` use one final request. Larger groups are split on UTF-8-safe
-boundaries, mapped concurrently into compact evidence, packed, and recursively
-reduced until one final request fits. Every child uses the parent query's
+`max_context_chars` use one final request. Larger groups are split between rows,
+mapped concurrently into compact evidence, packed, and recursively reduced until
+one final request fits. Only a row that is longer than `max_context_chars` is
+split itself, between two words where possible. `response_format` and
+`response_schema` apply to the final request. Every child uses the parent query's
 operation tree for usage attribution. Set `overflow_policy := 'error'` to reject
 an oversized group before any provider call. Hierarchical reduction also stops
 immediately with an explicit error when a provider's intermediate responses do
