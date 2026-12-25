@@ -125,6 +125,7 @@ include SQL API changes and patch versions should preserve the SQL API.
 - Kimi K3 models have built-in prices for `ai_estimate_cost()`, `use_builtin_model_prices` and `tenant_budget_usd`. A tenant budget was an error with these models. [#241](https://github.com/leonardovida/duckdb-ai/pull/241)
 - Cached tokens of Kimi K3 models count at 10% of the input price, and at 5% for `kimi-k3.1-pro-highspeed`, as Moonshot bills them. They counted at 50%. [#241](https://github.com/leonardovida/duckdb-ai/pull/241)
 - With `on_error := 'null'`, a text that the embedding model rejects, such as one that is too long, no longer makes every text of its request NULL. A request has up to 512 texts, and `ai_enrich()` gave up on them after 3 runs. The current error messages of OpenAI, Mistral, Ollama, llama.cpp and others were not recognized. [#242](https://github.com/leonardovida/duckdb-ai/pull/242)
+- `ai_classify()`, `ai_classify_labels()`, `ai_filter()`, `ai_score()` and similar functions read a long reply quickly. A reply of 200 KB with many quotes or separators blocked a query for up to 11 seconds. Records with deeply nested objects bind at once. The time doubled with each level, and 28 levels took 35 seconds. [#243](https://github.com/leonardovida/duckdb-ai/pull/243)
 
 ## 0.13.1 - 2026-12-24
 

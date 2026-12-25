@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -68,6 +69,8 @@ def run(duckdb_path):
             elif content.startswith("DEEP:"):
                 depth = int(content[5:])
                 content = '{"a":' + "[" * depth + "]" * depth + "}"
+            elif content.startswith("REPEAT:"):
+                content = "billing: " + content[7:] * 200000
             self.reply(
                 {
                     "choices": [{"message": {"role": "assistant", "content": content}, "finish_reason": finish}],
@@ -138,6 +141,13 @@ def run(duckdb_path):
         assert value(f"ai_classify({reply('bug report: crash')}, ['bug', 'bug report'])") == "bug report"
         assert value(f"ai_classify({reply('P1: urgent')}, ['P1: urgent', 'P2'])") == "P1: urgent"
         query(f"SELECT ai_classify({reply('not sure')}, {labels});", error="outside the allowed label set")
+        # Reading a long reply takes less than a second. The time once grew with the square of the length.
+        start = time.monotonic()
+        for text in ("**", "a: ", "a; ", "1. "):
+            assert value(f"ai_classify({reply('REPEAT:' + text)}, {labels})") == "billing", text
+            named = value(f"ai_classify_labels({reply('REPEAT:' + text)}, {labels})::VARCHAR")
+            assert named == "[billing]", (text, named)
+        assert time.monotonic() - start < 30, time.monotonic() - start
         # A label that is only the start of another word does not match.
         for text, choices in [("C++", "['C', 'Rust']"), ("café", "['caf', 'bar']"), ("技术支持", "['技术', '账单']")]:
             query(f"SELECT ai_classify({reply(text)}, {choices});", error="outside the allowed label set")
@@ -367,6 +377,12 @@ def run(duckdb_path):
 
         # Deeply nested replies fail cleanly instead of overflowing the stack.
         assert value(f"ai_extract_record({reply('DEEP:30000')}, '{schema}', on_error := 'null') IS NULL") is True
+        # Each level of nested objects is read once. The time once doubled with every level.
+        nested = '{"type":"integer"}'
+        for _ in range(60):
+            nested = '{"type":"object","properties":{"a":' + nested + "}}"
+        rows = query(f"DESCRIBE SELECT * FROM ai_complete_record('x', '{nested}');")
+        assert rows[0]["column_type"].count("STRUCT(") == 59, rows
 
         # Reasoning blocks are removed; a reply cut off by max_tokens is an error, and its tokens are still logged.
         # Many chat templates put the opening tag in the prompt, so that the reply only has the closing one.
