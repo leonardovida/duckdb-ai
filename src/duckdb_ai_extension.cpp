@@ -6174,16 +6174,23 @@ std::string UnescapeSql(const std::string &sql, const std::string &query) {
 	const std::string quoted_punctuation = StringUtil::Contains(LowerAscii(query), "escape") ? "" : "_";
 	std::string result;
 	size_t quoted_end = 0;
+	char escaped_quote = 0;
 	for (size_t i = 0; i < sql.size(); i++) {
 		if (i >= quoted_end) {
 			quoted_end = SkipQuotedSql(sql, i);
+			escaped_quote = 0;
 		}
 		if (sql[i] == '\\' && i + 1 < sql.size()) {
-			auto &escaped = i < quoted_end ? quoted_punctuation : punctuation;
-			if (sql[i + 1] == '\\') {
+			auto next = sql[i + 1];
+			if (next == '\\') {
 				// The two in a pattern such as '\\_' stand for one backslash.
 				result += sql[i++];
-			} else if (escaped.find(sql[i + 1]) != std::string::npos) {
+			} else if (i >= quoted_end && punctuation.find(next) != std::string::npos) {
+				// In \'\d+\', the string starts and ends with an escaped quote.
+				quoted_end = SkipQuotedSql(sql, ++i);
+				escaped_quote = next;
+			} else if (i < quoted_end &&
+			           (next == escaped_quote || quoted_punctuation.find(next) != std::string::npos)) {
 				i++;
 			}
 		}
