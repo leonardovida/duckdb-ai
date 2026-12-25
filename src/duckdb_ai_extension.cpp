@@ -890,6 +890,11 @@ bool TryGetOptionType(const std::string &name, LogicalType &type) {
 	return option != nullptr;
 }
 
+bool IsDecisionFunction(const std::string &function_name) {
+	return function_name == "ai_decide" || function_name == "ai_jev" || function_name == "ai_decision_request_json" ||
+	       function_name == "ai_decision_plan";
+}
+
 //! Options that one function family handles itself, listed so its error message can suggest them.
 std::vector<std::string> FunctionOnlyOptions(const std::string &function_name) {
 	if (function_name == "ai_classify" || function_name == "ai_classify_labels" ||
@@ -1454,8 +1459,8 @@ void ApplyNamedOption(ClientContext &context, duckdb_ai::CompletionOptions &opti
 	if (!TryGetOptionType(name, target_type)) {
 		ThrowUnsupportedOption(options.function_name, name);
 	}
-	if (name == "fallback" && (options.function_name == "ai_provider_call" || options.function_name == "ai_decide" ||
-	                           options.function_name == "ai_jev")) {
+	if (name == "fallback" &&
+	    (options.function_name == "ai_provider_call" || IsDecisionFunction(options.function_name))) {
 		throw BinderException("%s does not support fallback, because its request is written for one provider",
 		                      options.function_name);
 	}
@@ -1867,9 +1872,7 @@ void ApplyOneAiProviderSecret(ClientContext &context, duckdb_ai::CompletionOptio
 	// Chat providers switch to a separate decision API for ai_decide, so a chat model stored in their secret
 	// does not apply. TypeSafe and systemone secrets name decision models.
 	bool decision_on_chat_provider =
-	    (options.function_name == "ai_decide" || options.function_name == "ai_jev" ||
-	     options.function_name == "ai_decision_request_json" || options.function_name == "ai_decision_plan") &&
-	    provider != "typesafe" && provider != "systemone";
+	    IsDecisionFunction(options.function_name) && provider != "typesafe" && provider != "systemone";
 	if (options.model.empty() && !decision_on_chat_provider) {
 		TryReadSecretString(secret, "model", options.model);
 	}
@@ -9017,6 +9020,10 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 	auto data = make_uniq<DecisionBindData>();
 	data->function_name = name;
 	ApplySettings(context, data->options, AiModelSettingKind::TASK);
+	if (data->options.on_error == "capture") {
+		// The session setting is for all functions. Without a field for the error, a failed row is NULL.
+		data->options.on_error = "null";
+	}
 	// Transport settings are shared, but chat model/endpoint/generation defaults must not leak into
 	// decision-model requests. ai_jev always targets TypeSafe; ai_decide keeps the session provider.
 	if (jev) {
@@ -9054,32 +9061,24 @@ unique_ptr<FunctionData> DecisionBind(ClientContext &context, BoundScalarFunctio
 			}
 			(option == "batch_size" ? data->batch_size : data->max_request_bytes) = NumericCast<idx_t>(value);
 		} else {
-			static const std::set<std::string> allowed = {"model",
-			                                              "cache_namespace",
-			                                              "cache_ttl_seconds",
-			                                              "cache_max_entries",
-			                                              "return_result",
-			                                              "use_builtin_model_prices",
-			                                              "secret",
-			                                              "base_url",
-			                                              "on_error",
-			                                              "timeout_seconds",
-			                                              "retry_count",
-			                                              "retry_backoff_ms",
-			                                              "max_concurrent_requests",
-			                                              "min_request_interval_ms",
-			                                              "token_limit_per_minute",
-			                                              "allowed_hosts",
-			                                              "cache"};
-			static const std::set<std::string> decide_only = {"provider", "profile", "secret_name"};
-			if (!allowed.count(option) && (jev || !decide_only.count(option))) {
-				vector<string> supported(allowed.begin(), allowed.end());
-				supported.insert(supported.end(), {"batch_size", "max_request_bytes"});
+			// The options of an embedding request. The others, such as temperature, need a prompt or an output.
+			static const std::set<std::string> provider_options = {"provider", "profile", "secret_name"};
+			auto accepts = [&](const AiOptionSpec &shared) {
+				return shared.embedding && !(jev && provider_options.count(shared.name));
+			};
+			auto shared = FindAiOption(option);
+			if (option != "return_result" && option != "fallback" && !(shared && accepts(*shared))) {
+				vector<string> supported {"return_result", "batch_size", "max_request_bytes"};
+				for (auto &entry : AiOptions()) {
+					if (accepts(entry) && !entry.synonym) {
+						supported.emplace_back(entry.name);
+					}
+				}
 				if (name != "ai_decision_request_json") {
 					supported.emplace_back("include_probabilities");
 				}
 				if (!jev) {
-					supported.insert(supported.end(), {"pack_rows", "profile", "provider"});
+					supported.emplace_back("pack_rows");
 				}
 				if (name == "ai_decide") {
 					supported.insert(supported.end(), {"eval", "eval_run"});

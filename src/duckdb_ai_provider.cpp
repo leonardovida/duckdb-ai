@@ -4281,6 +4281,11 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 			}
 		}
 	}
+	if (!has_output_price && IsDecisionProtocol(config.protocol)) {
+		// Decisions are charged by their input, so a price for it is enough.
+		output_price = 0;
+		has_output_price = true;
+	}
 	if (!has_input_price || !has_output_price || result.prompt_tokens < 0 || result.completion_tokens < 0) {
 		return -1;
 	}
