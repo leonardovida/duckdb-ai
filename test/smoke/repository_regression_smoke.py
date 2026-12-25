@@ -192,6 +192,11 @@ def run(duckdb_path):
         schema_check('{"card":1}', dependent, False, "missing dependent property")
         schema_check('{"card":1,"address":"x"}', dependent, True, "dependent schema")
         schema_check('{"cash":1}', dependent, True, "dependent schema without its property")
+        # Schemas before draft 2019-09 use one keyword for a list of properties and for a schema.
+        for rule in (["address"], {"required": ["address"]}):
+            schema_check('{"card":1}', {"dependencies": {"card": rule}}, False, "missing dependency")
+            schema_check('{"card":1,"address":"x"}', {"dependencies": {"card": rule}}, True, "dependency")
+            schema_check('{"cash":1}', {"dependencies": {"card": rule}}, True, "dependency without its property")
         schema_check("[9007199254740992,9007199254740993]", {"uniqueItems": True}, True, "distinct large integers")
         schema_check("[9007199254740992,9007199254740992.0]", {"uniqueItems": True}, False, "equal integer and real")
         schema_check(

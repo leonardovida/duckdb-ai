@@ -25,6 +25,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_usage()` has the token counts of Ollama embeddings, and the cost of embeddings from servers that report only `total_tokens`. Both were `NULL`. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
 - `batch_count` in `ai_usage_summary()` counts the requests of every `ai_agg()` and `ai_summarize_agg()` group. It was 1 for all groups together, because they shared one `operation_id`. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
 - The `metadata` of `ai_classify_result()` and `ai_classify_optimized()` names the model that answered. After a `fallback` it named the model that failed. [#186](https://github.com/leonardovida/duckdb-ai/pull/186)
+- `ai_complete_json()`, `ai_complete_record()` and `ai_extract_record()` check the `dependencies` keyword of older JSON Schemas. It had no effect. [#187](https://github.com/leonardovida/duckdb-ai/pull/187)
+- A `pattern` that RE2 does not support is an error everywhere in a JSON Schema. Inside `anyOf`, `oneOf`, `not`, `if` and `contains` it only counted as "does not match", so a wrong reply could pass. [#187](https://github.com/leonardovida/duckdb-ai/pull/187)
 
 ## 0.13.1 - 2026-12-24
 

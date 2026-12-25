@@ -969,7 +969,16 @@ void ExtractSchemaPropertyList(const JsonValue &root, const JsonValue &schema_p,
 	expansion.active.pop_back();
 }
 
-bool RegexMatches(const std::string &value, const std::string &pattern, const std::string &path, std::string &error) {
+struct SchemaValidationContext {
+	const JsonValue &root;
+	std::vector<std::pair<const JsonValue *, const JsonValue *>> references;
+	//! A problem of the schema itself. It is reported even when "not" or "anyOf" would turn it into a match.
+	std::string schema_error;
+};
+
+//! Returns false for an invalid pattern too, and then sets the schema error.
+bool RegexMatches(const std::string &value, const std::string &pattern, const std::string &path,
+                  SchemaValidationContext &context) {
 	static std::mutex regex_cache_mutex;
 	static std::unordered_map<std::string, std::shared_ptr<duckdb_re2::RE2>> regex_cache;
 	constexpr size_t max_regex_cache_entries = 256;
@@ -984,7 +993,7 @@ bool RegexMatches(const std::string &value, const std::string &pattern, const st
 				}
 				regex = std::make_shared<duckdb_re2::RE2>(pattern);
 				if (!regex->ok()) {
-					error = path + " schema pattern is invalid: " + regex->error();
+					context.schema_error = path + " schema pattern is invalid: " + regex->error();
 					return false;
 				}
 				regex_cache.emplace(pattern, regex);
@@ -994,16 +1003,10 @@ bool RegexMatches(const std::string &value, const std::string &pattern, const st
 		}
 		return duckdb_re2::RE2::PartialMatch(duckdb_re2::StringPiece(value.data(), value.size()), *regex);
 	} catch (std::exception &ex) {
-		error = path + " schema pattern is invalid: " + ex.what();
+		context.schema_error = path + " schema pattern is invalid: " + ex.what();
 		return false;
 	}
 }
-
-struct SchemaValidationContext {
-	const JsonValue &root;
-	std::vector<std::pair<const JsonValue *, const JsonValue *>> references;
-	std::string schema_error;
-};
 
 bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &schema, const std::string &path,
                                     std::string &error, SchemaValidationContext &context) {
@@ -1185,9 +1188,8 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 		}
 		auto pattern_schema = ObjectField(schema, "pattern");
 		if (pattern_schema && pattern_schema->type == JsonValueType::STRING) {
-			std::string pattern_error;
-			if (!RegexMatches(value.string_value, pattern_schema->string_value, path, pattern_error)) {
-				error = pattern_error.empty() ? path + " does not match schema pattern" : pattern_error;
+			if (!RegexMatches(value.string_value, pattern_schema->string_value, path, context)) {
+				error = path + " does not match schema pattern";
 				return false;
 			}
 		}
@@ -1245,13 +1247,8 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 		if (pattern_properties_schema && pattern_properties_schema->type == JsonValueType::OBJECT) {
 			for (auto &property : value.object_value) {
 				for (auto &pattern_schema : pattern_properties_schema->object_value) {
-					std::string pattern_error;
 					if (!RegexMatches(property.first, pattern_schema.first, JsonPathChild(path, property.first),
-					                  pattern_error)) {
-						if (!pattern_error.empty()) {
-							error = pattern_error;
-							return false;
-						}
+					                  context)) {
 						continue;
 					}
 					if (additional_schema) {
@@ -1264,34 +1261,26 @@ bool ValidateJsonValueAgainstSchema(const JsonValue &value, const JsonValue &sch
 				}
 			}
 		}
-		auto dependent_required_schema = ObjectField(schema, "dependentRequired");
-		if (dependent_required_schema && dependent_required_schema->type == JsonValueType::OBJECT) {
-			for (auto &dependency : dependent_required_schema->object_value) {
-				if (value.object_value.find(dependency.first) == value.object_value.end() ||
-				    dependency.second.type != JsonValueType::ARRAY) {
-					continue;
-				}
-				for (auto &required : dependency.second.array_value) {
-					if (required.type != JsonValueType::STRING) {
-						continue;
-					}
-					if (value.object_value.find(required.string_value) == value.object_value.end()) {
-						error = JsonPathChild(path, required.string_value) + " is required by dependentRequired";
-						return false;
-					}
-				}
+		// "dependencies" is the name of both keywords before draft 2019-09.
+		for (std::string keyword : {"dependentRequired", "dependentSchemas", "dependencies"}) {
+			auto dependencies = ObjectField(schema, keyword);
+			if (!dependencies || dependencies->type != JsonValueType::OBJECT) {
+				continue;
 			}
-		}
-		auto dependent_schemas = ObjectField(schema, "dependentSchemas");
-		if (dependent_schemas && dependent_schemas->type == JsonValueType::OBJECT) {
-			for (auto &dependency : dependent_schemas->object_value) {
+			for (auto &dependency : dependencies->object_value) {
 				if (value.object_value.find(dependency.first) == value.object_value.end()) {
 					continue;
 				}
+				for (auto &required : dependency.second.array_value) {
+					if (required.type == JsonValueType::STRING &&
+					    value.object_value.find(required.string_value) == value.object_value.end()) {
+						error = JsonPathChild(path, required.string_value) + " is required by " + keyword;
+						return false;
+					}
+				}
 				std::string child_error;
 				if (!ValidateJsonValueAgainstSchema(value, dependency.second, path, child_error, context)) {
-					error =
-					    path + " failed the schema in dependentSchemas for " + dependency.first + ": " + child_error;
+					error = path + " failed the schema in " + keyword + " for " + dependency.first + ": " + child_error;
 					return false;
 				}
 			}

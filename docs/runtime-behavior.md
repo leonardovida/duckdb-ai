@@ -457,9 +457,12 @@ embedding arrays, `ai_complete_json()` validation, and
 documented JSON Schema subset rather than full JSON Schema draft parity.
 Schema `pattern` checks use RE2-compatible regular expressions so validation
 has bounded-time matching behavior; constructs unsupported by RE2 are rejected.
+A pattern or `$ref` that cannot be checked is an error, also inside `anyOf` or
+`not`.
 
-`if`, `then`, `else` and `dependentSchemas` are checked like `allOf`, `anyOf`,
-`oneOf` and `not`.
+`if`, `then`, `else`, `dependentSchemas`, `dependentRequired` and the older
+`dependencies` are checked like `allOf`, `anyOf`, `oneOf` and `not`. `format`,
+`unevaluatedProperties` and `unevaluatedItems` are not checked.
 
 Type unions accept only their listed types. Nested boolean schemas are supported:
 `true` allows any value and `false` rejects every value. String `minLength` and
