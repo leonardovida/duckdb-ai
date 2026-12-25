@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import threading
 import time
@@ -109,6 +110,17 @@ def main(duckdb):
     query = "FROM ai_query_data('how many orders');"
     rows = run(query + "INSERT INTO orders VALUES (20); " + query, "SELECT count(*) AS n FROM orders")
     assert rows == [{"n": 20}, {"n": 21}] and len(requests) == 1, (rows, len(requests))
+
+    # Table functions of DuckDB's own extensions that are named after a change are not read-only. A new one belongs in
+    # FunctionHasSideEffects(), or in this set when it only reads.
+    header = ROOT / "duckdb/src/include/duckdb/main/extension_entries.hpp"
+    names = re.findall(r'"(\w+)", "\w+", CatalogType::TABLE_FUNCTION_ENTRY', header.read_text())
+    changes = "add alter attach cancel cleanup clear close commit configure copy create delete destroy drop execute expire flush"
+    changes += " generate insert load merge pause remove rename repair replace resume rewrite rollback serve set start stop update"
+    changing = [name for name in names if set(changes.split()) & set(name.split("_"))]
+    calls = ", ".join(f"('{name}')" for name in changing)
+    rows = run(f"SELECT name FROM (VALUES {calls}) t(name) WHERE ai_is_read_only_sql('FROM ' || name || '()');")
+    assert len(changing) > 50 and [row["name"] for row in rows] == ["iceberg_load_table_response"], (changing, rows)
 
     # Groups of one aggregate run at the same time, up to the configured limit, and keep their own values. Without a
     # configured limit, each DuckDB thread runs up to eight.

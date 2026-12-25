@@ -50,6 +50,8 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_evaluate_binary()` accepts a prepared statement parameter as threshold. It failed with "threshold must be constant". [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
 - `ai_eval()` accepts provider aliases in `cost_per_1000`, as in `models`. `claude/claude-haiku-5-5` was rejected as a key. [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
 - The documented examples of `ai_parse_document()` and `CREATE EXTERNAL MODEL` for Azure run. The first was not valid SQL, and the second had no `BASE_URL` in its secret, so its key could not be sent. [#195](https://github.com/leonardovida/duckdb-ai/pull/195)
+- `ai_is_read_only_sql()` and the SQL functions reject more functions that change something, such as `dbgen()`, `s3_delete_bucket()`, `iceberg_expire_snapshots()` and `mssql_exec()`, and `nextval()` in the `FOR` of a `PIVOT`. They passed as read-only. [#197](https://github.com/leonardovida/duckdb-ai/pull/197)
+- `postgres_query()`, `sqlite_query()`, `odbc_query()` and similar functions only count as read-only when the SQL that they send is a plain string with one read-only `SELECT`. `postgres_query('db', 'DELETE FROM t RETURNING *')` passed. [#197](https://github.com/leonardovida/duckdb-ai/pull/197)
 
 ## 0.13.1 - 2026-12-24
 

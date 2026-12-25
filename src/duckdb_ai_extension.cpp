@@ -40,12 +40,16 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
+#include "duckdb/parser/expression/comparison_expression.hpp"
+#include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/subquery_expression.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/parser/query_node/recursive_cte_node.hpp"
 #include "duckdb/parser/query_node/set_operation_node.hpp"
 #include "duckdb/parser/statement/select_statement.hpp"
+#include "duckdb/parser/tableref/basetableref.hpp"
+#include "duckdb/parser/tableref/pivotref.hpp"
 #include "duckdb/parser/tableref/showref.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -7081,22 +7085,39 @@ bool FunctionHasSideEffects(const std::string &name) {
 	    "force_checkpoint", "nextval", "register_external_resource", "register_external_resource_type", "setseed",
 	    "setval", "truncate_duckdb_logs", "write_log",
 	    // These run SQL that is only known during execution.
-	    "json_execute_serialized_sql", "query",
-	    // These send any statement to an attached database.
-	    "mssql_execute", "mysql_execute", "postgres_execute"};
+	    "fuzz_all_functions", "fuzzyduck", "json_execute_serialized_sql", "query", "sqlsmith",
+	    // Extensions: these create tables, write files, start a server or change the session.
+	    "bigquery_extract", "bigquery_load", "dbgen", "dsdgen", "iceberg_to_ducklake", "load_aws_credentials",
+	    "quack_generate_keys", "quack_identify", "remove_iceberg_schema_properties", "remove_iceberg_table_properties",
+	    "set_iceberg_schema_properties", "set_iceberg_table_properties", "start_ui", "start_ui_server",
+	    "stop_ui_server"};
 	if (functions.find(name) != functions.end()) {
 		return true;
 	}
-	// MotherDuck and DuckLake name their functions after the action, such as md_delete_flight() and
-	// ducklake_expire_snapshots().
-	static const std::unordered_set<std::string> actions = {
-	    "add",  "cancel", "cleanup", "create", "delete", "drop",    "expire", "flush", "grant",  "interrupt",
-	    "link", "merge",  "pause",   "resume", "revoke", "rewrite", "run",    "set",   "unlink", "update"};
 	auto parts = StringUtil::Split(name, '_');
-	return parts.size() > 2 && (parts[0] == "md" || parts[0] == "ducklake") && actions.find(parts[1]) != actions.end();
+	if (parts.size() < 2) {
+		return false;
+	}
+	// Any extension: postgres_execute() and adbc_execute() send any statement to another database, and functions such
+	// as __aws__s3__bucket__destroy() run CREATE and DROP EXTERNAL RESOURCE.
+	if (parts.back() == "execute" ||
+	    (StringUtil::StartsWith(name, "__") && (parts.back() == "create" || parts.back() == "destroy"))) {
+		return true;
+	}
+	// These extensions name such functions after the action: md_delete_flight(), s3_delete_bucket(), mssql_exec().
+	static const std::unordered_set<std::string> extensions = {
+	    "bigquery", "cloudformation", "ducklake", "glue",  "iceberg", "md",       "mssql",
+	    "mysql",    "odbc",           "postgres", "quack", "s3",      "s3tables", "sqlite"};
+	static const std::unordered_set<std::string> actions = {
+	    "add",      "alter",  "attach", "begin", "cancel", "cleanup", "clear",   "close",  "commit", "configure",
+	    "copy",     "create", "delete", "dml",   "drop",   "exec",    "expire",  "flush",  "grant",  "interrupt",
+	    "link",     "merge",  "pause",  "pin",   "rename", "repair",  "replace", "resume", "revoke", "rewrite",
+	    "rollback", "run",    "serve",  "set",   "stop",   "unlink",  "update"};
+	return extensions.find(parts[0]) != extensions.end() && actions.find(parts[1]) != actions.end();
 }
 
 void RequireReadOnlyNode(QueryNode &node);
+bool ValidateReadOnlySql(const std::string &sql, std::string &error);
 
 //! Checks the type of a query and of the queries that its WITH clauses and set operations contain.
 void RequireSelectNode(QueryNode &node) {
@@ -7124,12 +7145,49 @@ void RequireSelectNode(QueryNode &node) {
 	}
 }
 
+//! Checks the SQL text of functions that send it to another database, such as postgres_query('db', 'SELECT ...').
+void RequireReadOnlyText(const FunctionExpression &function, const std::string &name) {
+	static const std::unordered_map<std::string, idx_t> text_positions = {
+	    {"bigquery_query", 1}, {"gpu_execution", 0},       {"mssql_scan", 1},      {"mssql_scan_params", 1},
+	    {"mysql_query", 1},    {"odbc_query", 1},          {"postgres_query", 1},  {"quack_query", 1},
+	    {"read_adbc", 1},      {"quack_query_by_name", 1}, {"snowflake_query", 0}, {"sqlite_query", 1}};
+	auto position = text_positions.find(name);
+	if (position == text_positions.end()) {
+		return;
+	}
+	bool valid = false;
+	std::string error = "it is not a plain string";
+	auto &arguments = function.GetArguments();
+	for (idx_t index = 0; index < arguments.size(); index++) {
+		auto argument = &arguments[index].GetExpression();
+		auto parameter = arguments[index].HasName() ? arguments[index].GetName() : argument->GetAlias();
+		if (argument->GetExpressionType() == ExpressionType::COMPARE_EQUAL) {
+			// An older way to name an argument: query = 'SELECT ...'.
+			auto &comparison = argument->Cast<ComparisonExpression>();
+			parameter = Identifier(comparison.Left().ToString());
+			argument = &comparison.Right();
+		}
+		if (parameter.empty() ? index == position->second : parameter == "query" || parameter == "sql") {
+			valid = argument->GetExpressionClass() == ExpressionClass::CONSTANT &&
+			        ValidateReadOnlySql(argument->Cast<ConstantExpression>().GetLiteral().text, error);
+			if (!valid) {
+				break;
+			}
+		}
+	}
+	if (!valid) {
+		throw InvalidInputException("%s() can only run one read-only SELECT statement here: %s", name, error);
+	}
+}
+
 void RequireReadOnlyExpression(ParsedExpression &expression) {
 	if (expression.GetExpressionClass() == ExpressionClass::FUNCTION) {
-		auto name = LowerAscii(expression.Cast<FunctionExpression>().FunctionName().GetIdentifierName());
+		auto &function = expression.Cast<FunctionExpression>();
+		auto name = LowerAscii(function.FunctionName().GetIdentifierName());
 		if (FunctionHasSideEffects(name)) {
 			throw InvalidInputException("function %s() is not read-only", name);
 		}
+		RequireReadOnlyText(function, name);
 	} else if (expression.GetExpressionClass() == ExpressionClass::SUBQUERY) {
 		RequireReadOnlyNode(*expression.Cast<SubqueryExpression>().Subquery()->node);
 	}
@@ -7139,7 +7197,7 @@ void RequireReadOnlyExpression(ParsedExpression &expression) {
 
 void RequireReadOnlyNode(QueryNode &node) {
 	RequireSelectNode(node);
-	// The iterator descends into FROM and WITH, but not into expressions.
+	// The iterator descends into FROM and WITH, but not into expressions, PIVOT columns and AT clauses.
 	ParsedExpressionIterator::EnumerateQueryNodeChildren(
 	    node, [](unique_ptr<ParsedExpression> &child) { RequireReadOnlyExpression(*child); },
 	    [](TableRef &ref) {
@@ -7147,6 +7205,14 @@ void RequireReadOnlyNode(QueryNode &node) {
 			    RequireSelectNode(*ref.Cast<SubqueryRef>().subquery->node);
 		    } else if (ref.type == TableReferenceType::SHOW_REF && ref.Cast<ShowRef>().query) {
 			    RequireSelectNode(*ref.Cast<ShowRef>().query);
+		    } else if (ref.type == TableReferenceType::BASE_TABLE && ref.Cast<BaseTableRef>().at_clause) {
+			    RequireReadOnlyExpression(*ref.Cast<BaseTableRef>().at_clause->ExpressionMutable());
+		    } else if (ref.type == TableReferenceType::PIVOT) {
+			    for (auto &pivot : ref.Cast<PivotRef>().pivots) {
+				    for (auto &expression : pivot.pivot_expressions) {
+					    RequireReadOnlyExpression(*expression);
+				    }
+			    }
 		    }
 	    });
 }
