@@ -2866,14 +2866,9 @@ bool GeminiOmitsSamplingParameters(const ProviderConfig &config) {
 	       model == "gemini-3.7-flash" || model == "gemini-3.6-flash" || model == "gemini-3.5-flash-lite";
 }
 
-bool OpenAIUsesFivePercentCache(const std::string &model) {
-	return model == "gpt-6.3-astra" || model == "gpt-6.2-astra" || model == "gpt-6.2-sol" || model == "gpt-6.1-terra" ||
-	       model == "gpt-6.1-sol";
-}
-
 bool OpenAIExplicitCacheModel(const std::string &model) {
 	return model == "gpt-5.6" || StartsWith(model, "gpt-5.6-") || StartsWith(model, "gpt-6-") ||
-	       StartsWith(model, "gpt-6.1-") || OpenAIUsesFivePercentCache(model);
+	       StartsWith(model, "gpt-6.1-") || StartsWith(model, "gpt-6.2-") || StartsWith(model, "gpt-6.3-");
 }
 
 //! Reads the number at a position in the name of a model and moves past it. Returns -1 if there is none. A longer run
@@ -4108,6 +4103,18 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 	auto prompt_token_details = YyjsonObjectGet(usage, "prompt_tokens_details");
 	result.cached_prompt_tokens = YyjsonIntegerOrMissing(prompt_token_details, "cached_tokens");
 	result.cache_creation_prompt_tokens = YyjsonIntegerOrMissing(prompt_token_details, "cache_write_tokens");
+	// Gemini and Grok count thinking only in the total, although it costs the same as other output.
+	if (result.prompt_tokens >= 0 && result.completion_tokens >= 0 &&
+	    result.total_tokens - result.prompt_tokens > result.completion_tokens) {
+		auto uncounted = result.total_tokens - result.prompt_tokens - result.completion_tokens;
+		auto thinking = YyjsonIntegerOrMissing(YyjsonObjectGet(usage, "completion_tokens_details"), "reasoning_tokens");
+		if (thinking < 0 && LowerAscii(config.model).find("gemini-") != std::string::npos) {
+			thinking = uncounted;
+		}
+		if (thinking > 0 && thinking <= uncounted) {
+			result.completion_tokens += thinking;
+		}
+	}
 	if (config.provider == "deepseek") {
 		auto cached = YyjsonIntegerOrMissing(usage, "prompt_cache_hit_tokens");
 		if (cached >= 0) {
@@ -4157,9 +4164,14 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 		}
 		if (TryFindBuiltinModelPrice(config.provider, config.model, operation, price)) {
 			// Long-context rates apply to the whole request. Leave explicit per-call prices untouched.
-			if (config.provider == "openai" && OpenAIExplicitCacheModel(model) && result.prompt_tokens > 272000) {
+			if (config.provider == "openai" && result.prompt_tokens > 272000 &&
+			    (OpenAIExplicitCacheModel(model) || model == "gpt-5.5" || model == "gpt-5.4")) {
 				price.input_token_price_per_million *= 2;
 				price.output_token_price_per_million *= 1.5;
+			}
+			if (config.provider == "xai" && result.prompt_tokens >= 200000) {
+				price.input_token_price_per_million *= 2;
+				price.output_token_price_per_million *= 2;
 			}
 			if (price.provider == "anthropic" && price.model == "claude-haiku-5-5" &&
 			    (result.prompt_tokens > 100000 ||
@@ -4190,29 +4202,10 @@ double EstimateCompletionCostUsd(const ProviderConfig &config, const CompletionO
 	        ? result.prompt_tokens
 	        : std::max<int64_t>(0, std::max<int64_t>(0, result.prompt_tokens - cached_prompt_tokens) -
 	                                   cache_creation_prompt_tokens);
-	auto cached_input_multiplier = config.protocol == "anthropic_messages" ? 0.1 : 0.5;
-	if (config.provider == "anthropic" && (model == "claude-fable-5-1" || model == "claude-fable-5-2" ||
-	                                       model == "claude-mythos-5-1" || model == "claude-mythos-5-2")) {
-		cached_input_multiplier = 0.025;
-	} else if (config.provider == "anthropic" && (model == "claude-opus-5-5" || model == "claude-opus-5-6" ||
-	                                              model == "claude-sonnet-5-5" || model == "claude-sonnet-5-6")) {
-		cached_input_multiplier = 0.05;
-	} else if (config.provider == "gemini" && (StartsWith(model, "gemini-4-") || model == "gemini-helium")) {
-		cached_input_multiplier = 0.05;
-	} else if (config.provider == "minimax" && model == "minimax-m4") {
-		cached_input_multiplier = 0.0625;
-	} else if (config.provider == "minimax" && model == "minimax-m3.1-flash") {
-		cached_input_multiplier = 0.1;
-	} else if (config.provider == "openai" && OpenAIExplicitCacheModel(model)) {
-		cached_input_multiplier = OpenAIUsesFivePercentCache(model) ? 0.05 : 0.1;
-	}
-	auto cache_creation_multiplier =
-	    config.protocol == "anthropic_messages" || (config.provider == "openai" && OpenAIExplicitCacheModel(model))
-	        ? 1.25
-	        : 1.0;
+	auto cache_rates = FindPromptCacheRates(config.model, config.protocol);
 	auto input_cost = static_cast<double>(billable_prompt_tokens) * input_price;
-	input_cost += static_cast<double>(cached_prompt_tokens) * input_price * cached_input_multiplier;
-	input_cost += static_cast<double>(cache_creation_prompt_tokens) * input_price * cache_creation_multiplier;
+	input_cost += static_cast<double>(cached_prompt_tokens) * input_price * cache_rates.read;
+	input_cost += static_cast<double>(cache_creation_prompt_tokens) * input_price * cache_rates.write;
 	auto output_cost = static_cast<double>(result.completion_tokens) * output_price;
 	auto cost = (input_cost + output_cost) / 1000000.0;
 	return HasEstimatedCost(cost) ? cost : -1;

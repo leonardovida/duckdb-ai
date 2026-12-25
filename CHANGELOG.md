@@ -86,6 +86,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_decide()` accepts Google's newer decision model `gemini-decision-2`, and later ones. They failed with `Gemini decisions require model gemini-decision-1`. The default stays `gemini-decision-1`, because the two models give different probabilities. [#211](https://github.com/leonardovida/duckdb-ai/pull/211)
 - `response_schema` works on llama.cpp servers from before December 2026, which ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 - `max_tokens` and `temperature` work with GPT-5 and GPT-6 deployments on Azure, which answered them with HTTP 400. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
+- Cost estimates and budgets use the price that each provider lists for cached prompt tokens. For GPT-5.4 and GPT-5.5, Gemini 3, DeepSeek, GLM, Grok, Kimi and Mistral Large, and for most models on OpenRouter, they counted cached tokens at half of the input price. The real price is 2% to 25% of it. [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
+- Thinking of Gemini and Grok models counts in `completion_tokens`, in the estimated cost and in budgets. These providers report it only in the total and charge for it as output, so most of the cost of a thinking model was missing. [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
+- Cost estimates include the higher price for long prompts of GPT-5.4 and GPT-5.5 (above 272,000 tokens) and Grok (from 200,000 tokens). [#212](https://github.com/leonardovida/duckdb-ai/pull/212)
 
 ## 0.13.1 - 2026-12-24
 

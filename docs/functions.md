@@ -1804,6 +1804,9 @@ SELECT ai_estimate_cost('openai', 'gpt-6-luna', 'decision', 1000, 0) AS usd;
 Returns `DOUBLE` or NULL for a NULL argument or unpriced route. Apply it
 per request before summing so long-context rates apply to the correct
 inputs. It uses the same standard rate and cache assumptions as `ai_usage`.
+Cache reads and writes cost the share of the input price that the provider
+lists for the model, for example 10% for reads with GPT-5.4. For a model without
+a known share, reads cost 50%, or 10% with the Anthropic protocol.
 It excludes contract discounts, regional fees, tool charges and profile
 overrides. For local response cache hits, use zero cost.
 
@@ -2295,7 +2298,8 @@ cached-token counts, elapsed time, retry count, HTTP status, cache hit flag,
 status, error, estimated cost, `tags` and `tenant`. `tags` holds the `log_tags` of the
 call, or NULL. `tenant` holds the [customer of the call](#ai_tenants), or NULL.
 Counts the provider did not report, and
-`http_status` for events without an HTTP call, are `NULL`. Character counts
+`http_status` for events without an HTTP call, are `NULL`. `completion_tokens`
+includes the thinking that the provider charges for. Character counts
 are Unicode characters. A reply that fails validation still records its token
 counts, with `status = 'error'` and the reason in `error`.
 

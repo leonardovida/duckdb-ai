@@ -318,6 +318,38 @@ def main(duckdb):
         row = run(query + "SELECT round(estimated_cost_usd, 6) AS cost FROM ai_usage();", "anthropic")[0]
         assert row["cost"] == cost, (model, row)
 
+    # Gemini and Grok count thinking only in total_tokens, but charge for it as output.
+    count = "SELECT completion_tokens AS output, total_tokens AS total, round(estimated_cost_usd, 6) AS cost FROM ai_usage();"
+    thinking = {"completion_tokens_details": {"reasoning_tokens": 400000}}
+    for provider, model, usage, output, cost in (
+        (
+            "gemini",
+            "gemini-4-carbon",
+            {"prompt_tokens": 1000, "completion_tokens": 0, "total_tokens": 101000},
+            100000,
+            2.004,
+        ),
+        (
+            "xai",
+            "grok-4.7",
+            {"prompt_tokens": 0, "completion_tokens": 100000, "total_tokens": 500000, **thinking},
+            500000,
+            3,
+        ),
+        # Other providers include it, and a total can count something else.
+        (
+            "openai",
+            "gpt-5.4",
+            {"prompt_tokens": 0, "completion_tokens": 500000, "total_tokens": 500000, **thinking},
+            500000,
+            7.5,
+        ),
+        ("openai", "gpt-5.4", {"prompt_tokens": 0, "completion_tokens": 100000, "total_tokens": 500000}, 100000, 1.5),
+    ):
+        mock.reply = {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": usage}
+        row = run(f"CREATE TABLE t AS SELECT ai_complete('hi', model := '{model}');" + count, provider)[0]
+        assert row == {"output": output, "total": usage["total_tokens"], "cost": cost}, (provider, model, row)
+
     # A page in another encoding is one failed row. It must not break the query, or ai_usage() afterwards.
     for page in ("<h1>Accès refusé</h1>".encode("latin-1"), bytes(range(128, 256)) * 40):
         mock.reply = page
