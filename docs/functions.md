@@ -1173,8 +1173,9 @@ label set fails (or returns NULL with `on_error := 'null'`) before any request
 is sent. The returned value is validated against the configured set and
 canonicalized to its original spelling. Replies that wrap the label in
 markdown, quotes or JSON, put it after a `Label:` prefix or an introduction, or
-follow it with punctuation or an explanation still match. A reply that names no
-label raises an error or follows `on_error`.
+follow it with punctuation or an explanation still match. Labels can be in any
+language: `Жалоба` matches the label `жалоба`, and `类别：投诉。` matches `投诉`. A
+reply that names no label raises an error or follows `on_error`.
 
 With `provider := 'typesafe'` (alias `jev`), this sends a native Jev Choice
 question rather than generating a label as text. Jev accepts at most 255 options.
@@ -1210,8 +1211,10 @@ configured set. Unquoted arrays (`[billing, other]`), a single bare label,
 labels with commas, semicolons or "and" between them, and a bullet or numbered
 list are also accepted. In a list with an answer for each label, such as
 `billing: yes` and `other: no`, the labels with "no" are left out. `None` returns
-an empty list, unless it is a label. Repeated labels are returned once. A reply
-with a label outside the set raises an error or follows `on_error`.
+an empty list, unless it is a label. The words for "and", "yes", "no" and "none"
+are also known in other common languages, as in `Überweisung: nein`. Repeated
+labels are returned once. A reply with a label outside the set raises an error or
+follows `on_error`.
 
 Example:
 
@@ -1295,8 +1298,9 @@ Result: `VARCHAR`
 #### `ai_filter(text, predicate[, model[, provider]])`
 
 Description: Evaluates whether `text` matches a natural-language predicate. The
-reply must start with true, false, yes or no; punctuation, markdown, quotes and
-a following reason are accepted. With `provider := 'typesafe'` (alias
+reply must start with true, false, yes or no, or with the same word in another
+common language, such as `Ja.`; punctuation, markdown, quotes and a following
+reason are accepted. With `provider := 'typesafe'` (alias
 `jev`), this sends a native yes/no question and returns `true` for a probability
 of at least `0.5`. Invalid or out-of-range probabilities raise an error. To
 keep the probability and choose your own threshold, use
