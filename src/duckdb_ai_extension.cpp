@@ -3705,7 +3705,9 @@ std::string ScoreInSentence(const std::string &text) {
 	    (!punctuation && !rest.empty() && StringUtil::CharacterIsAlphaNumeric(rest[0]))) {
 		return std::string();
 	}
-	return text.substr(start);
+	// "0.8. Both texts" ends the sentence, not the number.
+	auto last = text.find_last_not_of(".,", end == std::string::npos ? end : end - 1);
+	return end != std::string::npos && last + 1 < end ? text.substr(start, last + 1 - start) : text.substr(start);
 }
 
 // Reads a 0..1 score from a JSON {"score": ...} object, from a reply that starts with a plain decimal, such as "0.8",
