@@ -122,7 +122,13 @@ def check_errors(duckdb, url):
         text = query(duckdb, setup + f"SELECT {call};", ok=False)
         expect(text, "HTTP 301", "It redirects to https://api.example.com/v1/x.", "Set base_url")
         Handler.location = None
-    Handler.status, Handler.body = 200, None
+    secret = (
+        f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai', API_KEY '{SECRET_KEY}', MODEL 'm', BASE_URL '{url}');"
+    )
+    Handler.location = f"https://user:password@api.example.com/{SECRET_KEY}/x"
+    text = query(duckdb, secret + "SELECT ai_complete('a', provider := 'openai');", ok=False)
+    expect(text, "It redirects to https://api.example.com/[redacted]/x.")
+    Handler.status, Handler.body, Handler.location = 200, None, None
 
 
 def check_behavior(duckdb, url):

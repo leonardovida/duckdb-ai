@@ -2415,6 +2415,18 @@ std::string ErrorBodySnippet(const ProviderConfig &config, const std::string &bo
 	return TruncateErrorBody(RedactProviderSecrets(config, body));
 }
 
+//! A URL without its user info, query and fragment, which can hold credentials.
+std::string DisplayUrl(const std::string &url) {
+	auto display = url.substr(0, url.find_first_of("?#"));
+	auto scheme_end = display.find("://");
+	auto host_start = scheme_end == std::string::npos ? 0 : scheme_end + 3;
+	auto user_end = display.substr(0, display.find('/', host_start)).rfind('@');
+	if (user_end != std::string::npos && user_end >= host_start) {
+		display.erase(host_start, user_end + 1 - host_start);
+	}
+	return display;
+}
+
 //! The next step for a status that means the setup is wrong rather than the input.
 std::string HttpErrorHint(const ProviderConfig &config, long status, const std::string &message) {
 	if (status == 401) {
@@ -2492,8 +2504,8 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 		detail += ": " + TruncateErrorBody(reason);
 	}
 	if (response.status >= 300 && response.status < 400) {
-		// Following it could take the key and the prompt to another server. The query of the address can hold a token.
-		auto location = TruncateErrorBody(response.location.substr(0, UrlPathEnd(response.location)));
+		// Following it could take the key and the prompt to another server.
+		auto location = ErrorBodySnippet(config, DisplayUrl(response.location));
 		return detail + (location.empty() ? "" : "\nIt redirects to " + location + ".") +
 		       "\nSet base_url to the address that answers without a redirect.";
 	}
@@ -4937,18 +4949,6 @@ ModelIdentity DescribeModel(const CompletionOptions &options) {
 	bool embedding = options.function_name == "ai_embed" || options.function_name == "ai_similarity";
 	auto config = embedding ? ResolveEmbeddingProviderConfig(options, false) : ResolveProviderConfig(options, false);
 	return {config.provider, config.model};
-}
-
-//! A URL without its user info, query and fragment, which can hold credentials.
-static std::string DisplayUrl(const std::string &url) {
-	auto display = url.substr(0, url.find_first_of("?#"));
-	auto scheme_end = display.find("://");
-	auto host_start = scheme_end == std::string::npos ? 0 : scheme_end + 3;
-	auto user_end = display.substr(0, display.find('/', host_start)).rfind('@');
-	if (user_end != std::string::npos && user_end >= host_start) {
-		display.erase(host_start, user_end + 1 - host_start);
-	}
-	return display;
 }
 
 ProviderCheck CheckProvider(const CompletionOptions &options) {
