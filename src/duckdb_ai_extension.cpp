@@ -5049,7 +5049,12 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 	}
 	std::string canonical;
 	auto answer = is_array ? (outputs.size() == 1 ? outputs[0] : std::string()) : StripIntroduction(labels, text);
-	if (LowerAscii(CleanLabelReply(answer)) == "none" && !MatchClassificationLabel(labels, "none", canonical)) {
+	auto first_line = answer.substr(0, answer.find('\n'));
+	auto other_lines = answer.substr(first_line.size());
+	if (LowerAscii(CleanLabelReply(first_line)) == "none" &&
+	    (TrimAscii(other_lines).empty() || IsExplanation(other_lines)) &&
+	    !MatchClassificationLabel(labels, "none", canonical) &&
+	    !MatchClassificationLabel(labels, first_line, canonical)) {
 		outputs.clear();
 		return true;
 	}
@@ -5078,7 +5083,7 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		return true;
 	}
 	// Labels in the first line, and then an explanation that names no other label.
-	auto first_line = text.substr(0, text.find('\n'));
+	first_line = text.substr(0, text.find('\n'));
 	if (IsExplanation(text.substr(first_line.size())) && ReadLabelSequence(labels, first_line, outputs) &&
 	    outputs.size() >= named.size()) {
 		return true;

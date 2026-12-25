@@ -199,6 +199,7 @@ def run(duckdb_path):
             ("Billing (no - it is paid); Technical (yes)", "[technical]"),
             ("billing: no~NL~technical: no", "[]"),
             ("None.", "[]"),
+            ("None~NL~~NL~The text is about something else.", "[]"),
             ('["none"]', "[]"),
         ]:
             assert value(f"ai_classify_labels({reply(text)}, {labels})::VARCHAR") == expected, text
@@ -210,11 +211,13 @@ def run(duckdb_path):
         )
         assert value(f"ai_classify_labels({reply('“技术”和“账单”')}, ['技术', '账单'])::VARCHAR") == "[技术, 账单]"
         assert value(f"ai_classify_labels({reply('None')}, ['none', 'other'])::VARCHAR") == "[none]"
+        assert value(f"ai_classify_labels({reply('None.')}, ['None.', 'other'])::VARCHAR") == "[None.]"
         comma_labels = "['billing, overdue', 'performance']"
         for text in ("billing, overdue, performance", "[billing, overdue, performance]"):
             assert value(f"len(ai_classify_labels({reply(text)}, {comma_labels}))") == 2, text
         for text in (
             "billing, technical, other",
+            "None~NL~billing",
             "billing, technical~NL~other",
             "billing, technical~NL~- other",
             '{"labels": ["other"], "warnings": []}',
