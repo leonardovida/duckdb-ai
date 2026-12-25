@@ -181,8 +181,16 @@ def quack_hooks(library):
         db.run(lock.replace("''", "'"), session)
         db.holds("getvariable('ai_tenant') = 'acme'", session)
         db.holds(f"{rewritten('s1', 'SELECT 1')} = 'SELECT 1'", db.connect())
+        db.run(lock.replace("''", "'"), session)
         with fails("acme"):
             db.run(CALLS[0], session)
+
+        # A client that knows the ID of another session cannot make the server skip its lock.
+        db.holds(login("s2", tokens["acme"]), db.connect())
+        for connection in (session, db.connect("acme")):
+            with fails("belongs to the tenant"):
+                db.run("SELECT ai_quack_session('s2')", connection)
+        db.holds(f"{rewritten('s2', 'SELECT 1')} <> 'SELECT 1'", db.connect())
 
         # A new token ends the sessions that used the old one. The same token does not.
         db.run(f"CALL ai_set_tenant_token('acme', '{tokens['acme']}')")
@@ -190,8 +198,8 @@ def quack_hooks(library):
         db.run("CALL ai_set_tenant_token('acme', NULL)")
         with fails("its token was changed"):
             db.run(f"SELECT {rewritten('s1', 'SELECT 1')}", db.connect())
-        db.holds(f"NOT {login('s2', tokens['acme'])}", db.connect())
-        db.holds(login("s3", tokens["other"]), db.connect())
+        db.holds(f"NOT {login('s3', tokens['acme'])}", db.connect())
+        db.holds(login("s4", tokens["other"]), db.connect())
 
 
 if __name__ == "__main__":

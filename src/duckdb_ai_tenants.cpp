@@ -28,18 +28,22 @@ class LockedTenantState : public ClientContextState {
 public:
 	static constexpr const char *KEY = "duckdb_ai_locked_tenant";
 
-	explicit LockedTenantState(std::string tenant) : tenant(std::move(tenant)) {
+	LockedTenantState(std::string tenant, std::string session_id)
+	    : tenant(std::move(tenant)), session_id(std::move(session_id)) {
 	}
 
 	const std::string tenant;
+	//! The Quack session of this connection, or empty.
+	const std::string session_id;
 };
 
-void LockTenant(ClientContext &context, const std::string &tenant) {
+void LockTenant(ClientContext &context, const std::string &tenant, const std::string &session_id = "") {
 	if (tenant.empty()) {
 		throw InvalidInputException("The tenant must not be empty");
 	}
-	auto state = context.registered_state->GetOrCreate<LockedTenantState>(LockedTenantState::KEY, tenant);
-	if (state->tenant != tenant) {
+	auto state = context.registered_state->GetOrCreate<LockedTenantState>(LockedTenantState::KEY, tenant, session_id);
+	// A client can see the IDs of other sessions. It must not mark one of them as locked from here.
+	if (state->tenant != tenant || (!session_id.empty() && state->session_id != session_id)) {
 		throw InvalidInputException("This connection belongs to the tenant \"%s\" until it is closed", state->tenant);
 	}
 }
@@ -182,7 +186,7 @@ void QuackSessionFunction(DataChunk &args, ExpressionState &state, Vector &resul
 	UnaryExecutor::Execute<string_t, string_t>(args.data[0], result, args.size(), [&](string_t session_id) {
 		auto id = session_id.GetString();
 		auto tenant = sessions->Tenant(id);
-		LockTenant(context, tenant);
+		LockTenant(context, tenant, id);
 		sessions->SetLocked(id);
 		return StringVector::AddString(result, tenant);
 	});
