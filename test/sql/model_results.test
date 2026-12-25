@@ -35,7 +35,16 @@ SELECT count(*) FROM ai_model_catalog() WHERE task = 'decision' AND
   model IN ('d3', 'nimble-v3', 'jev-1.16.0', 'jev-1.14.0', 'clef-2', 'clef-omni', 'pplx-decider-v1.3', 'pplx-decider-flash-v1.3',
             'gemini-decision-2');
 ----
-9
+10
+
+query II
+SELECT model, input_token_price_per_million FROM ai_model_catalog() WHERE task = 'decision' AND
+  model IN ('guardian-1-decider', 'guardian-decider-latest', 'nemotron-3.5-decision', 'd3.1-nano') ORDER BY model;
+----
+d3.1-nano	NULL
+guardian-1-decider	0.02
+guardian-decider-latest	0.02
+nemotron-3.5-decision	NULL
 
 query III
 SELECT contains(ai_decision_request_json('test', {refund: 'Refund requested?'}, provider := 'openai'), '"type":"predicate"'),
