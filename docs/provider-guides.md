@@ -239,6 +239,15 @@ SELECT ai_decide(body, {spam: MAP {'true': 'Spam', 'false': 'Legitimate'}}, secr
 FROM messages;
 ```
 
+vLLM 0.32 or later and SGLang 0.5.21 or later answer decisions with chat models
+such as Qwen3 too, at the same `/v1/systemone` path:
+
+```sql
+-- In a terminal: vllm serve Qwen/Qwen3-0.6B
+SELECT ai_decide('Checkout fails for every customer', {urgent: 'Does this need an answer today?'},
+                 provider := 'systemone', base_url := 'http://localhost:8000', model := 'Qwen/Qwen3-0.6B');
+```
+
 Each question field becomes a result field. A choice returns `<field>`
 `VARCHAR` plus `<field>_confidence`, a yes/no question returns `<field>` as the
 probability of yes, and a score returns the level index as a `DOUBLE`, so a
