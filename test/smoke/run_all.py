@@ -81,15 +81,17 @@ LIBRARY_SUITES = {
     "fair_workers",
     "tenants",
 }
+# These have no part that runs without the C API.
+ONLY_LIBRARY_SUITES = {"enrich_jobs", "chat_reads", "fair_workers", "tenants"}
 # These assert on elapsed time, so they run alone after the others.
 TIMED_SUITES = {"execution_deadline", "failover", "fair_workers"}
 # Not part of the default run: it needs a separate sanitizer build.
 SEPARATE_SUITES = {"sanitizer"}
 
 
-def run_suite(name):
+def run_suite(name, with_library=True):
     command = [sys.executable, str(ROOT / f"test/smoke/{name}_smoke.py")]
-    if name in LIBRARY_SUITES:
+    if name in LIBRARY_SUITES and with_library:
         command += ["--library", str(LIBRARY)]
     # A coding agent's environment switches the DuckDB CLI to another output format.
     env = {**os.environ, "DUCKDB_AGENT_MODE": "0"}
@@ -106,6 +108,9 @@ def main():
     parser.add_argument("--list", action="store_true", help="print the suite names and exit")
     default_jobs = max(2, min(6, (os.cpu_count() or 2) // 2))
     parser.add_argument("-j", "--jobs", type=int, default=default_jobs, help=f"parallel suites ({default_jobs})")
+    parser.add_argument(
+        "--no-library", action="store_true", help="leave out what needs libduckdb, after host_cli.py"
+    )
     args = parser.parse_args()
 
     on_disk = {path.name[: -len("_smoke.py")] for path in (ROOT / "test/smoke").glob("*_smoke.py")}
@@ -122,6 +127,9 @@ def main():
         parser.error("build/release/duckdb does not exist; run `GEN=ninja make release` first")
 
     selected = [name for name in SUITES if not args.suites or name in args.suites]
+    if args.no_library:
+        selected = [name for name in selected if name not in ONLY_LIBRARY_SUITES]
+    with_library = not args.no_library
     failures = []
     start = time.monotonic()
 
@@ -132,11 +140,11 @@ def main():
             print(output.rstrip(), flush=True)
 
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-        for future in as_completed([pool.submit(run_suite, name) for name in selected if name not in TIMED_SUITES]):
+        for future in as_completed([pool.submit(run_suite, name, with_library) for name in selected if name not in TIMED_SUITES]):
             report(*future.result())
     for name in selected:
         if name in TIMED_SUITES:
-            report(*run_suite(name))
+            report(*run_suite(name, with_library))
     print(f"{len(selected) - len(failures)} of {len(selected)} smoke suites passed in {time.monotonic() - start:.0f}s")
     if failures:
         print(f"Rerun the failures: python3 test/smoke/run_all.py {' '.join(sorted(failures))}")
