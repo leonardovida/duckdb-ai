@@ -1938,6 +1938,49 @@ constexpr ReasoningTag REASONING_TAGS[] = {{"<think>", "</think>"},
 
 std::string StripReasoning(const std::string &text, const std::string &prompt, bool &unfinished);
 
+//! The HTTP status that an error inside a reply stands for, or 0. OpenRouter answers with status 200 once a model
+//! started, and puts the status of a later error in "code". An error event in a stream only has a type.
+long ReportedErrorStatus(duckdb_yyjson::yyjson_val *root) {
+	auto failure = YyjsonObjectGet(root, "error");
+	if (!duckdb_yyjson::yyjson_is_obj(failure)) {
+		failure = YyjsonObjectGet(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "error");
+	}
+	int64_t status = 0;
+	if (YyjsonDirectInteger(failure, "code", status) && status >= 400 && status < 600) {
+		return NumericCast<long>(status);
+	}
+	for (auto field : {"type", "code"}) {
+		std::string name;
+		YyjsonDirectString(failure, field, name);
+		if (name == "rate_limit_error" || name == "rate_limit_exceeded") {
+			return 429;
+		}
+		if (name == "api_error" || name == "server_error") {
+			return 500;
+		}
+		if (name == "timeout_error") {
+			return 504;
+		}
+		if (name == "overloaded_error") {
+			return 529;
+		}
+	}
+	return 0;
+}
+
+//! Gives a failed reply with HTTP 200 the status of its error, so retries, fallbacks and the cache treat it as failed.
+void ApplyReportedError(HttpResponse &response) {
+	if (response.status != 200 || response.body.find("\"error\"") == std::string::npos) {
+		return;
+	}
+	std::string parse_error;
+	auto doc = ReadYyjsonDocument(response.body, parse_error);
+	auto status = doc ? ReportedErrorStatus(duckdb_yyjson::yyjson_doc_get_root(doc.get())) : 0;
+	if (status) {
+		response.status = status;
+	}
+}
+
 //! Passes an answer on while the provider writes it. When the stream ends, it replaces the events with the body that
 //! the same request returns without streaming, so parsing, prices and error handling do not change.
 class StreamedAnswer {
@@ -1972,6 +2015,12 @@ public:
 		line.clear();
 		if (!events) {
 			// The server ignored the request to stream and sent the usual body.
+			return;
+		}
+		if (error_status && !started) {
+			// Nothing was shown yet, so this is the same as a request that fails with this status.
+			response.status = error_status;
+			response.body = error_event;
 			return;
 		}
 		if (!error.empty()) {
@@ -2015,6 +2064,8 @@ private:
 			} else {
 				YyjsonDirectString(failure, "message", error);
 			}
+			error_status = ReportedErrorStatus(root);
+			error_event = data;
 			return;
 		}
 		if (config.protocol == "anthropic_messages") {
@@ -2156,6 +2207,8 @@ private:
 	std::string refusal;
 	std::string finish_reason;
 	std::string error;
+	std::string error_event;
+	long error_status = 0;
 	std::string chat_usage;
 	std::map<std::string, int64_t> counts;
 	int64_t events = 0;
@@ -2206,6 +2259,7 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 				if (stream) {
 					stream->Finish(response);
 				}
+				ApplyReportedError(response);
 				spend.Complete(config, response);
 				retry_delay_ms = RetryDelayMs(retry_backoff_ms, attempt, response.retry_after_ms);
 				retry = ShouldRetryResponse(retry_policy, attempt, response) && in_time(retry_delay_ms);
@@ -2304,21 +2358,31 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 	std::string parse_error;
 	auto doc = ReadYyjsonDocument(body, parse_error);
 	auto root = doc ? duckdb_yyjson::yyjson_doc_get_root(doc.get()) : nullptr;
+	// Claude also has a "type" next to the error. Gemini's OpenAI-compatible API puts the error in a list.
+	auto failure = YyjsonObjectGet(duckdb_yyjson::yyjson_is_arr(root) ? YyjsonArrayGet(root, 0) : root, "error");
+	auto find = [&](const char *field, std::string &value) {
+		return (duckdb_yyjson::yyjson_is_obj(failure) && FindYyjsonStringField(failure, field, value)) ||
+		       FindYyjsonStringField(root, field, value);
+	};
 	std::string message;
 	std::string error_type;
 	std::string error_code;
-	FindYyjsonStringField(root, "message", message);
+	find("message", message);
 	if (message.empty()) {
-		FindYyjsonStringField(root, "error", message);
+		find("error", message);
 	}
 	if (message.empty()) {
-		FindYyjsonStringField(root, "detail", message);
+		find("detail", message);
 	}
-	FindYyjsonStringField(root, "type", error_type);
-	FindYyjsonStringField(root, "code", error_code);
+	find("type", error_type);
+	find("code", error_code);
+	// OpenRouter only says "Provider returned error" and keeps the reason of the model's provider in "raw".
+	std::string reason;
+	YyjsonDirectString(YyjsonObjectGet(failure, "metadata"), "raw", reason);
 
-	std::string detail = "AI provider \"" + config.provider + "\" (" + config.protocol + ", model \"" + config.model +
-	                     "\") returned HTTP " + std::to_string(response.status);
+	std::string detail =
+	    "AI provider \"" + config.provider + "\" (" + config.protocol + ", model \"" + config.model + "\") returned " +
+	    (response.status >= 200 && response.status < 300 ? "an error" : "HTTP " + std::to_string(response.status));
 	if (!error_type.empty() || !error_code.empty()) {
 		detail += " [";
 		bool wrote = false;
@@ -2338,6 +2402,9 @@ std::string ProviderErrorDetail(const ProviderConfig &config, const HttpResponse
 		detail += ": " + TruncateErrorBody(message);
 	} else if (!body.empty()) {
 		detail += ": " + TruncateErrorBody(body);
+	}
+	if (!message.empty() && !reason.empty()) {
+		detail += ": " + TruncateErrorBody(reason);
 	}
 	return detail + HttpErrorHint(config, response.status, message);
 }
@@ -3466,47 +3533,61 @@ std::string IncompleteAnswerError(const std::string &reason) {
 	return "";
 }
 
+//! Whether the reply holds an error object instead of an answer.
+bool HasErrorObject(duckdb_yyjson::yyjson_val *root) {
+	auto failure = YyjsonObjectGet(root, "error");
+	return failure && !duckdb_yyjson::yyjson_is_null(failure);
+}
+
+//! Where a gateway with another reply shape can have the answer, or null. A reply with the usual fields has no answer
+//! elsewhere: its other texts are citations, tool arguments or a prompt that an error repeats.
+duckdb_yyjson::yyjson_val *UnusualAnswer(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root) {
+	if (HasErrorObject(root)) {
+		return nullptr;
+	}
+	if (config.protocol == "anthropic_messages" || config.protocol == "ollama_chat") {
+		return YyjsonObjectGet(root, config.protocol == "ollama_chat" ? "message" : "content") ? nullptr : root;
+	}
+	auto choices = YyjsonObjectGet(root, "choices");
+	auto choice = YyjsonArrayGet(choices, 0);
+	return !choices ? root : YyjsonObjectGet(choice, "message") ? nullptr : choice;
+}
+
+//! The masked text of a Privacy Filter service. Texts elsewhere in the reply can be the originals that it found.
+bool ExtractRedactedText(duckdb_yyjson::yyjson_val *object, std::string &result) {
+	return YyjsonDirectString(object, "redacted_text", result) || YyjsonDirectString(object, "masked_text", result) ||
+	       YyjsonDirectString(object, "text", result) || YyjsonDirectString(object, "output", result);
+}
+
 std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::yyjson_val *root,
-                                  const std::string &body) {
+                                  const HttpResponse &response) {
 	std::string value;
-	if (root) {
-		if (config.protocol == "privacy_filter") {
-			if (YyjsonDirectString(root, "redacted_text", value) || YyjsonDirectString(root, "masked_text", value) ||
-			    YyjsonDirectString(root, "text", value) || YyjsonDirectString(root, "output", value)) {
-				return value;
-			}
-		} else if (config.protocol == "anthropic_messages") {
-			if (ExtractMessageContentText(root, value)) {
-				return value;
-			}
-		} else if (config.protocol == "ollama_chat") {
-			auto message = YyjsonObjectGet(root, "message");
-			if (YyjsonDirectString(message, "content", value)) {
-				return value;
-			}
-		} else {
-			auto first_choice = YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0);
-			auto message = YyjsonObjectGet(first_choice, "message");
-			if (ExtractMessageContentText(message, value)) {
-				return value;
-			}
-			if (YyjsonDirectString(message, "refusal", value)) {
-				throw IOException("AI provider response contained a refusal instead of completion text: %s", value);
-			}
+	if (config.protocol == "privacy_filter") {
+		if (ExtractRedactedText(root, value) || FindYyjsonStringField(root, "redacted_text", value) ||
+		    FindYyjsonStringField(root, "masked_text", value) ||
+		    ExtractRedactedText(YyjsonObjectGet(root, "result"), value) ||
+		    ExtractRedactedText(YyjsonObjectGet(root, "data"), value)) {
+			return value;
 		}
-		// Fallback for gateways with non-standard response shapes: recursive search over the
-		// already-parsed document.
-		if (config.protocol == "privacy_filter") {
-			if (FindYyjsonStringField(root, "redacted_text", value) ||
-			    FindYyjsonStringField(root, "masked_text", value) || FindYyjsonStringField(root, "text", value) ||
-			    FindYyjsonStringField(root, "output", value)) {
-				return value;
-			}
-		} else if (config.protocol == "anthropic_messages") {
-			if (FindYyjsonStringField(root, "text", value)) {
-				return value;
-			}
-		} else if (FindYyjsonStringField(root, "content", value)) {
+	} else if (config.protocol == "ollama_chat") {
+		if (YyjsonDirectString(YyjsonObjectGet(root, "message"), "content", value) ||
+		    FindYyjsonStringField(UnusualAnswer(config, root), "content", value)) {
+			return value;
+		}
+	} else if (config.protocol == "anthropic_messages") {
+		if (ExtractMessageContentText(root, value) ||
+		    FindYyjsonStringField(UnusualAnswer(config, root), "text", value)) {
+			return value;
+		}
+	} else {
+		auto message = YyjsonObjectGet(YyjsonArrayGet(YyjsonObjectGet(root, "choices"), 0), "message");
+		if (ExtractMessageContentText(message, value)) {
+			return value;
+		}
+		if (YyjsonDirectString(message, "refusal", value)) {
+			throw IOException("AI provider response contained a refusal instead of completion text: %s", value);
+		}
+		if (FindYyjsonStringField(UnusualAnswer(config, root), "content", value)) {
 			return value;
 		}
 	}
@@ -3515,8 +3596,11 @@ std::string ExtractCompletionText(const ProviderConfig &config, duckdb_yyjson::y
 		// and keeps the token counts, instead of failing here as an unreadable response.
 		return std::string();
 	}
+	if (HasErrorObject(root)) {
+		throw IOException("%s", ProviderErrorDetail(config, response));
+	}
 	throw IOException("AI provider response did not contain a supported completion text field: %s",
-	                  ErrorBodySnippet(config, body));
+	                  ErrorBodySnippet(config, response.body));
 }
 
 //! Reasoning models served by llama.cpp, vLLM, LM Studio and some gateways put their reasoning inline, in front of the
@@ -3751,16 +3835,15 @@ CompletionResult ParseCompletionResult(const ProviderConfig &config, const HttpR
 			throw IOException("Decision model response must contain an answers object");
 		}
 	}
-	auto response_error = YyjsonObjectGet(root, "error");
-	if (native && response_error && !duckdb_yyjson::yyjson_is_null(response_error)) {
-		throw IOException("Provider returned an error object");
+	if (native && HasErrorObject(root)) {
+		throw IOException("%s", ProviderErrorDetail(config, response));
 	}
 	result.finish_reason = ResponseStopReason(config, root);
 	if (native) {
 		result.text = body;
 	} else {
 		bool unfinished = false;
-		result.text = StripReasoning(ExtractCompletionText(config, root, response.body), prompt, unfinished);
+		result.text = StripReasoning(ExtractCompletionText(config, root, response), prompt, unfinished);
 		if (unfinished && IncompleteAnswerError(result.finish_reason).empty()) {
 			result.finish_reason = "reasoning_only";
 		}

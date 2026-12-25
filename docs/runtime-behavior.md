@@ -234,6 +234,11 @@ passes quickly:
 | Timeout | No retry | `n` retries |
 | Other 4xx | No retry | No retry |
 
+Some providers send an error with HTTP status 200. OpenRouter does so when a
+model fails after it started, and Claude when a stream fails. Such a reply
+counts as the HTTP status that its error object names. In `ai_chat_stream` this
+applies until the first piece of text.
+
 `ai_provider_call`, endpoint provisioning and usage logs are never retried by
 default, because repeating them can repeat a side effect. Set `retry_count`,
 `duckdb_ai_retry_count` or `DUCKDB_AI_RETRY_COUNT` to choose a number, or `0`
