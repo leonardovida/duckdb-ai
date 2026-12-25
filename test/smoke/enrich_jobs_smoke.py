@@ -62,6 +62,7 @@ def outlives_its_client(library):
         assert all("Ticket: text" in str(call) for call in db.server.calls), db.server.calls[0]
         # A finished table needs no calls, and says so.
         db.run(enrich("team.labels", "team.tickets").replace("FROM", "SELECT status FROM", 1))
+        db.wait("status = 'done' AND calls = 0 AND provider = 'openai' AND model IS NOT NULL")
 
 
 def one_job_for_each_table(library):

@@ -852,6 +852,7 @@ void Enrichment::RunLane(Connection &connection) {
 void Enrichment::Execute() {
 	last_save = std::chrono::steady_clock::now();
 	if (!pending) {
+		ReportToJob();
 		return;
 	}
 	// A target that cannot be written must fail before any call is paid for.
