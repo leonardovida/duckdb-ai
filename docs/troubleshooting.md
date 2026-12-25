@@ -40,6 +40,8 @@ WHERE family = 'completion';
 | `requires an API key` | No key in the environment or a secret | Set the variable named in the message **before starting DuckDB**, or [create a secret](functions.md#named-secrets). |
 | `requires a base URL` | The provider has no fixed address | Pass `base_url := 'http://localhost:8000/v1'` or set the variable in the message. |
 | `Couldn't connect to server` | Nothing answers at the URL in the message | For Ollama, start it and run `ollama pull llama3.2`. Otherwise check `base_url`. |
+| `the proxy returned HTTP` | The proxy of your network refused the connection | Ask whoever manages it to allow the host. See [proxy and TLS](best-practices.md#corporate-proxy-and-tls). |
+| `certificate` | This machine does not trust the server's certificate, often because a proxy inspects traffic | Set `SSL_CERT_FILE` to a PEM file with the certificate authority. See [proxy and TLS](best-practices.md#corporate-proxy-and-tls). |
 | `did not return JSON`, `returned an empty reply` or `It redirects to` | The URL leads to a web page or another address, not to the API | Check `base_url`: the scheme (`https`), the host and the path (often `/v1`). |
 | `HTTP 401` or `HTTP 403` | The provider rejected the key | Check that the key belongs to this provider and account. |
 | `HTTP 404` | The model name or the URL path is wrong | Look up the model in the provider's console. For Ollama, run `ollama pull` with that model. |

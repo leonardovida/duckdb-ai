@@ -573,11 +573,13 @@ CURL *ThreadLocalCurlHandle() {
 	return handle.handle;
 }
 
+//! The environment variable that names the file with the certificate authorities to trust.
+std::string CaBundleVariable() {
+	return GetEnv("CURL_CA_BUNDLE").empty() ? "SSL_CERT_FILE" : "CURL_CA_BUNDLE";
+}
+
 std::string CurlCaBundlePath() {
-	auto ca_bundle = GetEnv("CURL_CA_BUNDLE");
-	if (ca_bundle.empty()) {
-		ca_bundle = GetEnv("SSL_CERT_FILE");
-	}
+	auto ca_bundle = GetEnv(CaBundleVariable());
 	if (!ca_bundle.empty()) {
 		return ca_bundle;
 	}
@@ -1684,11 +1686,28 @@ std::string TruncateErrorBody(std::string body) {
 
 class TransportException : public IOException {
 public:
-	TransportException(CURLcode code_p, const std::string &message) : IOException(message), code(code_p) {
+	TransportException(CURLcode code_p, long proxy_status_p, const std::string &message)
+	    : IOException(message), code(code_p), proxy_status(proxy_status_p) {
+	}
+
+	bool IsTemporary() const {
+		return proxy_status == 0 ? IsDroppedConnection(code) : IsRetryableHttpStatus(proxy_status);
 	}
 
 	CURLcode code;
+	//! The HTTP status of a proxy that refused to connect to the server, or 0.
+	long proxy_status;
 };
+
+//! curl reports a refusing proxy as a failed read, and says what is wrong with a certificate only in its error buffer.
+std::string TransportError(CURLcode code, long proxy_status, const std::string &detail) {
+	if (proxy_status != 0) {
+		return "the proxy returned HTTP " + std::to_string(proxy_status);
+	}
+	auto is_tls =
+	    code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE || code == CURLE_SSL_CONNECT_ERROR;
+	return is_tls && !detail.empty() ? detail : curl_easy_strerror(code);
+}
 
 //! scheme://host:port with the scheme's default port filled in, so origins compare by value.
 std::string UrlOrigin(const std::string &url) {
@@ -1776,10 +1795,14 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, CurlProgressCallback);
 		curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress_state);
 		ConfigureCurlTrustStore(curl);
+		char error_detail[CURL_ERROR_SIZE] = "";
+		curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, error_detail);
 
 		auto start = std::chrono::steady_clock::now();
 		auto result = curl_easy_perform(curl);
 		auto end = std::chrono::steady_clock::now();
+		// The handle outlives the buffer.
+		curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, nullptr);
 		long status = 0;
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
 
@@ -1804,8 +1827,15 @@ HttpResponse HttpPost(const std::string &url, const std::string &payload, const 
 			ThrowIfClientInterrupted(client_context);
 		}
 		if (result != CURLE_OK) {
-			throw TransportException(result, std::string("AI provider request failed: ") + curl_easy_strerror(result) +
-			                                     " (" + UrlOrigin(url) + ")");
+			long proxy_status = 0;
+			curl_easy_getinfo(curl, CURLINFO_HTTP_CONNECTCODE, &proxy_status);
+			if (proxy_status >= 200 && proxy_status < 300) {
+				proxy_status = 0;
+			}
+			throw TransportException(
+			    result, proxy_status,
+			    "AI provider request failed: " + TransportError(result, proxy_status, error_detail) + " (" +
+			        UrlOrigin(url) + ")");
 		}
 		if (throw_http_errors && (status < 200 || status >= 300)) {
 			throw IOException("AI provider returned HTTP %ld: %s", status, TruncateErrorBody(response.body));
@@ -1990,8 +2020,47 @@ bool StoppedByDeadline(const CompletionOptions &options, CURLcode code) {
 	       options.deadline - std::chrono::steady_clock::now() < std::chrono::milliseconds(50);
 }
 
+//! The environment variable that makes curl use a proxy for this URL, or an empty string. curl ignores HTTP_PROXY,
+//! because a web server can set that variable from a request header.
+std::string ProxyVariable(const std::string &url) {
+	std::vector<std::string> names {"http_proxy"};
+	if (StringUtil::StartsWith(LowerAscii(url), "https:")) {
+		names = {"https_proxy", "HTTPS_PROXY"};
+	}
+	names.insert(names.end(), {"all_proxy", "ALL_PROXY"});
+	for (auto &name : names) {
+		if (!GetEnv(name).empty()) {
+			return name;
+		}
+	}
+	return "";
+}
+
 //! The next step for a connection failure. Local servers are the usual cause: they are not running yet.
-std::string TransportHint(const ProviderConfig &config, const CompletionOptions &options, CURLcode code) {
+std::string TransportHint(const ProviderConfig &config, const CompletionOptions &options, const std::string &url,
+                          const TransportException &error) {
+	auto code = error.code;
+	auto proxy = ProxyVariable(url);
+	if (error.proxy_status == 407) {
+		return "\nThe proxy in " + proxy + " needs a user name and a password.";
+	}
+	if (error.proxy_status != 0) {
+		return "\nThe proxy in " + proxy +
+		       " did not connect to this host. Ask whoever manages the proxy to allow it, or add the host to NO_PROXY.";
+	}
+	if (code == CURLE_COULDNT_RESOLVE_PROXY) {
+		return "\nCheck the address in " + proxy + ".";
+	}
+	if (code == CURLE_PEER_FAILED_VERIFICATION) {
+		return "\nIf a company proxy or an internal gateway has its own certificate authority, set " +
+		       CaBundleVariable() + " to a PEM file that contains it.";
+	}
+	if (code == CURLE_SSL_CONNECT_ERROR) {
+		return "\nIf the server does not use TLS, start its URL with http:// instead of https://.";
+	}
+	if (code == CURLE_SSL_CACERT_BADFILE) {
+		return "\nCheck the file in " + CaBundleVariable() + ".";
+	}
 	if (StoppedByDeadline(options, code)) {
 		return "\nThe call reached deadline_ms (" + std::to_string(options.deadline_ms) +
 		       (options.fallbacks ? ", shared with the fallback models" : "") +
@@ -2008,8 +2077,10 @@ std::string TransportHint(const ProviderConfig &config, const CompletionOptions 
 		       "\" in a terminal. If it runs elsewhere, set base_url or OLLAMA_HOST. Ollama is the default provider: "
 		       "to use another one, pass provider := 'openai' (or SET duckdb_ai_provider).";
 	}
+	auto may_be_proxy = code == CURLE_COULDNT_CONNECT && !proxy.empty();
 	return "\nCheck that the server for provider \"" + config.provider +
-	       "\" is reachable from this machine, or change it with base_url.";
+	       "\" is reachable from this machine, or change it with base_url." +
+	       (may_be_proxy ? " " + proxy + " is set, so check that the proxy is reachable, too." : "");
 }
 
 std::string RedactProviderSecrets(const ProviderConfig &config, const std::string &input);
@@ -2380,13 +2451,13 @@ HttpResponse ProviderHttpPost(const ProviderConfig &config, bool embedding, cons
 			auto retry_delay_ms = RetryDelayMs(retry_backoff_ms, attempt, -1);
 			// Text that a reader has seen cannot be taken back.
 			if (attempt >= retry_policy.count || !in_time(retry_delay_ms) || (stream && stream->Started()) ||
-			    (retry_policy.automatic && !(transport && IsDroppedConnection(transport->code)))) {
+			    (retry_policy.automatic && !(transport && transport->IsTemporary()))) {
 				if (limits) {
 					limits->Finish(0);
 				}
 				if (transport) {
-					throw TransportException(transport->code,
-					                         ErrorMessage(ex) + TransportHint(config, options, transport->code));
+					throw TransportException(transport->code, transport->proxy_status,
+					                         ErrorMessage(ex) + TransportHint(config, options, url, *transport));
 				}
 				throw;
 			}

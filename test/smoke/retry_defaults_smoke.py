@@ -45,6 +45,12 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass  # The client gave up first, as the timeout case expects.
 
+    def do_CONNECT(self):
+        Handler.paths.append(self.path)
+        self.send_response(Handler.status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def log_message(self, *_):
         pass
 
@@ -110,6 +116,16 @@ def run(duckdb):
             closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
         result = attempts(call, provider_url=closed)
         assert "Couldn't connect" in result[1], result
+
+        # A proxy that refuses to connect is not a server that dropped the connection.
+        for status, tries, hint in ((403, 1, "allow it"), (407, 1, "a user name and a password"), (503, 3, "NO_PROXY")):
+            result = attempts(status=status, provider_url="https://api.example.test", env={"https_proxy": url})
+            assert result[0] == tries and f"the proxy returned HTTP {status}" in result[1], (status, result)
+            assert "The proxy in https_proxy" in result[1] and hint in result[1], (status, result)
+        result = attempts(provider_url="https://api.example.test", env={"https_proxy": closed})
+        assert "https_proxy is set, so check that the proxy is reachable" in result[1], result
+        result = attempts(provider_url=url.replace("http:", "https:"))
+        assert "start its URL with http://" in result[1], result
 
         # An explicit value keeps its meaning, from an option, a setting or the environment.
         assert attempts("SELECT ai_try_complete('x', retry_count := 0).error AS error;")[0] == 1
