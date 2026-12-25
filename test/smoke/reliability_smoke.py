@@ -119,10 +119,6 @@ def run(duckdb, library=None):
             ({"max_input_tokens": 1}, "x", 8, True),
             ({"max_input_tokens": 3, "token_estimate_multiplier": 2}, "abcdef", 1, False),
             ({"context_size": 100, "max_input_tokens": 1}, "abcdef", 1, False),
-            ({"max_input_tokens": 3, "token_estimate_multiplier": 0.5}, "x", 1, False),
-            ({"token_estimate_multiplier": "bad"}, "x", 1, False),
-            ({"max_input_tokens": "1"}, "x", 1, False),
-            ({"context_size": 1.5}, "x", 1, False),
         ):
             create = f"CREATE EXTERNAL MODEL budget WITH (provider='openai',model='reliability', location='{endpoint}', model_type='completion', options={literal(json.dumps(options))});"
             rows = execute(

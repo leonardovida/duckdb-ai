@@ -347,6 +347,9 @@ std::string ProviderProtocol(const std::string &provider);
 ProviderCapabilities GetProviderCapabilities(const CompletionOptions &options, bool embedding = false);
 //! Apply safe pricing metadata stored in an external model's JSON options.
 void ApplyModelProfileOptions(CompletionOptions &options);
+//! Throws when the JSON options of an external model have an unknown name or an invalid value. Calls ignore unknown
+//! names, because profiles saved by older versions can have them.
+void ValidateModelProfileOptions(const std::string &json);
 //! Price one request using only catalog rates. Counts include cache reads and writes.
 double EstimateCatalogCost(const std::string &provider, const std::string &model, const std::string &task,
                            int64_t input, int64_t output, int64_t reads = 0, int64_t writes = 0);

@@ -8544,6 +8544,9 @@ void AiModelsFunction(ClientContext &context, TableFunctionInput &data_p, DataCh
 				runtime_capabilities.max_batch_inputs = MinValue<int64_t>(32, runtime_capabilities.max_batch_inputs);
 			}
 			has_runtime_capabilities = true;
+			if (!options.empty()) {
+				duckdb_ai::ValidateModelProfileOptions(options);
+			}
 			if (!credential.empty()) {
 				auto credential_entry = secret_manager.GetSecretByName(transaction, credential);
 				if (!credential_entry || !credential_entry->secret ||
@@ -8662,6 +8665,7 @@ unique_ptr<FunctionData> ExternalModelBind(ClientContext &, TableFunctionBindInp
 		if (!duckdb_ai::ValidateJsonDocument(bind_data->options, error)) {
 			throw BinderException("CREATE EXTERNAL MODEL options must be valid JSON: %s", error);
 		}
+		duckdb_ai::ValidateModelProfileOptions(bind_data->options);
 	}
 	AddTableColumns(return_types, names, {{"model_name", LogicalType::VARCHAR}, {"created", LogicalType::BOOLEAN}});
 	return std::move(bind_data);
