@@ -119,15 +119,18 @@ def main():
                 if dry_run:
                     command.append("--dry-run")
                 if interrupt:
-                    # The CI smoke runs on POSIX. Kill both the wrapper and DuckDB,
-                    # after one response but before the second response/commit.
+                    # Kill both the wrapper and DuckDB, after one response but before
+                    # the second response/commit.
                     process = subprocess.Popen(
                         command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True
                     )
                     try:
                         assert interrupted_request.wait(timeout=30), "second request did not arrive"
                     finally:
-                        os.killpg(process.pid, signal.SIGKILL)
+                        if os.name == "nt":
+                            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], check=True)
+                        else:
+                            os.killpg(process.pid, signal.SIGKILL)
                         process.communicate(timeout=10)
                         release_request.set()
                     return

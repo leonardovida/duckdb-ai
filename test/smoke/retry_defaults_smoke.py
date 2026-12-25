@@ -185,7 +185,8 @@ def run(duckdb):
             probe.bind(("127.0.0.1", 0))
             closed = f"http://127.0.0.1:{probe.getsockname()[1]}"
         result = attempts(call, provider_url=closed)
-        assert "Couldn't connect" in result[1], result
+        # The text depends on the version of curl.
+        assert "Couldn't connect" in result[1] or "Could not connect" in result[1], result
 
         # A proxy that refuses to connect is not a server that dropped the connection.
         for status, tries, hint in ((403, 1, "allow it"), (407, 1, "a user name and a password"), (503, 3, "NO_PROXY")):

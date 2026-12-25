@@ -1,44 +1,30 @@
-#!/usr/bin/env python3
-"""Put the official DuckDB CLI at build/release/duckdb, so that the smoke suites test a built extension file with it.
+"""Runs a built extension file in the official DuckDB CLI, for `run_all.py --extension`."""
 
-    pip install duckdb-cli==2.0.1
-    python3 test/smoke/host_cli.py --extension ai.duckdb_extension
-    python3 test/smoke/run_all.py --no-library
-"""
-
-import argparse
 import os
 import shlex
 import subprocess
-import sys
 from importlib.util import find_spec
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
 
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--extension", type=Path, required=True)
-    args = parser.parse_args()
+def install(target, extension):
+    """Write a launcher to target that starts the CLI of `pip install duckdb-cli` and loads the extension."""
     package = find_spec("duckdb_cli")
     if not package:
-        parser.error("install the official CLI first: pip install duckdb-cli")
-    # The package's own launcher would not pass a signal on to the CLI.
+        raise SystemExit("install the official CLI of the same DuckDB version first: pip install duckdb-cli==...")
+    # The package's own launcher does not pass signals on to the CLI.
     host = Path(package.origin).with_name("duckdb.exe" if os.name == "nt" else "duckdb")
-    load = "LOAD '" + args.extension.resolve(strict=True).as_posix().replace("'", "''") + "';"
-    target = ROOT / "build/release/duckdb"
+    load = "LOAD '" + extension.resolve(strict=True).as_posix().replace("'", "''") + "';"
+    if target.exists() and target.stat().st_size > 1_000_000:
+        raise SystemExit(f"{target} is a local build, which --extension would replace. Use a checkout without one")
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        parser.error(f"{target} exists. This script is for a checkout without a build")
     if os.name == "nt":
-        literal = lambda value: 'L"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
         source = Path(__file__).with_name("windows_launcher.c")
-        defines = [f"-DHOST={literal(host)}", f"-DLOAD={literal(load)}"]
         built = target.with_suffix(".exe")
+        defines = [f"-DHOST={c_string(host)}", f"-DLOAD={c_string(load)}"]
         subprocess.run(["gcc", "-O1", *defines, str(source), "-o", str(built)], check=True)
-        # Windows also starts a program without the ending, which is the name that the suites use.
-        built.rename(target)
+        # The suites start the CLI without the ending, which Windows accepts.
+        built.replace(target)
     else:
         command = " ".join(shlex.quote(value) for value in (str(host), "-unsigned", "-cmd", load))
         target.write_text(f'#!/bin/sh\nexec {command} "$@"\n')
@@ -47,5 +33,5 @@ def main():
     subprocess.run([str(target), "-batch", "-c", query], env={**os.environ, "DUCKDB_AGENT_MODE": "0"}, check=True)
 
 
-if __name__ == "__main__":
-    sys.exit(main())
+def c_string(value):
+    return 'L"' + str(value).replace("\\", "\\\\").replace('"', '\\"') + '"'
