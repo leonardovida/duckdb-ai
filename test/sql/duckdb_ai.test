@@ -679,7 +679,7 @@ SELECT contains(ai_completion_request_json('json please', provider := 'openai', 
 true
 
 query I
-SELECT contains(request, '"response_format":{"type":"json_schema"') AND contains(request, '"schema":{"type":"object","properties"') AND contains(request, '"strict":true') FROM (SELECT ai_completion_request_json('extract', provider := 'openai', model := 'gpt-test', response_schema := '{"type":"object","properties":{"summary":{"type":"string"}}}') AS request);
+SELECT contains(request, '"response_format":{"type":"json_schema"') AND contains(request, '"schema":{"type":"object","properties"') AND contains(request, '"strict":true') FROM (SELECT ai_completion_request_json('extract', provider := 'openai', model := 'gpt-test', response_schema := '{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}') AS request);
 ----
 true
 
@@ -699,9 +699,30 @@ SELECT contains(request, '"response_format":{"type":"json_object","schema":{"typ
 true
 
 query I
-SELECT contains(request, '"response_format":{"type":"json_schema","schema":{"type":"object"') AND NOT contains(request, '"json_schema":') AND NOT contains(request, '"strict":') FROM (SELECT ai_completion_request_json('extract', provider := 'llamacpp', response_schema := '{"type":"object","properties":{"summary":{"type":"string"}}}') AS request);
+SELECT contains(request, '"response_format":{"type":"json_schema","json_schema":{"name":"duckdb_ai_response","schema":{"type":"object","properties":{"summary":{"type":"string"}}}') FROM (SELECT ai_completion_request_json('extract', provider := 'llamacpp', response_schema := '{"type":"object","properties":{"summary":{"type":"string"}}}') AS request);
 ----
 true
+
+# Azure's reasoning models reject max_tokens. Dated API versions from before these models only know max_tokens.
+foreach version 2024-12-01-preview v1
+
+query I
+SELECT ai_completion_request_json('x', provider := 'azure', base_url := 'https://r.openai.azure.com/openai/deployments/d/chat/completions?api-version=${version}', max_tokens := 7);
+----
+{"model":"gpt-5.6-luna","messages":[{"role":"user","content":"x"}],"max_completion_tokens":7}
+
+endloop
+
+query I
+SELECT ai_completion_request_json('x', provider := 'azure', base_url := 'https://r.openai.azure.com/openai/deployments/d/chat/completions?api-version=2024-06-01', max_tokens := 7);
+----
+{"model":"gpt-5.6-luna","messages":[{"role":"user","content":"x"}],"max_tokens":7}
+
+# GPT-6 rejects temperature on Azure too.
+query I
+SELECT ai_completion_request_json('x', provider := 'azure', base_url := 'https://r.openai.azure.com', model := 'gpt-6-astra', max_tokens := 7, temperature := 0);
+----
+{"model":"gpt-6-astra","messages":[{"role":"user","content":"x"}],"max_completion_tokens":7}
 
 query I
 SELECT contains(ai_completion_request_json('json please', 'llama3', 'ollama', response_format := 'json_object'), '"format":"json"');

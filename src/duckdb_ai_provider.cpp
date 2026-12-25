@@ -3,6 +3,7 @@
 #include "duckdb_ai_evals.hpp"
 #include "duckdb_ai_json.hpp"
 #include "duckdb_ai_provider_catalog.hpp"
+#include "duckdb_ai_response_schema.hpp"
 #include "duckdb_ai_tenants.hpp"
 #include "duckdb_ai_text.hpp"
 #include "duckdb_ai_yyjson.hpp"
@@ -2809,12 +2810,21 @@ bool JsonObjectFormatWithoutSchema(const CompletionOptions &options) {
 	return format == "json_object";
 }
 
-std::string OpenAIResponseFormatJson(const CompletionOptions &options) {
+//! The documentation of these APIs has a JSON mode, but no format that takes a schema.
+bool HasOnlyJsonMode(const std::string &provider) {
+	return provider == "deepseek" || provider == "mimo" || provider == "siliconflow" || provider == "zai";
+}
+
+std::string OpenAIResponseFormatJson(const ProviderConfig &config, const CompletionOptions &options) {
 	ValidateResponseSchema(options);
-	if (!options.response_schema.empty()) {
+	if (!options.response_schema.empty() && !HasOnlyJsonMode(config.provider)) {
+		auto schema = SchemaForProvider(config.provider, config.model, options.response_schema);
 		return "\"response_format\":{\"type\":\"json_schema\",\"json_schema\":{\"name\":\"duckdb_ai_response\","
 		       "\"schema\":" +
-		       options.response_schema + ",\"strict\":true}}";
+		       schema.json + ",\"strict\":" + (schema.strict ? "true" : "false") + "}}";
+	}
+	if (!options.response_schema.empty()) {
+		return "\"response_format\":{\"type\":\"json_object\"}";
 	}
 	if (!JsonObjectFormatWithoutSchema(options)) {
 		return "";
@@ -2822,21 +2832,11 @@ std::string OpenAIResponseFormatJson(const CompletionOptions &options) {
 	return "\"response_format\":{\"type\":\"json_object\"}";
 }
 
-std::string CohereResponseFormatJson(const CompletionOptions &options) {
+std::string CohereResponseFormatJson(const ProviderConfig &config, const CompletionOptions &options) {
 	ValidateResponseSchema(options);
 	if (!options.response_schema.empty()) {
-		return "\"response_format\":{\"type\":\"json_object\",\"schema\":" + options.response_schema + "}";
-	}
-	if (!JsonObjectFormatWithoutSchema(options)) {
-		return "";
-	}
-	return "\"response_format\":{\"type\":\"json_object\"}";
-}
-
-std::string LlamaCppResponseFormatJson(const CompletionOptions &options) {
-	ValidateResponseSchema(options);
-	if (!options.response_schema.empty()) {
-		return "\"response_format\":{\"type\":\"json_schema\",\"schema\":" + options.response_schema + "}";
+		return "\"response_format\":{\"type\":\"json_object\",\"schema\":" +
+		       SchemaForProvider(config.provider, config.model, options.response_schema).json + "}";
 	}
 	if (!JsonObjectFormatWithoutSchema(options)) {
 		return "";
@@ -2868,8 +2868,10 @@ bool OpenAIExplicitCacheModel(const std::string &model) {
 }
 
 bool OpenAIOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
-	if (config.provider != "openai" || (config.model != "gpt-6-astra" && !OpenAIUsesFivePercentCache(config.model) &&
-	                                    config.model != "gpt-6-sol" && config.model != "gpt-6-luna")) {
+	// Azure deployments usually have the name of their model.
+	if ((config.provider != "openai" && config.provider != "azure") ||
+	    (config.model != "gpt-6-astra" && !OpenAIUsesFivePercentCache(config.model) && config.model != "gpt-6-sol" &&
+	     config.model != "gpt-6-luna")) {
 		return false;
 	}
 	if (config.model == "gpt-6-sol" || config.model == "gpt-6-luna" || config.model == "gpt-6.1-terra") {
@@ -2928,6 +2930,13 @@ bool ClaudeRejectsSamplingParameters(const std::string &model) {
 bool ProviderOmitsSamplingParameters(const ProviderConfig &config, const CompletionOptions &options) {
 	return GeminiOmitsSamplingParameters(config) || OpenAIOmitsSamplingParameters(config, options) ||
 	       ClaudeRejectsSamplingParameters(config.model);
+}
+
+//! Reasoning models reject max_tokens. A base URL can name a dated API version that does not know its successor yet.
+bool AzureTakesMaxCompletionTokens(const std::string &base_url) {
+	const std::string parameter = "api-version=";
+	auto version = base_url.find(parameter);
+	return version == std::string::npos || base_url.compare(version + parameter.size(), 10, "2024-09-01") >= 0;
 }
 
 void ValidateProviderResponseFormat(const ProviderConfig &config, const CompletionOptions &options) {
@@ -3001,8 +3010,8 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 			payload += ",\"temperature\":" + JsonDouble(options.temperature);
 		}
 		if (!options.response_schema.empty()) {
-			payload +=
-			    ",\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":" + options.response_schema + "}}";
+			payload += ",\"output_config\":{\"format\":{\"type\":\"json_schema\",\"schema\":" +
+			           SchemaForProvider(config.provider, config.model, options.response_schema).json + "}}";
 		}
 		if (options.on_text) {
 			payload += ",\"stream\":true";
@@ -3055,6 +3064,15 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 		payload += '}';
 		return payload;
 	}
+	if ((HasOnlyJsonMode(config.provider) || config.provider == "minimax") && !options.response_schema.empty() &&
+	    options.system_prompt.find(options.response_schema) == std::string::npos) {
+		// The model has to read the schema. MiniMax applies response_format to one of its older models only.
+		auto with_schema = options;
+		with_schema.system_prompt += (options.system_prompt.empty() ? "" : "\n\n") +
+		                             std::string("Return only valid JSON that follows this JSON Schema:\n") +
+		                             options.response_schema;
+		return BasicRequestPayload(config, prompt, with_schema);
+	}
 	auto explicit_openai_prompt_cache = OpenAIUsesExplicitPromptCache(config, options);
 	auto payload = "{\"model\":\"" + escaped_model +
 	               "\",\"messages\":" + ChatMessagesJson(prompt, options, explicit_openai_prompt_cache);
@@ -3070,7 +3088,8 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 	}
 	if (options.has_max_tokens) {
 		if (config.provider == "openai" || config.provider == "cloudflare" || config.provider == "minimax" ||
-		    config.provider == "moonshot" || config.provider == "snowflake" || config.provider == "mimo") {
+		    config.provider == "moonshot" || config.provider == "snowflake" || config.provider == "mimo" ||
+		    (config.provider == "azure" && AzureTakesMaxCompletionTokens(config.base_url))) {
 			payload += ",\"max_completion_tokens\":" + std::to_string(options.max_tokens);
 		} else {
 			payload += ",\"max_tokens\":" + std::to_string(options.max_tokens);
@@ -3079,11 +3098,9 @@ std::string BasicRequestPayload(const ProviderConfig &config, const std::string 
 	std::string response_format;
 	ValidateProviderResponseFormat(config, options);
 	if (config.provider == "cohere") {
-		response_format = CohereResponseFormatJson(options);
-	} else if (config.provider == "llamacpp") {
-		response_format = LlamaCppResponseFormatJson(options);
+		response_format = CohereResponseFormatJson(config, options);
 	} else {
-		response_format = OpenAIResponseFormatJson(options);
+		response_format = OpenAIResponseFormatJson(config, options);
 	}
 	if (!response_format.empty()) {
 		payload += "," + response_format;

@@ -70,6 +70,11 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `duckdb_ai_response_format` and `duckdb_ai_response_schema` no longer apply to functions with an output format of their own, such as `ai_classify()`, `ai_filter()`, `ai_summarize()` and `ai_sql()`. These asked the model for the JSON of the session, which then failed as a label or came back as the summary. [#204](https://github.com/leonardovida/duckdb-ai/pull/204)
 - A web page, an empty reply or a redirect instead of an answer is reported as such, with the address to check. `ai_decide()` and `ai_provider_call()` said that an event stream ended early, and `ai_embed()` that an embedding was empty. [#205](https://github.com/leonardovida/duckdb-ai/pull/205)
 - Retries follow a `Retry-After` header with a fraction of a second. A delay of 0 or a time in the past uses the normal backoff, where it used up all retries at once. [#205](https://github.com/leonardovida/duckdb-ai/pull/205)
+- Each provider gets `response_schema` in the form that it accepts. OpenAI, Azure, Claude, Groq and Bedrock answered schemas without `"additionalProperties": false` with HTTP 400, and Azure, Claude and Bedrock also `ai_score()` and other schemas with limits such as `minimum`. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
+- A schema with an optional property works with OpenAI, Azure and Groq. They only take it with `"strict": false`. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
+- DeepSeek, MiMo, MiniMax, SiliconFlow and Z.ai get `response_schema` in the system prompt. Their APIs have no parameter for it, so `ai_complete()` and `ai_score()` failed or ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
+- `response_schema` works on llama.cpp servers from before December 2026, which ignored it. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
+- `max_tokens` and `temperature` work with GPT-5 and GPT-6 deployments on Azure, which answered them with HTTP 400. [#206](https://github.com/leonardovida/duckdb-ai/pull/206)
 
 ## 0.13.1 - 2026-12-24
 

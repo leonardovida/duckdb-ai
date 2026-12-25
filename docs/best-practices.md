@@ -205,7 +205,7 @@ FROM ai_complete_record(
         "name": {"type": "string"},
         "urgency": {"type": "string"}
       },
-      "required": ["urgency"],
+      "required": ["name", "urgency"],
       "additionalProperties": false
     }',
     provider := 'openai'
@@ -214,7 +214,8 @@ FROM ai_complete_record(
 
 Keep schemas narrow. Add `required`, `additionalProperties: false`, bounded
 strings, enum-like labels, and typed arrays when you need stable downstream
-columns.
+columns. OpenAI guarantees the format of a reply only when `required` lists every
+property. See [response schemas](provider-guides.md#response-schemas).
 
 ## Keep generated SQL bounded
 

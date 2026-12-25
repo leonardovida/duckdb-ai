@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Provider rules that a call must respect: unusable answers, embedding batch limits and transfer settings."""
+"""Provider rules that a call must respect: unusable answers, schemas, embedding batch limits and transfer settings."""
 
 import argparse
 import gzip
@@ -13,11 +13,159 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 LIMITS = {"dashscope": 10, "cohere": 96, "gemini": 100, "cloudflare": 100, "openai": 512}
 
+# What the providers' documentation says about schemas. A request that breaks one of these rules gets HTTP 400.
+NUMBERS = {"minimum", "maximum", "multipleOf"}
+LENGTHS = {"minLength", "maxLength"}
+UNSUPPORTED = {
+    "openai": {"oneOf", "allOf", "uniqueItems"},
+    "groq": {"oneOf", "allOf", "uniqueItems"},
+    "azure": {"oneOf", "allOf", "pattern", "format", "minItems", "maxItems", "uniqueItems", *NUMBERS, *LENGTHS},
+    "anthropic": {"oneOf", "maxItems", "uniqueItems", *NUMBERS},
+    "bedrock": {"oneOf", "maxItems", "uniqueItems", *NUMBERS, *LENGTHS},
+    "cerebras": {"oneOf", "pattern", "format", "minItems", "maxItems"},
+    "cohere": {"oneOf", "allOf", "minItems", "maxItems", "uniqueItems", *NUMBERS, *LENGTHS},
+}
+CLOSED_OBJECTS = {"openai", "groq", "azure", "anthropic", "bedrock", "cerebras"}
+# With "strict": true.
+ALL_REQUIRED = {"openai", "groq", "azure"}
+JSON_MODE_ONLY = ("deepseek", "mimo", "siliconflow", "zai")
+
+
+def subschemas(schema):
+    yield schema
+    children = [*schema.get("properties", {}).values(), *schema.get("$defs", {}).values()]
+    children += [child for name in ("anyOf", "oneOf", "allOf") for child in schema.get(name, [])]
+    for child in children + ([schema["items"]] if "items" in schema else []):
+        yield from subschemas(child)
+
+
+def broken_rule(provider, body):
+    if provider == "anthropic":
+        schema, strict = body["output_config"]["format"]["schema"], True
+    elif provider == "cohere":
+        schema, strict = body["response_format"]["schema"], True
+    else:
+        schema, strict = (
+            body["response_format"]["json_schema"]["schema"],
+            body["response_format"]["json_schema"]["strict"],
+        )
+    if provider in ALL_REQUIRED and not strict:
+        return None
+    for part in subschemas(schema):
+        if UNSUPPORTED[provider] & set(part):
+            return f"{UNSUPPORTED[provider] & set(part)} is not permitted"
+        if "properties" in part and provider in CLOSED_OBJECTS and part.get("additionalProperties") is not False:
+            return "'additionalProperties' is required to be supplied and to be false"
+        if provider in ALL_REQUIRED and set(part.get("required", [])) != set(part.get("properties", {})):
+            return "'required' is required to be supplied and to be an array including every key in properties"
+        if provider in ALL_REQUIRED and not {"type", "anyOf", "$ref"} & set(part):
+            return "schema must have a 'type' key"
+        if provider in ALL_REQUIRED and "$ref" in part and len(part) > 1:
+            return f"$ref cannot have keywords {set(part) - {'$ref'}}"
+        if provider in ALL_REQUIRED and part.get("format") == "uri":
+            return "'uri' is not a valid format"
+    return None
+
+
+def check_schemas(mock, run):
+    record = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "minLength": 1, "description": "Full name"},
+            "day": {"type": "string", "format": "date"},
+            "tags": {"type": "array", "items": {"$ref": "#/$defs/tag"}, "minItems": 1, "maxItems": 3},
+            "main": {"$ref": "#/$defs/tag", "description": "Main tag"},
+            "last": {"allOf": [{"$ref": "#/$defs/tag"}], "description": "Last tag"},
+            "size": {"oneOf": [{"type": "integer", "multipleOf": 5}, {"type": "null"}]},
+            "links": {"type": "array", "items": {"type": "string", "format": "uri"}, "uniqueItems": True},
+        },
+        "required": ["name", "day", "tags", "main", "last", "size", "links"],
+        "$defs": {"tag": {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]}},
+    }
+    optional = {**record, "required": ["name"]}
+    combined = {"type": "object", "properties": {"a": {"enum": ["x"]}}, "allOf": [{"properties": {"b": {}}}]}
+    value = {"name": "Ada", "day": "2026-01-02", "tags": [{"id": 7}], "size": 10, "links": ["https://example.com"]}
+    value.update(main={"id": 7}, last={"id": 7}, score=0.25, a="x")
+
+    def ask(provider, call, reply=value, model="m"):
+        text = json.dumps(reply)
+        mock.reply = {
+            "choices": [{"message": {"content": text}, "finish_reason": "stop"}],
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": "end_turn",
+        }
+        rows = run(f"SET duckdb_ai_model = '{model}'; CREATE TABLE t AS SELECT {call} AS r; FROM t;", provider)
+        return rows[0]["r"], mock.requests[-1][0]
+
+    def json_call(schema, options=""):
+        return f"ai_complete_json('x', response_schema := '{json.dumps(schema)}'{options})"
+
+    for provider in UNSUPPORTED:
+        mock.rule = lambda body, provider=provider: broken_rule(provider, body)
+        assert ask(provider, "ai_score('x', 'is short')")[0] == 0.25
+        for schema in (record, optional, *([combined] if provider in ALL_REQUIRED else [])):
+            assert json.loads(ask(provider, json_call(schema))[0]) == value, provider
+        answer, body = ask(provider, f"ai_extract_record('x', '{json.dumps(record)}')")
+        assert answer["tags"] == [{"id": 7}], (provider, answer)
+        if provider in ALL_REQUIRED:
+            # OpenAI guarantees the format of this schema. An optional property would be an error with "strict".
+            assert body["response_format"]["json_schema"]["strict"] is True, (provider, body)
+            body = ask(provider, json_call(optional))[1]
+            assert body["response_format"]["json_schema"]["strict"] is False, (provider, body)
+    mock.rule = None
+    # The model still reads a limit that is an error in the schema, and the reply is checked against the original.
+    body = ask("anthropic", json_call(record))[1]["output_config"]["format"]["schema"]
+    assert body["properties"]["name"] == record["properties"]["name"], body
+    assert body["properties"]["tags"]["description"] == "maxItems: 3", body
+    assert body["properties"]["size"]["anyOf"][0] == {"type": "integer", "description": "multipleOf: 5"}, body
+    assert body["properties"]["main"] == {"description": "Main tag", "anyOf": [{"$ref": "#/$defs/tag"}]}, body
+    call = json_call(record, ", return_result := true").replace("ai_complete_json(", "(ai_complete_json(") + ").error"
+    for wrong, problem in (({"size": 11}, "$.size matched 0 schemas in oneOf"), ({"tags": [{"id": 1}] * 4}, "$.tags")):
+        error = ask("anthropic", call, {**value, **wrong})[0]
+        assert problem in error, (wrong, error)
+    # A gateway passes the schema on to Claude.
+    body = ask("openrouter", json_call(record), model="anthropic/claude-sonnet-5-6")[1]
+    assert "maxItems" not in json.dumps(body["response_format"]).replace("maxItems: 3", ""), body
+    # An object that a reference combines with other schemas has to allow their properties.
+    base = {"type": "object", "properties": {"a": {"const": "x"}}, "required": ["a"]}
+    named = {"properties": {"name": {"type": "string"}}, "required": ["name"]}
+    definitions = {"base": base, "link": {"$ref": "#/$defs/base"}, "alone": base}
+    for combine in ({"allOf": [{"$ref": "#/$defs/link"}, named]}, {"$ref": "#/$defs/link", **named}):
+        extended = {
+            "type": "object",
+            "properties": {"b": combine, "c": {"$ref": "#/$defs/alone"}},
+            "$defs": definitions,
+        }
+        body = ask("openai", json_call(extended), {"b": {"a": "x", "name": "Ada"}})[1]["response_format"]["json_schema"]
+        assert body["schema"]["$defs"] == {**definitions, "alone": {**base, "additionalProperties": False}}, body
+        assert body["strict"] is False, body
+    # A reference into "oneOf" still finds its target.
+    options = {"oneOf": [{"type": "integer"}, {"type": "string"}]}
+    inner = {"type": "object", "properties": {"n": {"$ref": "#/$defs/id/oneOf/0"}}, "$defs": {"id": options}}
+    body = ask("openai", json_call(inner), {"n": 1})[1]["response_format"]["json_schema"]
+    assert body["schema"]["$defs"]["id"] == options and body["strict"] is False, body
+    # Free-form objects stay as they are: closing them would only allow an empty object.
+    free = {"type": "object", "properties": {"any": {"type": "object"}}, "required": ["any"]}
+    body = ask("openai", json_call(free), {"any": {"a": 1}})[1]["response_format"]["json_schema"]
+    assert body["schema"]["properties"]["any"] == {"type": "object"} and body["strict"] is False, body
+
+    for provider in JSON_MODE_ONLY:
+        for call in (json_call(record), "ai_score('x', 'is short')", json_call(record).replace("_json(", "(")):
+            answer, body = ask(provider, call)
+            assert body["response_format"] == {"type": "json_object"}, (provider, body)
+            schema = '"properties": {"name"' if "score" not in call else '"score":{"type":"number"'
+            assert body["messages"][0]["role"] == "system", (provider, body)
+            assert body["messages"][0]["content"].count(schema) == 1, (provider, call, body)
+    # llama-server ignored a schema outside "json_schema" for years.
+    body = ask("llamacpp", json_call(record))[1]
+    assert body["response_format"]["json_schema"]["schema"] == record, body
+
 
 class Mock:
     def __init__(self):
         self.reply = None
         self.batch_limit = None
+        self.rule = None
         self.requests = []
         self.paths = []
         owner = self
@@ -33,6 +181,9 @@ class Mock:
                 owner.requests.append((body, dict(self.headers)))
                 owner.paths.append(self.path)
                 status, payload = 200, owner.reply
+                problem = owner.rule and owner.rule(body)
+                if problem:
+                    status, payload = 400, {"error": {"message": problem}}
                 if self.path.endswith("/embeddings"):
                     texts = body["input"] if isinstance(body["input"], list) else [body["input"]]
                     status, payload = owner.embed(texts)
@@ -125,6 +276,8 @@ def main(duckdb):
     # vLLM reports a model that never ended its reasoning like this.
     row = answer("openai", None, "stop", reasoning="hmm")
     assert row["value"] is None and "contained only reasoning" in row["error"], row
+
+    check_schemas(mock, run)
 
     # Each provider's documented maximum number of texts per embedding request.
     embed = "SELECT count(*) AS n FROM (SELECT i, ai_embed(i::VARCHAR) AS v FROM range({}) t(i)) WHERE v[1] = i;"

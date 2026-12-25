@@ -26,6 +26,7 @@ source-backed, and validated against the local DuckDB extension tooling.
 | Provider names, aliases, environment variables, default URLs and models | `src/duckdb_ai_provider_catalog.cpp` |
 | Model prices and `ai_model_catalog()` | `src/duckdb_ai_model_prices.cpp` |
 | JSON parsing and JSON Schema validation | `src/duckdb_ai_json.cpp` |
+| Which parts of a `response_schema` each provider receives | `src/duckdb_ai_response_schema.cpp` |
 | `ai_enrich`: which rows to call, batches, saving | `src/duckdb_ai_enrich.cpp` (a new row function also needs an entry in `EnrichTasks()`) |
 | `ai_chat` messages and `ai_chat_stream` | `src/duckdb_ai_chat.cpp` |
 | `ai_eval`, `ai_auto` and graders | `src/duckdb_ai_evals.cpp` |
@@ -101,7 +102,8 @@ coverage, and refresh the snapshot with
 the same list. Document it under "Named options" in `docs/functions.md`.
 
 **Add a provider.** Add one row to the provider table in
-`duckdb_ai_provider_catalog.cpp`. Add it to `docs/provider-guides.md` and the
+`duckdb_ai_provider_catalog.cpp`. If it rejects parts of JSON Schema, add its
+rules to `duckdb_ai_response_schema.cpp`. Add it to `docs/provider-guides.md` and the
 credential table in `docs/best-practices.md`.
 
 **Run work per row.** Use `PrepareProviderJobs`. It handles NULL inputs,
