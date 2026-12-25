@@ -2663,8 +2663,8 @@ std::string HttpErrorHint(const ProviderConfig &config, long status, const std::
 		uint64_t tokens = 0;
 		auto number = message.find("request (");
 		if (number != std::string::npos) {
-			for (auto i = number + 9; i < message.size() && StringUtil::CharacterIsDigit(message[i]) && tokens < 1000000;
-			     i++) {
+			for (auto i = number + 9;
+			     i < message.size() && StringUtil::CharacterIsDigit(message[i]) && tokens < 1000000; i++) {
 				tokens = tokens * 10 + static_cast<uint64_t>(message[i] - '0');
 			}
 		}

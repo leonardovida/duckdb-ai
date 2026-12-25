@@ -4546,10 +4546,10 @@ std::string RunHierarchicalAggregate(const AiAggregateBindData &bind_data, const
 		auto next_bytes = std::accumulate(next_chunks.begin(), next_chunks.end(), idx_t(0),
 		                                  [](idx_t total, const std::string &chunk) { return total + chunk.size(); });
 		if (next_chunks.size() >= previous_chunk_count && next_bytes >= previous_bytes) {
-			throw InvalidInputException("AI aggregate hierarchical reduction made no progress at level %llu, because the "
-			                            "model did not shorten the text. Raise max_context_chars (now %llu).",
-			                            static_cast<unsigned long long>(level),
-			                            static_cast<unsigned long long>(bind_data.max_context_chars));
+			throw InvalidInputException(
+			    "AI aggregate hierarchical reduction made no progress at level %llu, because the "
+			    "model did not shorten the text. Raise max_context_chars (now %llu).",
+			    static_cast<unsigned long long>(level), static_cast<unsigned long long>(bind_data.max_context_chars));
 		}
 		chunks = std::move(next_chunks);
 	}
