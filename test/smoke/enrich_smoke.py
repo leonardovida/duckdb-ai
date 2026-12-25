@@ -30,6 +30,8 @@ class Mock:
         self.bodies = []
         self.active = self.peak = 0
         self.delay = 0
+        self.error = "mock error"
+        self.quote = False
         self.status = lambda text, seen: 200
         self.seen = Counter()
         owner = self
@@ -52,7 +54,12 @@ class Mock:
                     owner.peak = max(owner.peak, owner.active)
                 time.sleep(owner.delay)
                 status = owner.status(text, seen)
-                payload = owner.answer(self.path, body, text) if status == 200 else {"error": {"message": "mock error"}}
+                if status != 200:
+                    payload = {"error": {"message": text if owner.quote else owner.error}}
+                elif owner.quote and "neutral" in text:
+                    payload = {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+                else:
+                    payload = owner.answer(self.path, body, text)
                 with owner.lock:
                     owner.active -= 1
                 data = json.dumps(payload).encode()
@@ -302,6 +309,18 @@ def names_and_keys(session):
     check(rows[3], pending=6)
     session.mock.reset()
 
+    # Session variables work in the input and in a view.
+    rows = session.rows(
+        """CREATE TABLE src AS SELECT i AS id, 'text ' || i AS message FROM range(4) t(i);
+           CREATE VIEW recent AS FROM src WHERE id >= getvariable('since');
+           SET VARIABLE since = 3; SET VARIABLE suffix = ' in Dutch';"""
+        + enrich("task := 'summarize'", source="recent", column="message || getvariable(''suffix'')")
+        + "SELECT id, value FROM out;"
+    )
+    check(rows[0], source_rows=1, skipped=0, succeeded=1)
+    assert rows[1]["id"] == 3 and rows[1]["value"].endswith("text 3 in Dutch"), rows[1]
+    session.mock.reset()
+
     # Key columns with common names.
     key = "['state', 'input', 'found', 'source', 's']"
     row = """CREATE TABLE src AS SELECT 1 AS state, 2 AS input, 3 AS found, 4 AS source, 5 AS s, 'a' AS message;"""
@@ -371,6 +390,27 @@ def limits(session):
         assert "remaining tenant_budget_usd" in row["first_error"], row
     check(rows[4], status="done", succeeded=100)
     assert session.mock.reset() == 100
+    # An evaluation accepts no options for its calls, but max_concurrent_requests still applies to the run.
+    secret = f"CREATE SECRET (TYPE duckdb_ai, AI_PROVIDER 'openai_compatible', BASE_URL '{session.mock.url}');"
+    with tempfile.TemporaryDirectory() as directory:
+        database = Path(directory) / "db"
+        session.rows(
+            secret
+            + source
+            + """CREATE TABLE cases AS SELECT i AS case_id, 'case ' || i AS input, 'answer to case ' || i AS expected
+                 FROM range(40) t(i);
+               SELECT if(count(*) FILTER (selected) = 1, 1, error('no winner')) AS ok
+               FROM ai_eval('cases', models := ['openai_compatible/m'], min_lower_bound := 0.5,
+                            cost_per_1000 := MAP {'openai_compatible/m': 0.1});""",
+            database,
+        )
+        session.mock.reset()
+        session.mock.delay = 0.01
+        evaluated = "task := 'complete', model := 'auto', eval := 'cases', max_concurrent_requests := 2"
+        check(session.rows(secret + enrich(evaluated), database)[1], status="done", succeeded=100)
+        assert session.mock.peak == 2, session.mock.peak
+        session.mock.delay = 0
+        session.mock.reset()
 
 
 def failures(session):
@@ -401,6 +441,49 @@ def failures(session):
     check(rows[7], failed=2, gave_up=0)
     check(rows[8], succeeded=94, failed=0, calls=1)
     assert rows[9] == {"n": 101, "errors": 0, "attempts": 0}, rows[9]
+    mock.reset()
+
+    # A reply or a message of the provider that mentions HTTP 401 or 503 is still the failure of its row.
+    quoted = (
+        "INSERT INTO src VALUES (200, 'neutral HTTP 401'), (201, 'bad: HTTP 503'), (202, 'neutral: request failed');"
+    )
+    mock.status = lambda text, _: 400 if "bad" in text else 200
+    mock.quote = True
+    rows = session.rows(
+        source + quoted + enrich(LABELS) * 4 + "SELECT error FROM out WHERE error IS NOT NULL ORDER BY id;"
+    )
+    for row in rows[:3]:
+        check(row, status="partial", failed=3)
+    check(rows[3], status="done", gave_up=3, calls=0)
+    assert ["HTTP 401" in rows[4]["error"], "HTTP 503" in rows[5]["error"]] == [True, True], rows[4:]
+    mock.quote = False
+    mock.reset()
+
+    # A model that is missing on the server or a wrong key stops the run, and no row is given up for it. Gemini and xAI
+    # answer a wrong key with status 400.
+    few = "CREATE TABLE src AS SELECT i AS id, 'billing ' || i AS message FROM range(3) t(i);"
+    for status, mock.error in ((404, "mock error"), (400, "API key not valid. Please pass a valid API key.")):
+        with tempfile.TemporaryDirectory() as directory:
+            database = Path(directory) / "db"
+            session.rows(few, database)
+            mock.status = lambda *_, status=status: status
+            for _ in range(4):
+                session.fails(enrich(LABELS), str(status), "3 rows remain", database=database)
+            mock.status = lambda *_: 200
+            check(session.rows(enrich(LABELS), database)[0], status="done", succeeded=3)
+    mock.error = "mock error"
+    # With fallback models, the errors of all of them count.
+    fallback = f"""CREATE SECRET backup (TYPE duckdb_ai, AI_PROVIDER 'openai_compatible', MODEL 'b',
+        BASE_URL '{mock.url}');"""
+    for status, attempts in ((503, 0), (400, 1)):
+        mock.status = lambda *_, status=status: status
+        rows = session.rows(
+            fallback
+            + few
+            + enrich(LABELS + ", fallback := ['backup']")
+            + "SELECT failed_attempts AS attempts, error FROM out LIMIT 1;"
+        )
+        assert rows[-1]["attempts"] == attempts and "No model answered" in rows[-1]["error"], rows
     mock.reset()
 
     # A wrong key fails after the first calls, saves nothing and leaves no table behind.

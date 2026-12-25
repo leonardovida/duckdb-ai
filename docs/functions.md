@@ -284,10 +284,12 @@ Good to know:
   crash, an interrupt or an outage, run the statement again. It repeats only
   the calls whose answers were not saved yet.
 - **A run stops when a whole batch fails**, for example because of a wrong
-  key. Rate limits and outages never count towards `max_attempts`.
+  key. A wrong key, a missing model, rate limits and outages never count
+  towards `max_attempts`.
 - **Two runs on one target wait for each other** within a DuckDB process.
   Between processes, for example with DuckLake, schedule one writer.
-- It needs autocommit, and cannot read temporary tables.
+- It needs autocommit, and cannot read temporary tables. Session variables work
+  in `input` and in views.
 - Rows deleted from the source stay in the target. Remove them with
   `DELETE FROM ticket_labels WHERE id NOT IN (SELECT id FROM tickets);`.
 - With `eval`, the evaluation picks the model. A new winner does not resend
