@@ -5340,16 +5340,30 @@ std::string FirstStatement(const std::string &sql) {
 	return TrimAscii(sql.substr(0, FirstStatementEnd(sql)));
 }
 
+//! Returns the text of a line in a model reply without the marks of italics, a quote or parentheses around it.
+std::string WithoutMarks(const std::string &line) {
+	auto text = TrimAscii(line);
+	text.erase(0, text.find_first_not_of("*_> "));
+	text.erase(text.find_last_not_of("*_ ") + 1);
+	return StartsWith(text, "(") && StringUtil::EndsWith(text, ")") ? TrimAscii(text.substr(1, text.size() - 2)) : text;
+}
+
+//! Returns whether a line starts with a keyword such as "Where" or "And", which can continue a query.
+bool StartsWithClause(const std::string &line) {
+	auto text = WithoutMarks(line);
+	auto end = std::find_if(text.begin(), text.end(), [](unsigned char c) { return !std::isalpha(c); });
+	auto category = Parser::IsKeyword(std::string(text.begin(), end));
+	return category == KeywordCategory::KEYWORD_RESERVED || category == KeywordCategory::KEYWORD_TYPE_FUNC;
+}
+
 //! Returns whether a line looks like prose around the query in a model reply, such as "This returns one row." or
 //! "Explanation:". SQL rarely has a line with one of these endings that starts with a capitalized word.
 bool IsSentence(const std::string &line) {
-	auto text = TrimAscii(line);
-	if (StartsWith(text, "**") || StartsWith(text, "# ") || StartsWith(text, "##")) {
+	auto mark = TrimAscii(line);
+	if (StartsWith(mark, "**") || StartsWith(mark, "# ") || StartsWith(mark, "##")) {
 		return true;
 	}
-	// Italics, a quote or parentheses can surround a note.
-	text.erase(0, text.find_first_not_of("*_>( "));
-	text.erase(text.find_last_not_of("*_) ") + 1);
+	auto text = WithoutMarks(line);
 	if (text.empty()) {
 		return false;
 	}
@@ -5358,9 +5372,16 @@ bool IsSentence(const std::string &line) {
 	if (first < 0x80 && (!std::isupper(first) || std::isupper(second) || std::isdigit(second))) {
 		return false;
 	}
-	for (auto ending : {".", "!", ":", "。", "！", "："}) {
-		// "Id::" starts a cast.
-		if (StringUtil::EndsWith(text, ending) && !StringUtil::EndsWith(text, "::")) {
+	// "Id::" starts a cast.
+	if ((StringUtil::EndsWith(text, ":") && !StringUtil::EndsWith(text, "::")) || StringUtil::EndsWith(text, "：")) {
+		return true;
+	}
+	// "Where id = 1." is a clause in mixed case.
+	if (StartsWithClause(line)) {
+		return false;
+	}
+	for (auto ending : {".", "!", "。", "！"}) {
+		if (StringUtil::EndsWith(text, ending)) {
 			return true;
 		}
 	}
@@ -5395,21 +5416,24 @@ bool StartsStatement(const std::string &line) {
 	return StartsWithSqlKeyword(line) || other_statements.count(line.substr(0, line.find(' '))) > 0;
 }
 
-//! Returns the statement at the start of the text without the prose that follows it, or an empty string when the
-//! statement has a syntax error.
-std::string StatementBeforeProse(std::string text) {
+//! Returns the statement at the start of the text without the prose that follows it. For a syntax error, returns an
+//! empty string and the position where the parser stopped.
+std::string StatementBeforeProse(std::string text, size_t &error_position) {
 	text = TrimAscii(text);
 	while (true) {
 		auto statement = FirstStatement(text);
-		size_t error_position = 0;
+		error_position = std::string::npos;
 		if (ParseStatementType(statement, &error_position) != StatementType::INVALID_STATEMENT) {
 			return statement;
 		}
 		// The query ends above a line of prose only when the parser stops in that line. Comments and strings can look
 		// like prose too, and a cut at another line could drop a filter.
-		auto line_start = text.rfind('\n', error_position);
-		if (line_start == std::string::npos ||
-		    !IsSentence(text.substr(line_start + 1, text.find('\n', line_start + 1) - line_start - 1))) {
+		auto line_start = error_position == std::string::npos ? error_position : text.rfind('\n', error_position);
+		if (line_start == std::string::npos) {
+			return "";
+		}
+		auto line = text.substr(line_start + 1, text.find('\n', line_start + 1) - line_start - 1);
+		if (!IsSentence(line) || StartsWithClause(line)) {
 			return "";
 		}
 		text.resize(line_start);
@@ -5447,13 +5471,14 @@ std::string ExtractGeneratedSql(const std::string &input) {
 	for (size_t start = 0; start < output.size(); start++) {
 		auto line = TrimAscii(output.substr(start, output.find('\n', start) - start));
 		if (StartsStatement(line)) {
-			auto statement = StatementBeforeProse(output.substr(start));
+			size_t error_position;
+			auto statement = StatementBeforeProse(output.substr(start), error_position);
 			if (!statement.empty()) {
 				return statement;
 			}
 			// Prose can start with a keyword: "With this schema, the query is:". Any other line starts a statement with
 			// a syntax error, and its last lines can be a valid query that does something else.
-			if (!IsSentence(line)) {
+			if (!IsSentence(line) || error_position > line.size()) {
 				return FirstStatement(output.substr(start));
 			}
 		}

@@ -445,6 +445,9 @@ def run(duckdb_path):
             "The query:~NL~SELECT count(*)~NL~-- Source table:~NL~FROM t~NL~WHERE a = = 1",
             "SELECT count(*) FROM t~NL~WHERE a::~NL~INTEGER = = 1",
             "SELECT count(*) FROM t~NL~WHERE a = = 1~NL~This counts rows.",
+            "SELECT count(*) FROM t~NL~Where a = = 1.",
+            "SELECT count(*) FROM t WHERE a = 1~NL~And b = = {'c':~NL~2}",
+            "Select count(*) From t Where a = = 1.~NL~From t",
         ]:
             query(f"SELECT ai_sql({reply(text)});", error="syntax error")
 
@@ -454,6 +457,7 @@ def run(duckdb_path):
             ("pipeline 1 of 7 failed. LINE 2: x", "b", (2, "b")),
             ("error in line: 2", "Line 2: b", (2, "b")),
             ("syntax error on line 3", "The corrected line:~NL~FROM t~NL~The table is t.", (3, "FROM t")),
+            ("syntax error LINE 3", "From t~NL~Where a = 1.", (3, "From t\nWhere a = 1.")),
         ]:
             sql = f"'SELECT a,' || chr(10) || 'b' || chr(10) || 'FROM t -- <<<{answer}>>>'"
             rows = query(
