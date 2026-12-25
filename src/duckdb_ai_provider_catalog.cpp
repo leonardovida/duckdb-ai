@@ -2,10 +2,10 @@
 #include "duckdb_ai_text.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/file_system.hpp"
 #include "duckdb/common/string_util.hpp"
 
 #include <algorithm>
-#include <cstdlib>
 #include <initializer_list>
 #include <string>
 #include <unordered_map>
@@ -374,9 +374,9 @@ std::string NormalizeProviderName(const std::string &provider_input) {
 }
 
 std::string GetEnv(const std::string &name) {
-	const char *value = std::getenv(name.c_str());
-	// A key that comes from a file or a Kubernetes secret often ends with a line break.
-	return value ? TrimAscii(value) : std::string();
+	// Unlike std::getenv(), this gives UTF-8 on Windows. A key that comes from a file or a Kubernetes secret often ends
+	// with a line break.
+	return TrimAscii(FileSystem::GetEnvVariable(name));
 }
 
 std::string ProviderEnv(const std::string &provider, const std::string &suffix) {

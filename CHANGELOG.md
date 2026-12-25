@@ -133,6 +133,9 @@ include SQL API changes and patch versions should preserve the SQL API.
 - `ai_embed()` shows the provider's reason when an error arrives with HTTP 200. It said "contained an empty embedding". [#244](https://github.com/leonardovida/duckdb-ai/pull/244)
 - `ai_embed()` with an Ollama chat model fails at once and says to use an embedding model. It sent the request 3 times and repeated advice that only fits llama-server. [#246](https://github.com/leonardovida/duckdb-ai/pull/246)
 - The hint for an `ai_decide()` text that is too long for Ollama fits decisions. It named an option of `ai_complete()`. [#246](https://github.com/leonardovida/duckdb-ai/pull/246)
+- On Windows, provider calls work behind a company proxy that inspects traffic. They failed with `The revocation function was unable to check revocation for the certificate`, because the certificates of such proxies often do not say where to look that up. [#247](https://github.com/leonardovida/duckdb-ai/pull/247)
+- `SSL_CERT_FILE` and `CURL_CA_BUNDLE` also apply to a proxy that uses TLS itself, such as `HTTPS_PROXY=https://proxy.internal`. The error said to set them, but they had no effect. [#247](https://github.com/leonardovida/duckdb-ai/pull/247)
+- Environment variables with letters such as `ü` work on Windows, for example in `DUCKDB_AI_LOG_TAGS`. With such a tag, `ai_usage()` failed with `Invalid unicode`. [#247](https://github.com/leonardovida/duckdb-ai/pull/247)
 
 ## 0.13.1 - 2026-12-24
 

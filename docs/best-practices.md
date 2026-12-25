@@ -528,7 +528,23 @@ them before you start DuckDB:
 
 A proxy that inspects traffic signs certificates with its own authority. If your
 system does not trust that authority, provider calls fail with a certificate
-error until the file contains it.
+error until the file contains it. The file also applies to a proxy with an
+`https://` address.
+
+Without the file, the authorities come from:
+
+- **Windows**: the certificate store. An authority that your company installed
+  there works. A certificate that does not say where to check whether it was
+  revoked is accepted, as in browsers.
+- **Linux**: the certificate bundle of the distribution, such as
+  `/etc/ssl/certs/ca-certificates.crt`.
+- **macOS**: `/etc/ssl/cert.pem`. It does not contain the authorities of the
+  Keychain, so export them to a file:
+
+```sh
+{ cat /etc/ssl/cert.pem; security find-certificate -a -p /Library/Keychains/System.keychain; } > ~/company-ca.pem
+export SSL_CERT_FILE=~/company-ca.pem
+```
 
 Prefer an internal gateway plus `duckdb_ai_allowed_hosts` when company policy
 requires all model traffic to pass through managed egress.

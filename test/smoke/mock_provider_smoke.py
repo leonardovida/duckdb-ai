@@ -2,6 +2,7 @@
 import argparse
 import json
 import os
+import shutil
 import ssl
 import subprocess
 import tempfile
@@ -228,7 +229,7 @@ class MockProviderHandler(BaseHTTPRequestHandler):
             self._send_json(payload)
             return
 
-        if self.path == "/embeddings":
+        if self.path in ("/embeddings", "http://model.example.test/embeddings"):
             self.authorization_headers.append(self.headers.get("authorization"))
             request = json.loads(body)
             self.embedding_requests.append(request)
@@ -498,19 +499,51 @@ def create_certificate(directory: Path, name: str) -> tuple[Path, Path]:
     return certificate, key
 
 
+def create_signed_certificate(directory: Path) -> tuple[Path, Path, Path]:
+    """What a company proxy that inspects traffic uses: its own authority, and no place to look up revoked ones."""
+    authority, authority_key = create_certificate(directory, "authority")
+    certificate, key, request = (directory / name for name in ("signed.pem", "signed-key.pem", "signed.csr"))
+    extensions = directory / "signed.ext"
+    extensions.write_text("basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:127.0.0.1\n")
+    for command in (
+        f"req -new -newkey rsa:2048 -sha256 -nodes -subj /O=signed -keyout {key.name} -out {request.name}",
+        f"x509 -req -sha256 -days 1 -in {request.name} -CA {authority.name} -CAkey {authority_key.name} "
+        f"-set_serial 2 -extfile {extensions.name} -out {certificate.name}",
+    ):
+        subprocess.run(["openssl", *command.split()], cwd=directory, check=True, stderr=subprocess.DEVNULL)
+    return authority, certificate, key
+
+
+def start_tls_server(certificate: Path, key: Path) -> HTTPServer:
+    server = HTTPServer(("127.0.0.1", 0), MockProviderHandler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(certificate, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
 def run_tls_smoke_suite(duckdb_path: Path, provider_base_url: str):
     with tempfile.TemporaryDirectory() as tls_directory:
         tls_directory = Path(tls_directory)
         tls_certificate, tls_key = create_certificate(tls_directory, "server")
         other_certificate, _ = create_certificate(tls_directory, "other")
-        tls_server = HTTPServer(("127.0.0.1", 0), MockProviderHandler)
-        tls_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
-        tls_context.load_cert_chain(tls_certificate, tls_key)
-        tls_server.socket = tls_context.wrap_socket(tls_server.socket, server_side=True)
-        tls_thread = threading.Thread(target=tls_server.serve_forever, daemon=True)
-        tls_thread.start()
+        tls_server = start_tls_server(tls_certificate, tls_key)
+        authority, signed_certificate, signed_key = create_signed_certificate(tls_directory)
+        company_server = start_tls_server(signed_certificate, signed_key)
+        # openssl cannot write to this path on Windows.
+        company_directory = tls_directory / "Zertifikate f\u00fcr \u6771"
+        company_directory.mkdir()
+        authority = shutil.copy(authority, company_directory)
         try:
+            company_url = f"https://127.0.0.1:{company_server.server_address[1]}"
+            trust = {"SSL_CERT_FILE": str(authority)}
+            run_duckdb_tls_request(duckdb_path, company_url, trust, expect_success=True)
+            # A proxy that uses TLS itself
+            proxy = {"http_proxy": company_url, "DUCKDB_AI_ALLOWED_HOSTS": "model.example.test"}
+            run_duckdb_tls_request(duckdb_path, "http://model.example.test", {**trust, **proxy}, expect_success=True)
+
             tls_base_url = f"https://127.0.0.1:{tls_server.server_address[1]}"
             certificate_path = str(tls_certificate)
 
@@ -564,7 +597,7 @@ def run_tls_smoke_suite(duckdb_path: Path, provider_base_url: str):
                 raise AssertionError(f"HTTPS usage log smoke failed\n{tls_log_output}")
         finally:
             tls_server.shutdown()
-            tls_thread.join(timeout=5)
+            company_server.shutdown()
 
 
 def run_duckdb(duckdb_path: Path, base_url: str) -> str:

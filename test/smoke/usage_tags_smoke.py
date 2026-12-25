@@ -56,11 +56,13 @@ def run(duckdb):
             """
         )
         assert result == ["customer=1,false", "customer=2,true"], result
+        # Windows has its own encoding for environment variables.
         result = query(
-            "CREATE TEMP TABLE a AS SELECT ai_complete('x') x; SELECT tags FROM ai_usage();",
-            DUCKDB_AI_LOG_TAGS="env=ci",
+            "CREATE TEMP TABLE a AS SELECT ai_complete('x') x;"
+            "SELECT tags = 'team=M' || chr(252) || 'ller ' || chr(26481) FROM ai_usage();",
+            DUCKDB_AI_LOG_TAGS="team=M\u00fcller \u6771",
         )
-        assert result == ["env=ci"], result
+        assert result == ["true"], result
         columns = query("SELECT column_name FROM (DESCRIBE FROM ai_usage());")
         assert columns[-2:] == ["tags", "tenant"], "saved SELECT * snapshots rely on new columns being last"
     finally:
