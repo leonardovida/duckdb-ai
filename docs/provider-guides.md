@@ -1212,10 +1212,10 @@ SELECT ai_complete(
 ```
 
 Aliases `moonshot`, `kimi`, `moonshot_ai`, and `kimi_api` resolve to the same
-provider. The current Kimi chat model IDs are passed through unchanged, including
-`kimi-k3`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k2.6`, and
-`kimi-k2.5`. Moonshot V1 model IDs are also accepted while they remain available
-to the configured account. Embeddings are not configured for this provider.
+provider. Model IDs are passed through unchanged, including `kimi-k3`,
+`kimi-k3.1-pro` and `kimi-k3.1-pro-highspeed`. Moonshot
+[plans to retire](https://platform.kimi.ai/docs/pricing/chat) the K2 models, such as
+`kimi-k2.6`, by the end of December 2026. Embeddings are not configured for this provider.
 
 Kimi K2.5 and later have a fixed temperature, and the API rejects any other
 value. The extension leaves out `temperature` for them.
