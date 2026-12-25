@@ -130,6 +130,7 @@ def run(duckdb_path):
             assert value(f"ai_classify({reply(text)}, {labels})") == expected, text
         for text in (
             '["billing", "technical"]',
+            '{"label": "other", "alternative": "billing"}',
             "Here is my answer:~NL~Billing is not involved.",
             "Not billing: technical",
         ):
@@ -214,6 +215,10 @@ def run(duckdb_path):
             assert value(f"len(ai_classify_labels({reply(text)}, {comma_labels}))") == 2, text
         for text in (
             "billing, technical, other",
+            "billing, technical~NL~other",
+            "billing, technical~NL~- other",
+            '{"labels": ["other"], "warnings": []}',
+            '{"category": "other", "warnings": []}',
             "No label applies: billing, technical",
             "- [x] billing~NL~- [ ] technical",
         ):

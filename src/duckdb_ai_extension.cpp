@@ -4731,8 +4731,10 @@ bool ContinuesWord(const std::string &text, size_t position) {
 //! Removes a list marker such as "- ", "* " or "2. " from the start of a line.
 std::string StripListMarker(const std::string &line) {
 	auto text = TrimAscii(line);
-	if (text.size() >= 2 && (text[0] == '-' || text[0] == '*') && text[1] == ' ') {
-		return TrimAscii(text.substr(2));
+	for (std::string marker : {"- ", "* ", "\xE2\x80\xA2 "}) {
+		if (StringUtil::StartsWith(text, marker)) {
+			return TrimAscii(text.substr(marker.size()));
+		}
 	}
 	size_t digits = 0;
 	while (digits < text.size() && text[digits] >= '0' && text[digits] <= '9') {
@@ -4866,18 +4868,38 @@ bool LabelsFromJson(const std::vector<std::string> &labels, const std::string &r
 		// "[ ]" next to other text is a box that is not ticked.
 		return payload != "[ ]" && read(root, outputs);
 	}
-	idx_t fields = 0;
+	// A field such as "labels" decides alone: {"labels": ["other"], "warnings": []} has no label of the list.
+	std::vector<duckdb_yyjson::yyjson_val *> fields;
+	bool has_label_field = false;
 	duckdb_yyjson::yyjson_val *key;
 	duckdb_yyjson::yyjson_val *value;
 	size_t index, count;
 	yyjson_obj_foreach(root, index, count, key, value) {
-		std::vector<std::string> found;
-		if (read(value, found)) {
-			outputs = std::move(found);
-			fields++;
+		auto is_label_field =
+		    StringUtil::Contains(LowerAscii(std::string(duckdb_yyjson::yyjson_get_str(key))), "label");
+		if (is_label_field && !has_label_field) {
+			fields.clear();
+			has_label_field = true;
+		}
+		if (is_label_field == has_label_field) {
+			fields.push_back(value);
 		}
 	}
-	return fields == 1;
+	idx_t matches = 0;
+	bool has_other_text = false;
+	for (auto field : fields) {
+		std::vector<std::string> found;
+		if (read(field, found)) {
+			outputs = std::move(found);
+			matches++;
+		} else if (duckdb_yyjson::yyjson_is_arr(field)) {
+			return false;
+		} else if (duckdb_yyjson::yyjson_is_str(field)) {
+			has_other_text = true;
+		}
+	}
+	// Next to a text that names no label, an empty array can be any field.
+	return matches == 1 && !(outputs.empty() && has_other_text);
 }
 
 //! Removes "Labels:" or a first line such as "Here are the labels:" from a reply, unless it names a label itself.
@@ -5002,6 +5024,16 @@ std::vector<std::string> SplitMultiLabelReply(const std::vector<std::string> &la
 	return pieces;
 }
 
+//! Returns whether the text below the labels of a reply explains them. A list or a word can be one more label.
+bool IsExplanation(const std::string &text) {
+	for (auto &line : StringUtil::Split(text, '\n')) {
+		if (StripListMarker(line) != TrimAscii(line)) {
+			return false;
+		}
+	}
+	return StringUtil::EndsWith(TrimAscii(text), ".") && StringUtil::Split(text, ' ').size() > 2;
+}
+
 // Reads a multi-label reply. Small models often skip the JSON quotes or return one bare label or a list.
 bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply, std::vector<std::string> &outputs,
                           std::string &error) {
@@ -5046,7 +5078,9 @@ bool ParseMultiLabelReply(const std::string &parameter, const std::string &reply
 		return true;
 	}
 	// Labels in the first line, and then an explanation that names no other label.
-	if (ReadLabelSequence(labels, text.substr(0, text.find('\n')), outputs) && outputs.size() >= named.size()) {
+	auto first_line = text.substr(0, text.find('\n'));
+	if (IsExplanation(text.substr(first_line.size())) && ReadLabelSequence(labels, first_line, outputs) &&
+	    outputs.size() >= named.size()) {
 		return true;
 	}
 	// With fewer than two labels, the rest of the reply is an explanation of the first one.
