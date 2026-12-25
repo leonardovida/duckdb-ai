@@ -4,21 +4,25 @@
 
 #include "duckdb_ai_enrich.hpp"
 
+#include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_search_path.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/main/appender.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/database_manager.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/parser/qualified_name.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/storage/object_cache.hpp"
-#include "duckdb_ai_tenants.hpp"
+#include "duckdb_ai_background.hpp"
+#include "duckdb_ai_enrich_jobs.hpp"
 #include "duckdb_ai_text.hpp"
 
-#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -78,6 +82,7 @@ struct EnrichBind : public FunctionData {
 	vector<std::pair<string, Value>> options;
 	bool dry_run = false;
 	bool refresh = false;
+	bool background = false;
 	int64_t max_calls = DEFAULT_MAX_CALLS;
 	int64_t max_attempts = DEFAULT_MAX_ATTEMPTS;
 	//! -1 means all rows.
@@ -99,9 +104,11 @@ struct EnrichScan : public GlobalTableFunctionState {
 	std::atomic<double> progress {0};
 };
 
-struct EnrichLock : public ObjectCacheEntry {
+//! The result tables that a run is writing to now.
+class EnrichTargets : public ObjectCacheEntry {
+public:
 	static string ObjectType() {
-		return "duckdb_ai_enrich_locks";
+		return "duckdb_ai_enrich_targets";
 	}
 	string GetObjectType() override {
 		return ObjectType();
@@ -109,7 +116,38 @@ struct EnrichLock : public ObjectCacheEntry {
 	optional_idx GetEstimatedCacheMemory() const override {
 		return optional_idx {};
 	}
-	std::array<std::timed_mutex, 32> stripes;
+
+	//! Another run on the same table waits, then finds the rows already saved instead of paying again. A job fails
+	//! instead, because the statement that starts it would wait for as long as the other run takes.
+	void Acquire(ClientContext &context, const string &target, optional_ptr<EnrichJob> job) {
+		std::unique_lock<std::mutex> guard(targets_mutex);
+		while (true) {
+			auto entry = targets.emplace(target, job ? job->Id() : "");
+			if (entry.second) {
+				return;
+			}
+			if (job) {
+				auto &other = entry.first->second;
+				throw InvalidInputException(
+				    "ai_enrich: %s is already writing to %s. FROM ai_enrich_jobs() shows the running jobs",
+				    other.empty() ? "another run" : "the job " + other, target);
+			}
+			cv.wait_for(guard, std::chrono::milliseconds(100));
+			context.BlockingInterruptCheck();
+		}
+	}
+
+	void Release(const string &target) {
+		std::lock_guard<std::mutex> guard(targets_mutex);
+		targets.erase(target);
+		cv.notify_all();
+	}
+
+private:
+	std::mutex targets_mutex;
+	std::condition_variable cv;
+	//! The job that writes to each table, or an empty string for a statement.
+	std::map<string, string> targets;
 };
 
 string Quote(const string &identifier) {
@@ -158,6 +196,8 @@ bool IsTaskArgument(const string &name) {
 	}
 	return false;
 }
+
+constexpr idx_t STATUS_COLUMN = 4;
 
 child_list_t<LogicalType> ResultColumns() {
 	return {{"target", LogicalType::VARCHAR},
@@ -255,6 +295,11 @@ unique_ptr<FunctionData> BindEnrich(ClientContext &, TableFunctionBindInput &inp
 	};
 	data->dry_run = flag("dry_run");
 	data->refresh = flag("refresh");
+	data->background = flag("background");
+	if (data->dry_run && data->background) {
+		throw BinderException(
+		    "ai_enrich with dry_run := true sends nothing. Remove background := true to see the plan");
+	}
 	if (given.count("version")) {
 		data->version = text(given["version"]);
 	}
@@ -268,7 +313,7 @@ unique_ptr<FunctionData> BindEnrich(ClientContext &, TableFunctionBindInput &inp
 		}
 	}
 	static const case_insensitive_set_t own {"task",     "input",   "target",  "key",     "max_calls", "max_attempts",
-	                                         "max_rows", "dry_run", "refresh", "version", "prompt"};
+	                                         "max_rows", "dry_run", "refresh", "version", "prompt",    "background"};
 	for (auto &pair : input.named_parameters) {
 		auto name = LowerAscii(pair.first.GetIdentifierName());
 		if (pair.second.IsNull() || own.count(name) || (task.argument && name == task.argument)) {
@@ -283,7 +328,7 @@ unique_ptr<FunctionData> BindEnrich(ClientContext &, TableFunctionBindInput &inp
 		}
 		data->options.emplace_back(name, pair.second);
 	}
-	for (auto &column : ResultColumns()) {
+	for (auto &column : data->background ? EnrichJobColumns() : ResultColumns()) {
 		names.push_back(column.first);
 		types.push_back(column.second);
 	}
@@ -316,42 +361,76 @@ string ErrorKindSql() {
 
 class Enrichment {
 public:
-	Enrichment(ClientContext &context_p, const EnrichBind &request_p, EnrichScan &scan_p)
-	    : context(context_p), request(request_p), scan(scan_p), db(OpenHelperConnection(context_p)),
+	//! A run in the background has a job, and context is that of the job.
+	Enrichment(ClientContext &context_p, const EnrichBind &request_p, EnrichScan &scan_p,
+	           optional_ptr<EnrichJob> job_p = nullptr)
+	    : context(context_p), request(request_p), scan(scan_p), job(job_p), db(CopySession(context_p)),
 	      started(std::chrono::steady_clock::now()) {
-		if (!context.transaction.IsAutoCommit()) {
-			throw InvalidInputException("Run ai_enrich outside a transaction. It saves results as they arrive");
+		auto name = TargetName();
+		targets = ObjectCache::GetObjectCache(context).GetOrCreate<EnrichTargets>(EnrichTargets::ObjectType());
+		targets->Acquire(context, name, job);
+		acquired = std::move(name);
+		if (job) {
+			job->Preparing(db);
 		}
-		Prepare(db);
-		locks = ObjectCache::GetObjectCache(context).GetOrCreate<EnrichLock>(EnrichLock::ObjectType());
-		auto &stripe =
-		    locks->stripes[std::hash<string> {}(LowerAscii(request.target.substr(request.target.rfind('.') + 1))) %
-		                   locks->stripes.size()];
-		// A second run on the same table waits, then finds the rows already saved instead of paying again.
-		lock = std::unique_lock<std::timed_mutex>(stripe, std::defer_lock);
-		while (!lock.try_lock_for(std::chrono::milliseconds(100))) {
-			context.BlockingInterruptCheck();
+	}
+
+	~Enrichment() {
+		if (job) {
+			job->Preparing(nullptr);
 		}
+		targets->Release(acquired);
 	}
 
 	vector<Value> Run();
 
 private:
-	//! A separate connection commits while the caller's statement is still running. It sees the same settings,
-	//! variables and search path, but no temporary tables.
-	void Prepare(Connection &connection) {
-		connection.context->config.user_settings = context.config.user_settings;
-		connection.context->config.user_variables = context.config.user_variables;
-		auto &paths = ClientData::Get(context).catalog_search_path->GetSetPaths();
-		if (!paths.empty()) {
-			auto copy = paths;
-			for (auto &path : copy) {
-				if (path.GetCatalog().empty()) {
-					path.SetCatalog(DatabaseManager::GetDefaultDatabase(context));
+	//! The full name of the result table, or of the table that this run would create.
+	string TargetName() {
+		string result;
+		db.context->RunFunctionInTransaction([&]() {
+			auto name = QualifiedName::Parse(request.target);
+			Binder::BindSchemaOrCatalog(*db.context, name);
+			auto entry = Catalog::GetEntry(*db.context, EntryLookupInfo(CatalogType::TABLE_ENTRY, name),
+			                               OnEntryNotFound::RETURN_NULL);
+			auto catalog = name.Catalog();
+			auto schema = name.Schema();
+			if (entry) {
+				catalog = entry->ParentCatalog().GetName();
+				schema = entry->ParentSchema().name;
+			} else {
+				auto &path = ClientData::Get(*db.context).catalog_search_path->GetDefault();
+				if (schema.empty()) {
+					schema = path.GetSchema();
+				}
+				if (catalog.empty()) {
+					catalog = path.GetCatalog();
+				}
+				if (catalog.empty()) {
+					catalog = DatabaseManager::GetDefaultDatabase(*db.context);
 				}
 			}
-			ClientData::Get(*connection.context)
-			    .catalog_search_path->Set(std::move(copy), CatalogSetPathType::SET_DIRECTLY);
+			result = LowerAscii(QualifiedName(catalog, schema, name.Name()).ToString());
+		});
+		return result;
+	}
+
+	EnrichCounts Counts() const {
+		EnrichCounts counts;
+		counts.provider = route.check.provider;
+		counts.model = route.check.model;
+		counts.calls = calls;
+		counts.finished_calls = finished_calls;
+		counts.succeeded = succeeded;
+		counts.failed = failed;
+		counts.remaining = pending - succeeded - failed;
+		counts.first_error = first_error;
+		return counts;
+	}
+
+	void ReportToJob() {
+		if (job) {
+			job->Report(Counts());
 		}
 	}
 
@@ -429,10 +508,12 @@ private:
 	ClientContext &context;
 	const EnrichBind &request;
 	EnrichScan &scan;
+	optional_ptr<EnrichJob> job;
+	//! A separate connection commits while the caller's statement is still running.
 	Connection db;
 	const std::chrono::steady_clock::time_point started;
-	shared_ptr<EnrichLock> locks;
-	std::unique_lock<std::timed_mutex> lock;
+	shared_ptr<EnrichTargets> targets;
+	string acquired;
 
 	EnrichRoute route;
 	string input_sql;
@@ -745,6 +826,7 @@ bool Enrichment::RunBatch(PreparedStatement &statement, idx_t size) {
 	if (unsaved >= SAVE_AFTER_ROWS || std::chrono::steady_clock::now() - last_save >= SAVE_AFTER) {
 		Save();
 	}
+	ReportToJob();
 	return !stopped;
 }
 
@@ -778,9 +860,15 @@ void Enrichment::Execute() {
 	} else {
 		Query("CREATE TABLE " + request.target + " AS " + ResultRows() + " LIMIT 0");
 	}
+	if (job) {
+		job->Preparing(nullptr);
+		context.BlockingInterruptCheck();
+	}
 	Save(); // Answers reused from other rows need no call.
+	ReportToJob();
 	if (calls) {
 		SendCalls();
+		ReportToJob();
 	}
 	if (!target_exists && succeeded + failed == 0) {
 		Query("DROP TABLE " + request.target);
@@ -800,8 +888,10 @@ void Enrichment::SendCalls() {
 	auto lanes = route.concurrency == 1 ? 1 : LANES;
 	vector<unique_ptr<Connection>> connections;
 	for (idx_t i = 0; i < lanes; i++) {
-		connections.push_back(make_uniq<Connection>(OpenHelperConnection(context)));
-		Prepare(*connections.back());
+		connections.push_back(make_uniq<Connection>(CopySession(context)));
+		// The time limit is for the whole run, which wait() checks, and not for each batch.
+		connections.back()->context->config.user_settings.SetUserSetting(MaxExecutionTimeSetting::SettingIndex,
+		                                                                 Value::BIGINT(0));
 		if (UsesEvaluation()) {
 			LimitRequests(*connections.back());
 		}
@@ -888,7 +978,15 @@ void Enrichment::SendCalls() {
 }
 
 vector<Value> Enrichment::Run() {
-	route = ResolveEnrichRoute(context, request.task->function, request.options);
+	auto resolve = [&]() {
+		route = ResolveEnrichRoute(context, request.task->function, request.options);
+	};
+	if (job) {
+		// Secrets are read in a transaction, and a job has no statement that opened one.
+		context.RunFunctionInTransaction(resolve);
+	} else {
+		resolve();
+	}
 	if (UsesEvaluation()) {
 		// The evaluation picks the model, so nothing is known about it here.
 		route.check.provider = route.check.model = route.check.problem = "";
@@ -953,8 +1051,22 @@ void ExecuteEnrich(ClientContext &context, TableFunctionInput &input, DataChunk 
 		return;
 	}
 	scan.emitted = true;
-	Enrichment run(context, input.bind_data->Cast<EnrichBind>(), scan);
-	auto row = run.Run();
+	if (!context.transaction.IsAutoCommit()) {
+		throw InvalidInputException("Run ai_enrich outside a transaction. It saves results as they arrive");
+	}
+	auto &request = input.bind_data->Cast<EnrichBind>();
+	vector<Value> row;
+	if (request.background) {
+		// The bind data goes away with this statement.
+		auto copy = std::make_shared<EnrichBind>(request);
+		row = StartEnrichJob(context, request.target, request.task->name, [copy](EnrichJob &job) {
+			EnrichScan progress;
+			auto result = Enrichment(job.Context(), *copy, progress, job).Run();
+			return result[STATUS_COLUMN].ToString();
+		});
+	} else {
+		row = Enrichment(context, request, scan).Run();
+	}
 	for (idx_t i = 0; i < row.size(); i++) {
 		output.data[i].SetValue(0, row[i]);
 	}
@@ -986,7 +1098,7 @@ TableFunction EnrichFunction() {
 	     {"max_calls", "max_attempts", "max_rows", "batch_size", "max_request_bytes", "sample_rows", "fix_attempts"}) {
 		options.Add(Identifier(name), LogicalType::BIGINT);
 	}
-	for (auto name : {"dry_run", "refresh", "pack_rows", "include_probabilities"}) {
+	for (auto name : {"dry_run", "refresh", "background", "pack_rows", "include_probabilities"}) {
 		options.Add(Identifier(name), LogicalType::BOOLEAN);
 	}
 	for (auto name : {"include_tables", "exclude_tables"}) {

@@ -54,6 +54,8 @@ SELECT * FROM ai_usage();
 | Function | Type | Description |
 | --- | --- | --- |
 | [`ai_enrich(source, ...)`](#ai_enrichsource-) | Table | Runs one of the row functions below over a table and saves the results, calling the model only for new, changed or failed rows. |
+| [`ai_enrich_jobs()`](#ai_enrich_jobs) | Table | Lists the `ai_enrich` runs in the background with their progress. |
+| [`ai_enrich_cancel(job_id)`](#ai_enrich_canceljob_id) | Table | Stops a run in the background and keeps its answers. |
 | [`ai_complete(prompt[, model[, provider]])`](#ai_completeprompt-model-provider) | Scalar | Calls a completion model and returns text. |
 | [`ai_chat(messages[, model[, provider]])`](#ai_chatmessages-model-provider) | Scalar | Answers a conversation with user and assistant turns. |
 | [`ai_chat_stream(messages, ...)`](#ai_chat_streammessages-) | Table | Answers one conversation in pieces while the model writes it. |
@@ -246,6 +248,7 @@ becomes an option:
 | `max_rows` | all | Handle at most this many rows in this run. New rows go before failed ones |
 | `max_attempts` | `3` | Skip a row after it failed this often with the same text and options |
 | `version` | none | Any text. Change it to mark all saved results as outdated |
+| `background` | `false` | Return at once and [send the calls in the background](#ai_enrich_jobs) |
 
 Every other [named option](#named-options) of the row function works too, such
 as `model`, `secret`, `temperature` or `label_descriptions`. `on_error` does
@@ -304,6 +307,75 @@ Good to know:
 - Requests run 16 at a time for hosted providers and 8 for local servers. Set
   `max_concurrent_requests` to change that.
 - For OpenAI's cheaper asynchronous API, use [OpenAI Batch](#asynchronous-openai-batches).
+
+#### `ai_enrich_jobs()`
+
+Description: Lists the runs of `ai_enrich` that were started with
+`background := true`, with their progress. Such a run is a job of the database.
+It goes on when the connection that started it closes, for example the client of
+a [Quack server](quack-server.md#run-long-jobs-in-the-background). Available in
+the release after 0.13.1.
+
+Example:
+
+```sql
+FROM ai_enrich('tickets', key := 'id', input := 'message',
+               task := 'classify', labels := ['billing', 'support'],
+               target := 'ticket_labels', background := true);
+
+SELECT job_id, status, finished_calls, calls, error FROM ai_enrich_jobs();
+```
+
+The first statement checks the request, counts the calls and creates the table. A
+mistake in the request is an error there. The statement then returns the row of the
+job, and the calls start.
+
+Result shape: one row per job, oldest first. `ai_enrich` with `background := true`
+and `ai_enrich_cancel` return the same columns.
+
+| Column | Meaning |
+| --- | --- |
+| `job_id` | ID for `ai_enrich_cancel` |
+| `status` | `running`, `done`, `partial` when another run has work to do, `failed` or `cancelled` |
+| `target`, `task`, `provider`, `model` | What the job does |
+| `calls`, `finished_calls` | Distinct texts to send, and how many are answered |
+| `succeeded`, `failed`, `remaining` | Rows saved so far, and rows that the job did not get to |
+| `first_error` | First error of a row |
+| `error` | Why the job failed |
+| `tenant` | [Locked tenant](#pragma-ai_lock_tenant) of the connection that started the job |
+| `started_at`, `finished_at` | `TIMESTAMPTZ`. `finished_at` is NULL while the job runs |
+
+Good to know:
+
+- **A job ends with the last connection to the database.** It then saves the answers
+  it has. Run the statement again to continue. In a script, wait until no job has
+  the status `running` before you close DuckDB.
+- **Only one run can write to a target.** A second job for the same target is an
+  error. A statement without `background` waits for the job.
+- The job keeps the settings, session variables and search path that the connection
+  had at the start.
+- **`max_execution_time` limits only the start of a job.** To limit its cost, use
+  `max_calls`, `max_rows`, the [limits per
+  query](runtime-behavior.md#limit-requests-per-query) or a budget per
+  [tenant](#ai_tenants).
+- Up to 64 jobs run at the same time, and up to 64 for each locked tenant. The list
+  is in memory. It keeps the last 1,000 jobs that ended, until the database closes.
+- A connection with a locked tenant sees and cancels only the jobs of that tenant.
+
+#### `ai_enrich_cancel(job_id)`
+
+Description: Stops a job, waits until it has saved the answers that it already has,
+and returns its row. Requests that were still open are dropped. Run the `ai_enrich`
+statement again to continue. Available in the release after 0.13.1.
+
+Example:
+
+```sql
+CALL ai_enrich_cancel('3f0c4c4e-6f1c-4f43-8a43-6a4f3f1f0b5e');
+```
+
+Result shape: the columns of [`ai_enrich_jobs()`](#ai_enrich_jobs). A job that has
+already ended stays as it is.
 
 ## Native provider JSON
 
