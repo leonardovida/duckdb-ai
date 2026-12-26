@@ -309,6 +309,105 @@ def run(duckdb_path):
             calls.clear()
             assert query(f"{others}{select};") == [{"n": value}], select
             assert len(calls) == expected, (select, len(calls))
+        # A join condition calls once per row, although DuckDB checks it for each pair of rows. Only rows that pass the
+        # other conditions with a row of the other table need a call.
+        joins = (
+            f"{tickets}CREATE TABLE buckets AS SELECT * FROM (VALUES (0, 4, 'low'), (5, 9, 'high')) t(low, high, name); "
+            "CREATE TABLE rules AS SELECT * FROM (VALUES (1, '1'), (1, '21'), (9, 'x')) t(team, word); "
+            "CREATE TABLE periods AS SELECT * FROM (VALUES (2, 5, 1), (4, 10, 1), (6, 9, 2)) t(first, last, team); "
+            "CREATE TABLE pages AS SELECT * FROM (VALUES (3, '12'), (99, 'abc')) t(id, page); "
+            "CREATE TABLE notes AS SELECT i AS id, i % 4 AS team, CASE WHEN i < 4000 THEN i::VARCHAR ELSE 'none' END AS code "
+            "FROM range(5000) t(i); "
+            "CREATE TABLE nodes AS SELECT i AS id, CASE WHEN i > 0 THEN (i - 1) // 2 END AS parent FROM range(15) t(i); "
+            "CREATE MACRO within(x, low, high) AS x >= low AND x <= high; "
+        )
+        # Every call gets another score, so a second call can put a row into 2 buckets or in none.
+        score = "ai_complete('new ' || t.body)::INTEGER % 10"
+        for select, row_count, expected in (
+            (f"SELECT t.id, name FROM tickets t JOIN buckets ON {score} BETWEEN low AND high", 40, 40),
+            (f"SELECT t.id, name FROM tickets t LEFT JOIN buckets ON {score} BETWEEN low AND high", 40, 40),
+            (f"SELECT t.id, name FROM buckets, tickets t WHERE {score} BETWEEN low AND high", 40, 40),
+            (f"SELECT t.id, name FROM tickets t JOIN buckets ON within({score}, low, high)", 40, 40),
+            (f"SELECT t.id, name FROM tickets t ASOF JOIN buckets ON {score} >= low", 40, 40),
+            (
+                "SET asof_loop_join_threshold = 0; "
+                f"SELECT t.id, name FROM tickets t ASOF JOIN buckets ON {score} >= low",
+                40,
+                40,
+            ),
+            (
+                f"SELECT id, (SELECT name FROM buckets WHERE {score} BETWEEN low AND high) AS name FROM tickets t",
+                40,
+                40,
+            ),
+            (
+                f"UPDATE tickets t SET body = name FROM buckets WHERE {score} BETWEEN low AND high RETURNING body AS name",
+                40,
+                40,
+            ),
+            # Other conditions run first, and an empty table needs no calls.
+            (
+                "SELECT t.id FROM tickets t LEFT JOIN rules r ON r.team = t.team AND ai_complete(t.body) LIKE '%' || word",
+                41,
+                10,
+            ),
+            (
+                "SELECT t.id FROM tickets t JOIN rules r ON r.team = t.team AND ai_complete(t.body) = 'ok:x' || word",
+                2,
+                10,
+            ),
+            (
+                "SELECT t.id, first FROM tickets t LEFT JOIN periods p "
+                "ON t.id BETWEEN first AND last AND p.team = t.team AND ai_complete(t.body) <> ''",
+                41,
+                3,
+            ),
+            (
+                f"SELECT t.id FROM tickets t LEFT JOIN (FROM buckets WHERE name = '') ON {score} BETWEEN low AND high",
+                40,
+                0,
+            ),
+            (
+                "SELECT a.id FROM tickets a JOIN tickets b ON a.id = b.id + 36 "
+                "AND contains(ai_complete(a.body), ai_complete(b.body))",
+                1,
+                8,
+            ),
+            # DuckDB stops reading the notes when there is no rule, so the cast does not fail on the last ones.
+            (
+                "SELECT n.id FROM (SELECT id, team, code::INTEGER AS code FROM notes) n JOIN "
+                "(FROM rules WHERE word = 'none') r ON r.team = n.team AND contains(ai_complete(word), code::VARCHAR)",
+                0,
+                0,
+            ),
+            (
+                "SELECT n.id FROM notes n JOIN (FROM rules WHERE word = 'none') r "
+                "ON r.team = n.team AND n.code::INTEGER > 3 AND contains(ai_complete(word), n.code)",
+                0,
+                0,
+            ),
+            # DuckDB checks this cast only for rows with the same id.
+            (
+                "SELECT t.id FROM tickets t FULL JOIN pages p "
+                "ON p.id = t.id AND page::INTEGER > 3 AND ai_complete(t.body) <> ''",
+                41,
+                1,
+            ),
+            # The join can stop early, and a recursive query joins only the rows of its last step.
+            ("SELECT t.id FROM tickets t JOIN buckets ON length(ai_complete(t.body)) + low < 9 LIMIT 3", 3, 16),
+            (
+                "WITH RECURSIVE tree AS (SELECT id, 0 AS level FROM nodes WHERE parent IS NULL UNION ALL "
+                "SELECT nodes.id, level + 1 FROM tree JOIN nodes ON parent = tree.id "
+                "AND NOT contains(ai_complete('node ' || nodes.id), level || '?')) SELECT id FROM tree",
+                15,
+                14,
+            ),
+        ):
+            calls.clear()
+            rows = query(f"{joins}{select};")
+            assert len(rows) == row_count, (select, len(rows))
+            assert len(calls) == expected, (select, len(calls))
+            assert all(row.get("name", "") is not None for row in rows), (select, rows)
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
@@ -432,7 +531,7 @@ def run(duckdb_path):
         thread.join()
     print(
         "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, conditions on other tables, "
-        "subquery fields, copies, cookbook reruns"
+        "join conditions, subquery fields, copies, cookbook reruns"
     )
 
 

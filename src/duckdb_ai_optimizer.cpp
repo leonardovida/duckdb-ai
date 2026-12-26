@@ -9,12 +9,15 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/lambda_functions.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
+#include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/database_manager.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
@@ -31,7 +34,10 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -48,6 +54,7 @@
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/planner_extension.hpp"
 
 #include <algorithm>
@@ -306,9 +313,10 @@ void AddModelColumns(const LogicalOperator &projection, column_binding_set_t &mo
 	}
 }
 
-//! Returns whether the call reads text from a column and can fail for some texts, as body::INTEGER does.
+//! Returns whether the call reads text from a column and can fail for some texts, as body::INTEGER does. A model
+//! accepts any text.
 bool CanFailOnText(const BoundFunctionExpression &call) {
-	if (call.Function().GetErrorMode() == FunctionErrors::CANNOT_ERROR) {
+	if (call.Function().GetErrorMode() == FunctionErrors::CANNOT_ERROR || IsModelFunction(call.Function())) {
 		return false;
 	}
 	// These accept any text. They fail for other reasons, such as a wrong pattern.
@@ -326,6 +334,8 @@ bool CanFailOnText(const BoundFunctionExpression &call) {
 			// Also count the columns that a correlated subquery reads from the query around it.
 			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 			    argument, [&](const BoundColumnRefExpression &) { reads_text = true; });
+			ExpressionIterator::VisitExpression<BoundReferenceExpression>(
+			    argument, [&](const BoundReferenceExpression &) { reads_text = true; });
 		}
 	});
 	return reads_text;
@@ -339,10 +349,25 @@ bool CanFailOnText(const Expression &expression) {
 	return can_fail;
 }
 
+bool CanFailOnText(const TableFilter &filter) {
+	return filter.filter_type == TableFilterType::EXPRESSION_FILTER &&
+	       CanFailOnText(*filter.Cast<ExpressionFilter>().expr);
+}
+
 bool CanFailOnText(const LogicalOperator &op) {
 	bool can_fail = false;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    op, [&](const unique_ptr<Expression> *expression) { can_fail = can_fail || CanFailOnText(**expression); });
+	if (op.type == LogicalOperatorType::LOGICAL_GET) {
+		// DuckDB moves conditions into the scan of a table.
+		auto &filters = op.Cast<LogicalGet>().table_filters;
+		for (auto &entry : filters) {
+			can_fail = can_fail || CanFailOnText(entry.Filter());
+		}
+		for (auto &filter : filters.GetMultiColumnFilters()) {
+			can_fail = can_fail || CanFailOnText(*filter);
+		}
+	}
 	return can_fail;
 }
 
@@ -1036,6 +1061,859 @@ bool AreCopies(const Expression &left, const Expression &right) {
 	       (!left_ids.empty() || (left.HasQueryLocation() && left.GetQueryLocation() == right.GetQueryLocation()));
 }
 
+//! The model sees at least this many rows at once, so that several requests can run at the same time.
+constexpr idx_t SMALLEST_BLOCK = 16;
+
+//! Returns how many rows a LIMIT needs at first, or 0 if it cannot stop the query early.
+idx_t GetFirstBlock(const LogicalLimit &limit) {
+	idx_t rows = 0;
+	for (auto value : {&limit.limit_val, &limit.offset_val}) {
+		if (value->Type() == LimitNodeType::CONSTANT_VALUE) {
+			rows += MinValue<idx_t>(value->GetConstantValue(), STANDARD_VECTOR_SIZE);
+		}
+	}
+	bool needs_all_rows = limit.limit_val.Type() == LimitNodeType::CONSTANT_PERCENTAGE ||
+	                      limit.limit_val.Type() == LimitNodeType::EXPRESSION_PERCENTAGE;
+	return needs_all_rows || rows >= STANDARD_VECTOR_SIZE ? 0 : MaxValue(rows, SMALLEST_BLOCK);
+}
+
+//! Returns whether DuckDB passes the rows of an input on while it still reads this input.
+bool StreamsInput(const LogicalOperator &op, idx_t child_index) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN:
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		return child_index == 0;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		// The second input is the query that reads the common table expression.
+		return child_index == 1;
+	case LogicalOperatorType::LOGICAL_UNION:
+		return op.Cast<LogicalSetOperation>().setop_all;
+	default:
+		return false;
+	}
+}
+
+using ColumnPlaces = column_binding_map_t<ColumnBinding>;
+
+//! Lets the expression read its columns from their new places.
+void UpdateColumns(unique_ptr<Expression> &expression, const ColumnPlaces &places) {
+	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+	    expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &) {
+		    auto place = places.find(column.Binding());
+		    if (place != places.end()) {
+			    column.BindingMutable() = place->second;
+		    }
+	    });
+}
+
+void UpdateColumns(JoinCondition &condition, const ColumnPlaces &places) {
+	if (condition.IsComparison()) {
+		UpdateColumns(condition.LeftReference(), places);
+		UpdateColumns(condition.RightReference(), places);
+	} else {
+		UpdateColumns(condition.JoinExpressionReference(), places);
+	}
+}
+
+bool CallsModel(const JoinCondition &condition) {
+	return condition.IsComparison() ? CallsModel(condition.GetLHS()) || CallsModel(condition.GetRHS())
+	                                : CallsModel(condition.GetJoinExpression());
+}
+
+//! Calls the model once for each row of a table if a join condition reads only that table. DuckDB checks the condition
+//! for each pair of rows: FROM tickets t JOIN buckets b ON ai_score(t.body, 'urgency') BETWEEN b.low AND b.high would
+//! pay for each ticket once per bucket, and the scores can differ. Rows that have no partner under the other conditions
+//! need no call.
+class JoinModelCalls {
+public:
+	JoinModelCalls(ClientContext &context_p, Binder &binder_p, unique_ptr<LogicalOperator> &root_p,
+	               unique_ptr<LogicalOperator> &plan_p, bool can_share_rows_p, bool is_recursive_p, idx_t first_block_p)
+	    : context(context_p), binder(binder_p), root(root_p), plan(plan_p),
+	      join_type(plan_p->Cast<LogicalJoin>().join_type), can_share_rows(can_share_rows_p),
+	      is_recursive(is_recursive_p), first_block(first_block_p) {
+	}
+
+	void Apply() {
+		auto output = GetColumns(*plan);
+		FindInputs();
+		TakeConditions();
+		SortConditions();
+		bool is_changed = false;
+		while (MoveNextCalls()) {
+			SortConditions();
+			is_changed = true;
+		}
+		ReturnConditions();
+		if (is_changed) {
+			AddOutput(output);
+		}
+	}
+
+private:
+	struct Column {
+		ColumnBinding binding;
+		LogicalType type;
+	};
+
+	//! One of the two tables that are joined.
+	struct Input {
+		//! The columns of the table, and then the ones that were added.
+		vector<Column> columns;
+		//! Where the new plan has these columns.
+		ColumnPlaces places;
+		//! The index of the added columns until they have a place.
+		TableIndex new_index;
+		//! Whether the join returns the rows that have no partner.
+		bool keeps_rows = false;
+		//! Columns that are true for the rows that have a partner.
+		vector<ColumnBinding> marks;
+		//! Whether these rows pass all of the first conditions with a partner.
+		bool has_exact_partners = false;
+		//! The common table expression with the rows of the table, and how many of the columns it has.
+		TableIndex rows_index;
+		idx_t shared_column_count = 0;
+		//! The position of the column with the numbers of the rows.
+		optional_idx number_index;
+	};
+
+	//! The rows of a table that get an answer before the join.
+	enum class CalledRows : uint8_t { NONE, ALL, WITH_PARTNER };
+
+	//! A first table with more rows than this is not kept to save a few calls for a much smaller second one.
+	static constexpr idx_t MOST_SHARED_ROWS = 1000000;
+
+	using CallVisitor = std::function<void(unique_ptr<Expression> &call, bool is_condition)>;
+
+	static vector<Column> GetColumns(LogicalOperator &op) {
+		op.ResolveOperatorTypes();
+		auto bindings = op.GetColumnBindings();
+		vector<Column> columns;
+		for (idx_t i = 0; i < bindings.size(); i++) {
+			columns.push_back({bindings[i], op.types[i]});
+		}
+		return columns;
+	}
+
+	void FindInputs() {
+		for (idx_t side = 0; side < 2; side++) {
+			Input input;
+			input.new_index = binder.GenerateTableIndex();
+			input.columns = GetColumns(*plan->children[side]);
+			for (auto &column : input.columns) {
+				input.places.emplace(column.binding, column.binding);
+			}
+			switch (join_type) {
+			case JoinType::ANTI:
+			case JoinType::LEFT:
+			case JoinType::MARK:
+			case JoinType::SINGLE:
+				input.keeps_rows = side == 0;
+				break;
+			case JoinType::RIGHT:
+			case JoinType::RIGHT_ANTI:
+				input.keeps_rows = side == 1;
+				break;
+			default:
+				input.keeps_rows = join_type == JoinType::OUTER;
+				break;
+			}
+			inputs.push_back(std::move(input));
+		}
+	}
+
+	//! Takes the conditions out of the join, with each part of an AND as a condition of its own.
+	void TakeConditions() {
+		if (plan->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			AddConditions(std::move(plan->Cast<LogicalAnyJoin>().condition));
+			return;
+		}
+		for (auto &condition : plan->Cast<LogicalComparisonJoin>().conditions) {
+			were_comparisons.push_back(condition.IsComparison());
+			if (condition.IsComparison()) {
+				conditions.push_back(std::move(condition));
+			} else {
+				AddConditions(std::move(condition.JoinExpressionReference()));
+			}
+		}
+	}
+
+	void AddConditions(unique_ptr<Expression> expression) {
+		if (expression->GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+			conditions.emplace_back(std::move(expression));
+			return;
+		}
+		for (auto &part : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
+			AddConditions(std::move(part));
+		}
+	}
+
+	//! Puts the conditions back. The join can refer to a comparison by its position.
+	void ReturnConditions() {
+		vector<JoinCondition> comparisons;
+		vector<JoinCondition> others;
+		for (auto &condition : conditions) {
+			for (auto &input : inputs) {
+				UpdateColumns(condition, input.places);
+			}
+			(condition.IsComparison() ? comparisons : others).push_back(std::move(condition));
+		}
+		if (plan->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			plan->Cast<LogicalAnyJoin>().condition = JoinCondition::CreateExpression(std::move(others));
+			return;
+		}
+		idx_t comparison_count = 0;
+		vector<JoinCondition> join_conditions;
+		for (auto was_comparison : were_comparisons) {
+			if (was_comparison) {
+				join_conditions.push_back(std::move(comparisons[comparison_count++]));
+			} else {
+				join_conditions.emplace_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+			}
+		}
+		if (!others.empty()) {
+			auto place = std::find(were_comparisons.begin(), were_comparisons.end(), false) - were_comparisons.begin();
+			join_conditions[NumericCast<idx_t>(place)] =
+			    JoinCondition(JoinCondition::CreateExpression(std::move(others)));
+		}
+		plan->Cast<LogicalComparisonJoin>().conditions = std::move(join_conditions);
+	}
+
+	//! Puts the conditions that call a model last. DuckDB checks comparisons of the two tables before all others. A
+	//! condition that can fail stays behind a model condition, which may rule out the text that it fails on.
+	void SortConditions() {
+		vector<idx_t> positions;
+		vector<JoinCondition> first;
+		vector<JoinCondition> last;
+		for (idx_t i = 0; i < conditions.size(); i++) {
+			if (conditions[i].IsComparison()) {
+				continue;
+			}
+			bool is_last =
+			    CallsModel(conditions[i]) || (!last.empty() && CanFailOnText(conditions[i].GetJoinExpression()));
+			(is_last ? last : first).push_back(std::move(conditions[i]));
+			positions.push_back(i);
+		}
+		std::move(last.begin(), last.end(), std::back_inserter(first));
+		for (idx_t i = 0; i < positions.size(); i++) {
+			conditions[positions[i]] = std::move(first[i]);
+		}
+	}
+
+	//! Moves the calls of one condition out of the join. This condition can then rule out rows for the next one.
+	bool MoveNextCalls() {
+		for (bool is_comparison : {true, false}) {
+			for (auto &condition : conditions) {
+				if (condition.IsComparison() == is_comparison && MoveCalls(condition)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	bool MoveCalls(const JoinCondition &condition) {
+		FindCurrentConditions(condition);
+		FindFirstConditions();
+		if (IsHashKey(condition) && current_conditions.size() == 1 && first_conditions.empty() &&
+		    (join_type == JoinType::MARK || !HasOtherCalls())) {
+			return false;
+		}
+		vector<CalledRows> called_rows;
+		for (idx_t side = 0; side < inputs.size(); side++) {
+			called_rows.push_back(FindCalledRows(side));
+		}
+		for (idx_t side = 0; side < inputs.size(); side++) {
+			if (called_rows[side] == CalledRows::WITH_PARTNER) {
+				ShareRows(1 - side);
+			}
+		}
+		bool has_calls = false;
+		for (idx_t side = 0; side < inputs.size(); side++) {
+			if (called_rows[side] == CalledRows::WITH_PARTNER) {
+				FindPartners(side);
+			}
+			if (called_rows[side] != CalledRows::NONE) {
+				AddAnswers(side);
+				has_calls = true;
+			}
+		}
+		return has_calls;
+	}
+
+	//! Finds the conditions that have a copy of a call of this one. The copies share one answer.
+	void FindCurrentConditions(const JoinCondition &condition) {
+		current_conditions.clear();
+		calls_in_comparison = false;
+		auto ids = GetCallIds(condition);
+		for (auto &other : conditions) {
+			if (RefersToSameObject(condition, other) || HaveCommonId(ids, GetCallIds(other))) {
+				current_conditions.push_back(other);
+				calls_in_comparison = calls_in_comparison || other.IsComparison();
+			}
+		}
+	}
+
+	static bool HaveCommonId(const vector<string> &left, const vector<string> &right) {
+		return std::find_first_of(left.begin(), left.end(), right.begin(), right.end()) != left.end();
+	}
+
+	static vector<string> GetCallIds(const JoinCondition &condition) {
+		vector<string> ids;
+		if (condition.IsComparison()) {
+			duckdb_ai::GetCallIds(condition.GetLHS(), ids);
+			duckdb_ai::GetCallIds(condition.GetRHS(), ids);
+		} else {
+			duckdb_ai::GetCallIds(condition.GetJoinExpression(), ids);
+		}
+		return ids;
+	}
+
+	//! Finds the conditions that DuckDB can check before it calls a model.
+	void FindFirstConditions() {
+		first_conditions.clear();
+		if (join_type == JoinType::MARK) {
+			// A NULL in a key changes the result of IN.
+			return;
+		}
+		bool is_first = true;
+		for (auto &condition : conditions) {
+			if (condition.IsComparison()) {
+				if (!condition.GetLHS().IsVolatile() && !condition.GetRHS().IsVolatile()) {
+					first_conditions.push_back(condition.Copy());
+				}
+				continue;
+			}
+			auto &expression = condition.GetJoinExpression();
+			is_first = is_first && !CallsModel(expression);
+			// DuckDB checks the comparisons first, so they can rule out the text that another condition fails on.
+			if (is_first && !expression.IsVolatile() && !(calls_in_comparison && CanFailOnText(expression))) {
+				first_conditions.push_back(condition.Copy());
+			}
+		}
+		std::stable_partition(first_conditions.begin(), first_conditions.end(),
+		                      [](const JoinCondition &condition) { return condition.IsComparison(); });
+	}
+
+	//! Returns whether DuckDB computes both sides of the comparison once per row.
+	bool IsHashKey(const JoinCondition &condition) const {
+		return condition.IsComparison() && plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		       std::any_of(conditions.begin(), conditions.end(), IsEquality);
+	}
+
+	static bool IsEquality(const JoinCondition &condition) {
+		return condition.IsComparison() && (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL ||
+		                                    condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+	}
+
+	//! Returns whether another condition has calls that can move.
+	bool HasOtherCalls() {
+		return std::any_of(conditions.begin(), conditions.end(), [&](JoinCondition &condition) {
+			return !RefersToSameObject(condition, current_conditions[0].get()) &&
+			       (HasCalls(condition, 0) || HasCalls(condition, 1));
+		});
+	}
+
+	bool HasCalls(JoinCondition &condition, idx_t side) {
+		return VisitCalls(condition, side, [](unique_ptr<Expression> &, bool) {});
+	}
+
+	CalledRows FindCalledRows(idx_t side) {
+		if (std::none_of(current_conditions.begin(), current_conditions.end(),
+		                 [&](JoinCondition &condition) { return HasCalls(condition, side); })) {
+			return CalledRows::NONE;
+		}
+		auto row_count = plan->children[side]->EstimateCardinality(context);
+		auto &other = *plan->children[1 - side];
+		auto other_count = other.EstimateCardinality(context);
+		bool can_find_partners = can_share_rows && !is_recursive;
+		if (side == 1) {
+			// DuckDB keeps the second table in memory anyway, but it reads the first one while it joins. It skips rows
+			// of the first one if a LIMIT has enough rows, if the second one is empty or if their key is not in it.
+			if (first_block > 0 && !calls_in_comparison && row_count > first_block &&
+			    std::any_of(first_conditions.begin(), first_conditions.end(), IsEquality)) {
+				return CalledRows::NONE;
+			}
+			if (other_count > MOST_SHARED_ROWS && other_count / 100 > row_count) {
+				return CalledRows::ALL;
+			}
+			bool skips_rows = first_block > 0 || !inputs[0].keeps_rows;
+			bool costs_more = PlanCallsModel(other) && (first_block > 0 || other_count > row_count);
+			if (skips_rows &&
+			    (costs_more || HasOperator(other, [](const LogicalOperator &op) { return CanFailOnText(op); }))) {
+				can_find_partners = false;
+			}
+		}
+		if (can_find_partners) {
+			return CalledRows::WITH_PARTNER;
+		}
+		if (calls_in_comparison || first_conditions.empty()) {
+			return CalledRows::ALL;
+		}
+		// A row of the smaller table tends to have several partners, and a row of the larger one at most one.
+		return row_count <= other_count && first_block == 0 && !is_recursive ? CalledRows::ALL : CalledRows::NONE;
+	}
+
+	//! Returns whether the expression reads columns of this table and of no other.
+	bool ReadsOnly(const Expression &expression, idx_t side) const {
+		bool reads_table = false;
+		bool reads_other = false;
+		VisitColumns(expression, [&](const BoundColumnRefExpression &column) {
+			auto is_own = inputs[side].places.count(column.Binding()) > 0;
+			reads_table = reads_table || is_own;
+			reads_other = reads_other || !is_own;
+		});
+		return reads_table && !reads_other;
+	}
+
+	//! Returns whether the condition is about this table alone.
+	bool ReadsOnly(const JoinCondition &condition, idx_t side) const {
+		return !condition.IsComparison() && ReadsOnly(condition.GetJoinExpression(), side);
+	}
+
+	bool VisitCalls(JoinCondition &condition, idx_t side, const CallVisitor &visitor) {
+		if (condition.IsComparison()) {
+			return VisitCalls(side == 0 ? condition.LeftReference() : condition.RightReference(), side, false, visitor);
+		}
+		return VisitCalls(condition.JoinExpressionReference(), side, true, visitor);
+	}
+
+	//! Visits the largest parts of an expression that call a model and read only this table. AND and OR stop at the
+	//! part that decides if the expression is a condition. Returns whether there is such a part.
+	bool VisitCalls(unique_ptr<Expression> &expression, idx_t side, bool is_condition, const CallVisitor &visitor) {
+		if (!CallsModel(*expression)) {
+			return false;
+		}
+		if (ReadsOnly(*expression, side) && !CanFailOnAnswer(*expression)) {
+			visitor(expression, is_condition);
+			return true;
+		}
+		if (IsLazy(*expression)) {
+			// The other table can decide that a row needs no call.
+			return false;
+		}
+		bool has_calls = false;
+		if (expression->GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION || !is_condition) {
+			ExpressionIterator::EnumerateChildren(*expression, [&](unique_ptr<Expression> &child) {
+				has_calls = VisitCalls(child, side, false, visitor) || has_calls;
+			});
+			return has_calls;
+		}
+		auto is_and = expression->GetExpressionType() == ExpressionType::CONJUNCTION_AND;
+		auto guard_count = guards.size();
+		vector<string> visited_ids;
+		for (auto &child : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
+			if (child->IsVolatile()) {
+				vector<string> ids;
+				duckdb_ai::GetCallIds(*child, ids);
+				if (has_calls && !HaveCommonId(ids, visited_ids)) {
+					// The answer of an earlier part can decide that a row needs no call for this one.
+					continue;
+				}
+				if (VisitCalls(child, side, true, visitor)) {
+					visited_ids.insert(visited_ids.end(), ids.begin(), ids.end());
+					has_calls = true;
+				}
+			} else if (ReadsOnly(*child, side)) {
+				guards.push_back(is_and ? child->Copy() : IsNotTrue(*child));
+			} else if (is_and) {
+				// The pairs that pass this part can be fewer than the rows of the table.
+				break;
+			}
+		}
+		guards.erase(guards.begin() + NumericCast<int64_t>(guard_count), guards.end());
+		return has_calls;
+	}
+
+	static bool IsLazy(const Expression &expression) {
+		return expression.GetExpressionClass() == ExpressionClass::BOUND_CASE ||
+		       expression.GetExpressionType() == ExpressionType::OPERATOR_COALESCE;
+	}
+
+	//! Returns whether an expression can fail on the answer of a model, as ai_complete(body)::INTEGER does. The join
+	//! keeps that part, because it can skip an answer that no pair of rows needs.
+	static bool CanFailOnAnswer(const Expression &expression) {
+		if (IsModelCall(expression) || IsLazy(expression) || !CallsModel(expression)) {
+			return false;
+		}
+		bool can_fail = expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+		                CanFailOnText(expression.Cast<BoundFunctionExpression>());
+		ExpressionIterator::EnumerateChildren(
+		    expression, [&](const Expression &child) { can_fail = can_fail || CanFailOnAnswer(child); });
+		return can_fail;
+	}
+
+	static unique_ptr<Expression> IsNotTrue(const Expression &condition) {
+		return make_uniq<BoundCaseExpression>(condition.Copy(),
+		                                      make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)),
+		                                      make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	}
+
+	//! Lets several operators read the rows of a table.
+	void ShareRows(idx_t side) {
+		auto &input = inputs[side];
+		bool has_columns = input.shared_column_count > 0 &&
+		                   (!input.number_index.IsValid() || input.number_index.GetIndex() < input.shared_column_count);
+		for (idx_t i = input.shared_column_count; i < input.columns.size() && has_columns; i++) {
+			column_binding_set_t column {input.columns[i].binding};
+			has_columns =
+			    std::none_of(first_conditions.begin(), first_conditions.end(), [&](const JoinCondition &condition) {
+				    return condition.IsComparison()
+				               ? ReadsColumn(condition.GetLHS(), column) || ReadsColumn(condition.GetRHS(), column)
+				               : ReadsColumn(condition.GetJoinExpression(), column);
+			    });
+		}
+		if (has_columns) {
+			return;
+		}
+		input.rows_index = binder.GenerateTableIndex();
+		input.shared_column_count = input.columns.size();
+		auto &rows = plan->children[side];
+		auto cardinality = rows->EstimateCardinality(context);
+		shared_rows.emplace_back(input.rows_index, std::move(rows));
+		rows = ReadRows(side, cardinality, input.places);
+	}
+
+	unique_ptr<LogicalOperator> ReadRows(idx_t side, idx_t cardinality, ColumnPlaces &places) {
+		auto &input = inputs[side];
+		auto table_index = binder.GenerateTableIndex();
+		vector<LogicalType> types;
+		vector<Identifier> names;
+		for (idx_t i = 0; i < input.shared_column_count; i++) {
+			places[input.columns[i].binding] = ColumnBinding(table_index, ProjectionIndex(i));
+			types.push_back(input.columns[i].type);
+			names.emplace_back("column" + std::to_string(i));
+		}
+		auto reference = make_uniq<LogicalCTERef>(table_index, input.rows_index, std::move(types), std::move(names));
+		reference->SetEstimatedCardinality(cardinality);
+		return std::move(reference);
+	}
+
+	//! Leaves out the rows of a table that have no partner under the first conditions. If the join returns these rows,
+	//! a new column marks the others.
+	void FindPartners(idx_t side) {
+		auto &input = inputs[side];
+		vector<reference<const JoinCondition>> pair_conditions;
+		vector<reference<const JoinCondition>> partner_conditions;
+		input.has_exact_partners = true;
+		for (auto &condition : first_conditions) {
+			if (ReadsOnly(condition, side)) {
+				continue;
+			}
+			if (!ReadsOnly(condition, 1 - side)) {
+				pair_conditions.push_back(condition);
+			} else if (CanFailOnText(condition.GetJoinExpression())) {
+				// The join may not check it for all of these rows.
+				input.has_exact_partners = false;
+			} else {
+				partner_conditions.push_back(condition);
+			}
+		}
+		bool finds_numbers = false;
+		if (input.keeps_rows && !CanMarkRows(pair_conditions)) {
+			finds_numbers = CanNumberRows(side);
+			if (finds_numbers) {
+				NumberRows(side);
+			} else {
+				KeepMarkConditions(pair_conditions);
+				input.has_exact_partners = false;
+			}
+		}
+
+		auto &rows = plan->children[side];
+		auto places = input.places;
+		auto partners = ReadRows(1 - side, plan->children[1 - side]->EstimateCardinality(context), places);
+		unique_ptr<LogicalOperator> numbered_rows;
+		if (finds_numbers) {
+			numbered_rows = ReadRows(side, rows->EstimateCardinality(context), places);
+		}
+		if (!partner_conditions.empty()) {
+			auto filter = make_uniq<LogicalFilter>();
+			for (auto &condition : partner_conditions) {
+				filter->expressions.push_back(condition.get().GetJoinExpression().Copy());
+				UpdateColumns(filter->expressions.back(), places);
+			}
+			filter->SetEstimatedCardinality(partners->EstimateCardinality(context));
+			filter->children.push_back(std::move(partners));
+			partners = std::move(filter);
+		}
+		vector<JoinCondition> partner_join;
+		for (auto &condition : pair_conditions) {
+			partner_join.push_back(condition.get().Copy());
+			UpdateColumns(partner_join.back(), places);
+			if (side == 1 && partner_join.back().IsComparison()) {
+				partner_join.back().Swap();
+			}
+		}
+		if (partner_join.empty()) {
+			// Any row is a partner.
+			auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(1), BoundLimitNode());
+			limit->SetEstimatedCardinality(1);
+			limit->children.push_back(std::move(partners));
+			partners = std::move(limit);
+			partner_join.emplace_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+			                          make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+			                          ExpressionType::COMPARE_EQUAL);
+		}
+		if (!input.keeps_rows) {
+			rows = JoinRows(JoinType::SEMI, std::move(rows), std::move(partners), std::move(partner_join));
+			return;
+		}
+		unique_ptr<LogicalJoin> join;
+		if (finds_numbers) {
+			auto &number = input.columns[input.number_index.GetIndex()];
+			vector<JoinCondition> same_number;
+			same_number.emplace_back(make_uniq<BoundColumnRefExpression>(number.type, input.places[number.binding]),
+			                         make_uniq<BoundColumnRefExpression>(number.type, places[number.binding]),
+			                         ExpressionType::COMPARE_EQUAL);
+			join = JoinRows(
+			    JoinType::MARK, std::move(rows),
+			    JoinRows(JoinType::SEMI, std::move(numbered_rows), std::move(partners), std::move(partner_join)),
+			    std::move(same_number));
+		} else {
+			join = JoinRows(JoinType::MARK, std::move(rows), std::move(partners), std::move(partner_join));
+		}
+		join->mark_index = binder.GenerateTableIndex();
+		auto mark = AddColumn(input, LogicalType::BOOLEAN);
+		input.places[mark] = ColumnBinding(join->mark_index, ProjectionIndex(0));
+		input.marks.push_back(mark);
+		rows = std::move(join);
+	}
+
+	unique_ptr<LogicalJoin> JoinRows(JoinType type, unique_ptr<LogicalOperator> rows,
+	                                 unique_ptr<LogicalOperator> partners, vector<JoinCondition> join_conditions) {
+		unique_ptr<LogicalJoin> join;
+		if (std::any_of(join_conditions.begin(), join_conditions.end(),
+		                [](const JoinCondition &condition) { return condition.IsComparison(); })) {
+			auto comparison_join = make_uniq<LogicalComparisonJoin>(type);
+			comparison_join->conditions = std::move(join_conditions);
+			join = std::move(comparison_join);
+		} else {
+			auto any_join = make_uniq<LogicalAnyJoin>(type);
+			any_join->condition = JoinCondition::CreateExpression(std::move(join_conditions));
+			join = std::move(any_join);
+		}
+		join->SetEstimatedCardinality(rows->EstimateCardinality(context));
+		join->children.push_back(std::move(rows));
+		join->children.push_back(std::move(partners));
+		return join;
+	}
+
+	//! Returns whether DuckDB can mark rows by these conditions: several equalities or one other comparison.
+	static bool CanMarkRows(const vector<reference<const JoinCondition>> &pair_conditions) {
+		auto equality_count = std::count_if(pair_conditions.begin(), pair_conditions.end(), IsEquality);
+		return equality_count == NumericCast<int64_t>(pair_conditions.size()) ||
+		       (pair_conditions.size() == 1 && pair_conditions[0].get().IsComparison());
+	}
+
+	//! Keeps some of the conditions, so that DuckDB can mark rows by them.
+	static void KeepMarkConditions(vector<reference<const JoinCondition>> &pair_conditions) {
+		vector<reference<const JoinCondition>> equalities;
+		vector<reference<const JoinCondition>> comparisons;
+		for (auto &condition : pair_conditions) {
+			if (condition.get().IsComparison()) {
+				(IsEquality(condition) ? equalities : comparisons).push_back(condition);
+			}
+		}
+		if (equalities.empty() && !comparisons.empty()) {
+			equalities.push_back(comparisons[0]);
+		}
+		pair_conditions = std::move(equalities);
+	}
+
+	//! Returns whether DuckDB can keep the rows of a table that has no more rows than a query can wait for.
+	bool CanNumberRows(idx_t side) {
+		auto &rows = *plan->children[side];
+		return rows.EstimateCardinality(context) <= MOST_SHARED_ROWS &&
+		       !(first_block > 0 && side == 0 && PlanCallsModel(rows));
+	}
+
+	//! Numbers the rows of a table, so that two operators can refer to the same row.
+	void NumberRows(idx_t side) {
+		auto &input = inputs[side];
+		if (!input.number_index.IsValid()) {
+			auto row_number = GetBuiltinWindowFunction(context, RowNumberFun::Name, {})->Bind(context);
+			row_number->WindowStartMutable() = WindowBoundary::UNBOUNDED_PRECEDING;
+			row_number->WindowEndMutable() = WindowBoundary::CURRENT_ROW_ROWS;
+			auto window = make_uniq<LogicalWindow>(binder.GenerateTableIndex());
+			auto &rows = plan->children[side];
+			window->SetEstimatedCardinality(rows->EstimateCardinality(context));
+			window->children.push_back(std::move(rows));
+			input.number_index = input.columns.size();
+			auto number = AddColumn(input, row_number->GetReturnType());
+			input.places[number] = ColumnBinding(window->window_index, ProjectionIndex(0));
+			window->expressions.push_back(std::move(row_number));
+			rows = std::move(window);
+		}
+		ShareRows(side);
+	}
+
+	static ColumnBinding AddColumn(Input &input, const LogicalType &type) {
+		ColumnBinding binding(input.new_index, ProjectionIndex(input.columns.size()));
+		input.columns.push_back({binding, type});
+		return binding;
+	}
+
+	//! Computes the calls of the current conditions in a projection below the join.
+	void AddAnswers(idx_t side) {
+		auto &input = inputs[side];
+		vector<unique_ptr<Expression>> checks;
+		for (auto &mark : input.marks) {
+			checks.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, mark));
+		}
+		for (auto &condition : first_conditions) {
+			// The join may not check a condition such as code::INTEGER > 3 for all of these rows.
+			if (ReadsOnly(condition, side) &&
+			    (input.has_exact_partners || !CanFailOnText(condition.GetJoinExpression()))) {
+				checks.push_back(condition.GetJoinExpression().Copy());
+			}
+		}
+		// The columns before the answers keep their positions, which the join can refer to.
+		vector<unique_ptr<Expression>> expressions;
+		for (auto &column : input.columns) {
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(column.type, column.binding));
+		}
+		for (auto &condition : current_conditions) {
+			VisitCalls(condition, side, [&](unique_ptr<Expression> &call, bool is_condition) {
+				auto type = call->GetReturnType();
+				expressions.push_back(AnswerIf(checks, std::move(call), is_condition));
+				call = make_uniq<BoundColumnRefExpression>(type, AddColumn(input, type));
+			});
+		}
+		for (auto &expression : expressions) {
+			duckdb_ai::UpdateColumns(expression, input.places);
+		}
+		auto table_index = binder.GenerateTableIndex();
+		for (idx_t i = 0; i < input.columns.size(); i++) {
+			input.places[input.columns[i].binding] = ColumnBinding(table_index, ProjectionIndex(i));
+		}
+		auto &rows = plan->children[side];
+		auto projection = make_uniq<LogicalProjection>(table_index, std::move(expressions));
+		projection->SetEstimatedCardinality(rows->EstimateCardinality(context));
+		projection->children.push_back(std::move(rows));
+		rows = std::move(projection);
+	}
+
+	//! Returns an expression that is NULL for the rows that need no answer.
+	unique_ptr<Expression> AnswerIf(const vector<unique_ptr<Expression>> &checks, unique_ptr<Expression> answer,
+	                                bool is_condition) const {
+		vector<unique_ptr<Expression>> needed;
+		for (auto expressions : {&checks, &guards}) {
+			for (auto &expression : *expressions) {
+				needed.push_back(expression->Copy());
+			}
+		}
+		if (is_condition) {
+			// DuckDB computes both sides of an OR, except in a condition.
+			needed.push_back(std::move(answer));
+			answer = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+		}
+		if (needed.empty()) {
+			return answer;
+		}
+		auto no_answer = make_uniq<BoundConstantExpression>(Value(answer->GetReturnType()));
+		return make_uniq<BoundCaseExpression>(
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(needed)), std::move(answer),
+		    std::move(no_answer));
+	}
+
+	//! Restores the columns that the operators above expect.
+	void AddOutput(const vector<Column> &output) {
+		auto table_index = binder.GenerateTableIndex();
+		vector<unique_ptr<Expression>> expressions;
+		CorrelatedColumnBindingReplacer replacer;
+		for (auto &column : output) {
+			replacer.replacement_bindings.emplace_back(column.binding,
+			                                           ColumnBinding(table_index, ProjectionIndex(expressions.size())));
+			expressions.push_back(make_uniq<BoundColumnRefExpression>(column.type, column.binding));
+			for (auto &input : inputs) {
+				duckdb_ai::UpdateColumns(expressions.back(), input.places);
+			}
+		}
+		if (expressions.empty()) {
+			expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		}
+		auto cardinality = plan->EstimateCardinality(context);
+		auto projection = make_uniq<LogicalProjection>(table_index, std::move(expressions));
+		projection->SetEstimatedCardinality(cardinality);
+		projection->children.push_back(std::move(plan));
+		plan = std::move(projection);
+		// Later tables can read earlier ones.
+		for (idx_t i = shared_rows.size(); i > 0; i--) {
+			auto &rows = shared_rows[i - 1];
+			auto column_count = rows.second->GetColumnBindings().size();
+			plan = make_uniq<LogicalMaterializedCTE>("ai_join_rows", rows.first, column_count, std::move(rows.second),
+			                                         std::move(plan), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+			plan->SetEstimatedCardinality(cardinality);
+		}
+		replacer.stop_operator = *plan;
+		replacer.VisitOperator(*root);
+	}
+
+	ClientContext &context;
+	Binder &binder;
+	//! The whole query.
+	unique_ptr<LogicalOperator> &root;
+	//! The join.
+	unique_ptr<LogicalOperator> &plan;
+	JoinType join_type;
+	//! Whether several operators can read the rows of a table.
+	bool can_share_rows;
+	//! Whether the join is a step of a recursive query, which runs many times.
+	bool is_recursive;
+	//! The number of rows that a LIMIT above the join needs at first, or 0.
+	idx_t first_block;
+
+	vector<Input> inputs;
+	vector<JoinCondition> conditions;
+	//! Which of the conditions of a comparison join were comparisons, in its own order.
+	vector<bool> were_comparisons;
+	//! The conditions whose calls move next.
+	vector<reference<JoinCondition>> current_conditions;
+	//! Whether one of them compares the two tables. DuckDB computes both sides for all rows then.
+	bool calls_in_comparison = false;
+	//! The conditions that can rule out rows before these calls.
+	vector<JoinCondition> first_conditions;
+	//! The parts of a condition that a row must pass before it needs the current call.
+	vector<unique_ptr<Expression>> guards;
+	//! The tables that several operators read.
+	vector<std::pair<TableIndex, unique_ptr<LogicalOperator>>> shared_rows;
+};
+
+//! Returns whether DuckDB can sort both tables to find the pairs of a range such as time BETWEEN start AND stop. It
+//! does not do so in a query that has a common table expression.
+bool IsLargeRangeJoin(ClientContext &context, const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	idx_t range_count = 0;
+	return !op.Cast<LogicalComparisonJoin>().HasEquality(range_count) && range_count > 1 &&
+	       std::all_of(op.children.begin(), op.children.end(), [&](const unique_ptr<LogicalOperator> &child) {
+		       return child->EstimateCardinality(context) >= Settings::Get<MergeJoinThresholdSetting>(context);
+	       });
+}
+
+void MoveJoinCalls(ClientContext &context, Binder &binder, unique_ptr<LogicalOperator> &root,
+                   unique_ptr<LogicalOperator> &plan, bool can_share_rows, bool is_recursive, idx_t first_block) {
+	is_recursive = is_recursive || plan->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+	bool is_limit = plan->type == LogicalOperatorType::LOGICAL_LIMIT;
+	if (is_limit) {
+		first_block = GetFirstBlock(plan->Cast<LogicalLimit>());
+	}
+	for (idx_t i = 0; i < plan->children.size(); i++) {
+		MoveJoinCalls(context, binder, root, plan->children[i], can_share_rows, is_recursive,
+		              is_limit || StreamsInput(*plan, i) ? first_block : 0);
+	}
+	if ((plan->type == LogicalOperatorType::LOGICAL_ANY_JOIN || plan->type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
+	     plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
+	    CallsModel(*plan)) {
+		JoinModelCalls(context, binder, root, plan, can_share_rows, is_recursive, first_block).Apply();
+	}
+}
+
 //! Finds model calls that DuckDB bound several times although the query has them once, and replaces them with copies of
 //! the first. DuckDB copies the arguments of a macro, among others: NULLIF(ai_complete(body), 'x') stands for
 //! CASE WHEN ai_complete(body) = 'x' THEN NULL ELSE ai_complete(body) END.
@@ -1561,8 +2439,6 @@ private:
 	vector<Step> steps;
 };
 
-//! The model sees at least this many rows at once, so that several requests can run at the same time.
-constexpr idx_t SMALLEST_BLOCK = 16;
 constexpr const char *ROW_BLOCKS_NAME = "AI_ROW_BLOCKS";
 
 class RowBlocksState : public OperatorState {
@@ -1661,33 +2537,18 @@ private:
 	idx_t first_block;
 };
 
-//! Returns whether DuckDB passes rows through the operator while it still reads the first input.
-bool StreamsRows(const LogicalOperator &op) {
-	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_PROJECTION:
-	case LogicalOperatorType::LOGICAL_FILTER:
-	case LogicalOperatorType::LOGICAL_UNNEST:
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_ANY_JOIN:
-	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		return true;
-	case LogicalOperatorType::LOGICAL_UNION:
-		return op.Cast<LogicalSetOperation>().setop_all;
-	default:
-		return false;
-	}
-}
-
 //! Lets the lowest operator that calls a model see its rows in blocks. Returns whether there is one.
 bool AddRowBlocks(LogicalOperator &op, idx_t first_block) {
-	if (!StreamsRows(op)) {
-		return false;
-	}
-	bool has_blocks = AddRowBlocks(*op.children[0], first_block);
-	if (op.type == LogicalOperatorType::LOGICAL_UNION) {
-		for (idx_t i = 1; i < op.children.size(); i++) {
+	bool streams_rows = false;
+	bool has_blocks = true;
+	for (idx_t i = 0; i < op.children.size(); i++) {
+		if (StreamsInput(op, i)) {
 			has_blocks = AddRowBlocks(*op.children[i], first_block) && has_blocks;
+			streams_rows = true;
 		}
+	}
+	if (!streams_rows) {
+		return false;
 	}
 	if (!has_blocks && CallsModel(op)) {
 		op.children[0] = make_uniq<LogicalRowBlocks>(std::move(op.children[0]), first_block);
@@ -1699,17 +2560,9 @@ bool AddRowBlocks(LogicalOperator &op, idx_t first_block) {
 //! Adds row blocks below each LIMIT that can end the query early.
 void LimitRowBlocks(LogicalOperator &op) {
 	if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
-		auto &limit = op.Cast<LogicalLimit>();
-		idx_t rows = 0;
-		for (auto value : {&limit.limit_val, &limit.offset_val}) {
-			if (value->Type() == LimitNodeType::CONSTANT_VALUE) {
-				rows += MinValue<idx_t>(value->GetConstantValue(), STANDARD_VECTOR_SIZE);
-			}
-		}
-		bool needs_all_rows = limit.limit_val.Type() == LimitNodeType::CONSTANT_PERCENTAGE ||
-		                      limit.limit_val.Type() == LimitNodeType::EXPRESSION_PERCENTAGE;
-		if (!needs_all_rows && rows < STANDARD_VECTOR_SIZE) {
-			AddRowBlocks(*op.children[0], MaxValue(rows, SMALLEST_BLOCK));
+		auto first_block = GetFirstBlock(op.Cast<LogicalLimit>());
+		if (first_block > 0) {
+			AddRowBlocks(*op.children[0], first_block);
 		}
 	}
 	for (auto &child : op.children) {
@@ -1783,6 +2636,10 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
 	column_binding_set_t model_columns;
 	SplitJoins(plan, model_columns);
+	MoveModelCalls(input.optimizer.binder, plan, true);
+	bool can_share_rows =
+	    !HasOperator(*plan, [&](const LogicalOperator &op) { return IsLargeRangeJoin(input.context, op); });
+	MoveJoinCalls(input.context, input.optimizer.binder, plan, plan, can_share_rows, false, 0);
 	ShareModelCalls(input.optimizer.binder, plan, true);
 	MoveModelCalls(input.optimizer.binder, plan, true);
 	SortConditions(*plan);
