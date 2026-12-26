@@ -161,6 +161,10 @@ These queries need more calls than they return rows:
   `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
   after the join instead.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
+- Two parts of a query read the same answer of a `WITH` table. The model then sees
+  all rows of that table. If only one part reads the answer, it sees the rows that
+  this part needs. In version 0.13.1 and earlier it sees all rows of each `WITH`
+  table that a query reads twice.
 - A `SECURE VIEW` that calls a model is part of a join or a subquery, or a `LIMIT`
   follows it. Only `WHERE` conditions on its columns run before the model.
 

@@ -570,6 +570,14 @@ idx_t CountReferences(const LogicalOperator &plan, TableIndex cte_index) {
 	return count;
 }
 
+unique_ptr<LogicalOperator> MakeReference(TableIndex table_index, TableIndex cte_index, vector<LogicalType> types) {
+	vector<Identifier> names;
+	for (idx_t i = 0; i < types.size(); i++) {
+		names.emplace_back("column" + std::to_string(i));
+	}
+	return make_uniq<LogicalCTERef>(table_index, cte_index, std::move(types), std::move(names));
+}
+
 //! Removes common table expressions that nothing reads. DuckDB does so before it finds out from statistics that a
 //! subquery has no rows, and it would ask the model for all rows of the table.
 void RemoveUnreadTables(unique_ptr<LogicalOperator> &plan, unordered_set<TableIndex> &read_tables) {
@@ -1339,12 +1347,8 @@ private:
 		auto table_index = *GetTableIndex(*plan);
 		RenameTable(*plan, binder.GenerateTableIndex());
 		plan->ResolveOperatorTypes();
-		vector<Identifier> names;
-		for (idx_t i = 0; i < plan->types.size(); i++) {
-			names.emplace_back("column" + std::to_string(i));
-		}
 		auto cte_index = binder.GenerateTableIndex();
-		auto reference = make_uniq<LogicalCTERef>(table_index, cte_index, plan->types, std::move(names));
+		auto reference = MakeReference(table_index, cte_index, plan->types);
 		Table table {cte_index, std::move(plan)};
 		plan = std::move(reference);
 		return table;
@@ -1974,6 +1978,17 @@ bool ReplaceColumns(unique_ptr<Expression> &expression,
 bool IsOptimizedJoin(const LogicalOperator &op) {
 	return op.type == LogicalOperatorType::LOGICAL_ANY_JOIN || op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
 	       op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+}
+
+//! Returns whether the operator hands on columns of its inputs without a change.
+bool HandsOnColumns(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+		return true;
+	default:
+		return GetSource(op).IsValid() || IsOptimizedJoin(op);
+	}
 }
 
 //! Returns whether a query that needs fewer rows of the operator asks the model less often. An aggregation, for
@@ -4862,17 +4877,6 @@ private:
 		return count >= 1000;
 	}
 
-	//! Returns whether the operator hands on columns of its inputs without a change.
-	static bool HandsOnColumns(const LogicalOperator &op) {
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
-		case LogicalOperatorType::LOGICAL_UNNEST:
-			return true;
-		default:
-			return GetSource(op).IsValid() || IsOptimizedJoin(op);
-		}
-	}
-
 	static bool IsComputedIf(const Expression &expression, const Expression &condition) {
 		if (expression.GetExpressionClass() != ExpressionClass::BOUND_CASE) {
 			return false;
@@ -4915,6 +4919,282 @@ private:
 	column_binding_set_t read_columns;
 	vector<Answer> answers;
 	vector<Target> targets;
+};
+
+//! Moves model calls out of common table expressions that the query reads more than once. DuckDB computes all rows of
+//! such a table, so
+//! WITH e AS (SELECT *, ai_complete(body) AS summary FROM t)
+//! SELECT summary FROM e WHERE created = (SELECT max(created) FROM e)
+//! would call the model for every row of t. If only one part of the query reads an answer, that part makes the calls.
+class SharedTables {
+public:
+	SharedTables(Binder &binder_p, unique_ptr<LogicalOperator> &root_p) : binder(binder_p), root(root_p) {
+	}
+
+	void MoveCalls() {
+		ReadAllColumns(*root);
+		FindReadColumns(*root);
+		MoveCalls(root);
+	}
+
+private:
+	//! A reference to a table.
+	struct Reader {
+		reference<unique_ptr<LogicalOperator>> plan;
+		TableIndex table_index;
+		//! Whether it is a part of a recursive query, which reads the table again in each step.
+		bool is_repeated;
+	};
+
+	void MoveCalls(unique_ptr<LogicalOperator> &plan) {
+		while (plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && MoveTableCalls(plan)) {
+			// The query has taken the place of the table and can start with another one.
+		}
+		// The readers of a table, and the tables that some of them belong to, come after it.
+		for (auto &child : plan->children) {
+			MoveCalls(child);
+		}
+	}
+
+	//! Moves the calls of one table to its readers. Returns whether the plan does not need the table any more.
+	bool MoveTableCalls(unique_ptr<LogicalOperator> &plan) {
+		auto &table = plan->Cast<LogicalMaterializedCTE>();
+		auto &definition = table.children[0];
+		if (table.materialize == CTEMaterialize::CTE_MATERIALIZE_ALWAYS || definition->HasSideEffects() ||
+		    !PlanCallsModel(*definition)) {
+			return false;
+		}
+		vector<Reader> readers;
+		FindReaders(table.children[1], table.table_index, false, readers);
+		if (readers.size() == 1 && !readers[0].is_repeated) {
+			// DuckDB found out from statistics that it does not need the other references.
+			readers[0].plan.get() = LogicalProjection::CreateIdentity(readers[0].table_index, std::move(definition));
+			plan = std::move(table.children[1]);
+			return true;
+		}
+		auto rest = definition.get();
+		vector<reference<LogicalOperator>> parents {table};
+		LateModelCalls(binder, root, parents, definition, true).ComputeAfter(FindSharedColumns(*definition, readers));
+		if (definition.get() != rest) {
+			SplitTable(table, *rest, readers);
+		}
+		return false;
+	}
+
+	static void FindReaders(unique_ptr<LogicalOperator> &plan, TableIndex cte_index, bool is_repeated,
+	                        vector<Reader> &readers) {
+		if (IsReference(*plan, cte_index)) {
+			readers.push_back({plan, plan->Cast<LogicalCTERef>().table_index, is_repeated});
+		}
+		bool is_recursive = plan->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		for (idx_t i = 0; i < plan->children.size(); i++) {
+			FindReaders(plan->children[i], cte_index, is_repeated || (is_recursive && i == 1), readers);
+		}
+	}
+
+	//! Finds the columns that the query needs, from the last operator down. A projection can also hand on others:
+	//! DuckDB adds one that compresses the columns of a group, for example.
+	void FindReadColumns(LogicalOperator &op) {
+		auto read_columns_of = [&](const Expression &expression) {
+			VisitColumns(expression,
+			             [&](const BoundColumnRefExpression &column) { read_columns.insert(column.Binding()); });
+		};
+		if (IsProjection(op)) {
+			for (idx_t i = 0; i < op.expressions.size(); i++) {
+				if (IsRead(op.Cast<LogicalProjection>().table_index, i)) {
+					read_columns_of(*op.expressions[i]);
+				}
+			}
+		} else {
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    op, [&](const unique_ptr<Expression> *expression) { read_columns_of(**expression); });
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &reference = op.Cast<LogicalCTERef>();
+			references[reference.cte_index].push_back(reference.table_index);
+			return;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			FindReadColumns(*op.children[1]);
+			auto columns = op.children[0]->GetColumnBindings();
+			for (auto &table_index : references[op.Cast<LogicalMaterializedCTE>().table_index]) {
+				for (idx_t i = 0; i < columns.size(); i++) {
+					if (IsRead(table_index, i)) {
+						read_columns.insert(columns[i]);
+					}
+				}
+			}
+			FindReadColumns(*op.children[0]);
+			return;
+		}
+		bool names_columns =
+		    IsProjection(op) || op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || HandsOnColumns(op);
+		for (auto &child : op.children) {
+			if (!names_columns) {
+				// UNION ALL, for example, finds the columns by their position.
+				ReadAllColumns(*child);
+			}
+			FindReadColumns(*child);
+		}
+	}
+
+	void ReadAllColumns(LogicalOperator &op) {
+		auto columns = op.GetColumnBindings();
+		read_columns.insert(columns.begin(), columns.end());
+	}
+
+	bool IsRead(TableIndex table_index, idx_t column_index) const {
+		return read_columns.count(ColumnBinding(table_index, ProjectionIndex(column_index))) > 0;
+	}
+
+	//! Finds the columns of the table, and those that its projections compute them from, that several readers need.
+	column_binding_set_t FindSharedColumns(LogicalOperator &definition, const vector<Reader> &readers) const {
+		const auto several = readers.size();
+		column_binding_map_t<idx_t> column_readers;
+		auto add_reader = [&](const ColumnBinding &column, idx_t reader) {
+			auto &column_reader = column_readers.emplace(column, reader).first->second;
+			if (column_reader != reader) {
+				column_reader = several;
+			}
+		};
+		auto columns = definition.GetColumnBindings();
+		for (idx_t reader = 0; reader < readers.size(); reader++) {
+			for (idx_t i = 0; i < columns.size(); i++) {
+				if (IsRead(readers[reader].table_index, i)) {
+					add_reader(columns[i], readers[reader].is_repeated ? several : reader);
+				}
+			}
+		}
+		reference<LogicalOperator> op = definition;
+		for (auto source = FindSource(op); source.IsValid(); source = FindSource(op)) {
+			for (idx_t i = 0; IsProjection(op) && i < op.get().expressions.size(); i++) {
+				ColumnBinding column(op.get().Cast<LogicalProjection>().table_index, ProjectionIndex(i));
+				auto entry = column_readers.find(column);
+				if (entry != column_readers.end()) {
+					auto reader = entry->second;
+					VisitColumns(*op.get().expressions[i],
+					             [&](const BoundColumnRefExpression &input) { add_reader(input.Binding(), reader); });
+				}
+			}
+			op = *op.get().children[source.GetIndex()];
+		}
+		column_binding_set_t shared_columns;
+		for (auto &entry : column_readers) {
+			if (entry.second == several) {
+				shared_columns.insert(entry.first);
+			}
+		}
+		return shared_columns;
+	}
+
+	//! Returns the child whose rows and columns the operator hands on or, for a projection, computes others from.
+	static optional_idx FindSource(const LogicalOperator &op) {
+		return IsProjection(op) ? optional_idx(0) : GetSource(op);
+	}
+
+	//! Splits a table into the calls, which are in projections above the rest, and this rest. Each reader gets the
+	//! calls that it needs.
+	void SplitTable(LogicalMaterializedCTE &table, const LogicalOperator &rest, const vector<Reader> &readers) {
+		auto calls = std::move(table.children[0]);
+		vector<reference<LogicalProjection>> projections;
+		for (reference<LogicalOperator> op = *calls; &op.get() != &rest; op = *op.get().children[0]) {
+			projections.push_back(op.get().Cast<LogicalProjection>());
+		}
+		auto &first = projections.back().get();
+		vector<unique_ptr<Expression>> columns;
+		column_binding_map_t<ProjectionIndex> places;
+		for (auto &expression : first.expressions) {
+			VisitColumns(*expression, [&](const BoundColumnRefExpression &column) {
+				if (!places.count(column.Binding())) {
+					places.emplace(column.Binding(), ColumnBinding::PushExpression(columns, column.Copy()));
+				}
+			});
+		}
+		if (columns.empty()) {
+			// The rows still need a column.
+			columns.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		}
+		auto definition = make_uniq<LogicalProjection>(binder.GenerateTableIndex(), std::move(columns));
+		SetCardinality(*definition, rest);
+		definition->children.push_back(std::move(first.children[0]));
+		definition->ResolveOperatorTypes();
+		table.column_count = definition->types.size();
+		table.children[0] = std::move(definition);
+		for (auto &reader : readers) {
+			reader.plan.get() = MakeCalls(table, projections, places, reader);
+		}
+	}
+
+	//! Returns the projections with the calls for one reader. The columns that it does not need are NULL.
+	unique_ptr<LogicalOperator> MakeCalls(const LogicalMaterializedCTE &table,
+	                                      const vector<reference<LogicalProjection>> &projections,
+	                                      const column_binding_map_t<ProjectionIndex> &places, const Reader &reader) {
+		column_binding_set_t needed_columns;
+		auto &last = projections.front().get();
+		for (idx_t i = 0; i < last.expressions.size(); i++) {
+			if (IsRead(reader.table_index, i)) {
+				needed_columns.emplace(last.table_index, ProjectionIndex(i));
+			}
+		}
+		for (auto &projection : projections) {
+			for (idx_t i = 0; i < projection.get().expressions.size(); i++) {
+				if (needed_columns.count(ColumnBinding(projection.get().table_index, ProjectionIndex(i)))) {
+					VisitColumns(*projection.get().expressions[i], [&](const BoundColumnRefExpression &column) {
+						needed_columns.insert(column.Binding());
+					});
+				}
+			}
+		}
+
+		auto plan = MakeReference(binder.GenerateTableIndex(), table.table_index, table.children[0]->types);
+		SetCardinality(*plan, *reader.plan.get());
+		auto bindings = plan->GetColumnBindings();
+		column_binding_map_t<ColumnBinding> new_columns;
+		for (auto &place : places) {
+			new_columns.emplace(place.first, bindings[place.second.GetIndex()]);
+		}
+		for (idx_t i = projections.size(); i-- > 0;) {
+			auto &projection = projections[i].get();
+			// The query finds the last columns where the old reference had them.
+			auto table_index = i == 0 ? reader.table_index : binder.GenerateTableIndex();
+			auto copy = make_uniq<LogicalProjection>(table_index, vector<unique_ptr<Expression>>());
+			for (auto &expression : projection.expressions) {
+				ColumnBinding column(projection.table_index, ProjectionIndex(copy->expressions.size()));
+				new_columns.emplace(column, ColumnBinding(table_index, column.column_index));
+				copy->expressions.push_back(needed_columns.count(column) ? CopyExpression(*expression, new_columns)
+				                                                         : make_uniq<BoundConstantExpression>(
+				                                                               Value(expression->GetReturnType())));
+			}
+			SetCardinality(*copy, *plan);
+			copy->children.push_back(std::move(plan));
+			plan = std::move(copy);
+		}
+		return plan;
+	}
+
+	static unique_ptr<Expression> CopyExpression(const Expression &expression,
+	                                             const column_binding_map_t<ColumnBinding> &new_columns) {
+		auto copy = expression.Copy();
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    copy, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &) {
+			    column.BindingMutable() = new_columns.at(column.Binding());
+		    });
+		return copy;
+	}
+
+	static void SetCardinality(LogicalOperator &op, const LogicalOperator &other) {
+		if (other.has_estimated_cardinality) {
+			op.SetEstimatedCardinality(other.estimated_cardinality);
+		}
+	}
+
+	Binder &binder;
+	//! The whole query.
+	unique_ptr<LogicalOperator> &root;
+	//! The columns that the query needs.
+	column_binding_set_t read_columns;
+	//! The table indexes of all references to each common table expression.
+	unordered_map<TableIndex, vector<TableIndex>> references;
 };
 
 //! One thread reads this many rows of a table in about a second.
@@ -5581,6 +5861,7 @@ void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator>
 	if (ShowsCompressedColumns(*plan)) {
 		return;
 	}
+	SharedTables(input.optimizer.binder, plan).MoveCalls();
 	column_binding_set_t model_columns;
 	SplitJoins(plan, model_columns);
 	MoveModelCalls(input.optimizer.binder, plan, true);
