@@ -61,18 +61,37 @@ before they read other tables.
   the one that drops the most rows.
 - A cast such as `body::INTEGER > 5` also runs before the model and fails for
   text that is no number. Write `TRY_CAST(body AS INTEGER) > 5`.
-- Read a prompt or a threshold from a table with a subquery, such as
-  `ai_filter(body, (SELECT question FROM settings))`. In a join with `settings`,
-  the model can see rows that the other conditions drop.
+- You can read a prompt or a threshold from another table, for example with
+  `ai_filter(body, (SELECT question FROM settings))`.
+
+Rows that a join drops need no call. This holds for both tables, for a view that
+calls a model, and for the groups of `ai_agg()`. This query summarizes only the
+tickets of customers in Italy:
+
+```sql
+CREATE VIEW ticket_summaries AS
+SELECT ticket_id, customer_id, ai_summarize(body) AS summary FROM tickets;
+
+SELECT customers.name, summary
+FROM ticket_summaries
+JOIN customers USING (customer_id)
+WHERE country = 'IT';
+```
+
+In a subquery of `IN`, `EXISTS`, `NOT IN` or `NOT EXISTS`, the model sees only
+rows that can match a row of the outer query. Version 0.13.1 and earlier call the
+model for every row of the view or subquery. Later versions can still do so if
+the other table is more than 100 times larger and has over 1 million rows, or if
+both tables have over 1,000 rows and are joined only on a range such as
+`BETWEEN`.
 
 These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
   `GROUP BY`.
-- A join, a `GROUP BY` or a `UNION ALL` reads the answers. Join and group the
-  input first and call the model on the result.
-- A join drops rows of the table that the model reads. If you only need to know
-  that a row has a match, write `WHERE id IN (SELECT ...)` instead of a join.
+- An `ORDER BY ... LIMIT` follows a join, a `GROUP BY` or a `UNION ALL` that
+  reads the answers. Join, group and limit the input first and call the model on
+  the result.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
 
 A `LIMIT` ends the query as soon as enough rows match. For
