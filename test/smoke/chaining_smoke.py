@@ -598,6 +598,90 @@ def run(duckdb_path):
             rows = query(f"{partners}{select};")
             assert sorted(row["id"] for row in rows) == ids, (select, rows)
             assert len(calls) == expected, (select, len(calls))
+        # A LIMIT needs only the first rows of a table. DuckDB sorts after the join, so the model would see the rest too.
+        twice = "(FROM teams UNION ALL FROM teams)"
+        for select, ids, expected in (
+            ("SELECT id, answer FROM answers JOIN teams USING (team) ORDER BY id DESC LIMIT 2", [38, 37], 2),
+            (
+                "SELECT id, answer FROM answers JOIN teams USING (team) ORDER BY team DESC, id LIMIT 2 OFFSET 1",
+                [6, 10],
+                3,
+            ),
+            ("SELECT id, answer FROM answers LEFT JOIN teams USING (team) ORDER BY id DESC LIMIT 2", [39, 38], 2),
+            ("SELECT id, answer FROM teams RIGHT JOIN answers USING (team) ORDER BY id DESC LIMIT 2", [39, 38], 2),
+            (
+                "SELECT id, answer FROM answers JOIN teams USING (team) JOIN zones USING (zone) ORDER BY id DESC LIMIT 2",
+                [38, 37],
+                2,
+            ),
+            (f"SELECT id, answer FROM answers JOIN {twice} USING (team) ORDER BY id DESC LIMIT 3", [38, 38, 37], 3),
+            (
+                "SELECT a.id, answer FROM answers a ASOF JOIN done d ON a.id >= d.id ORDER BY a.id DESC LIMIT 2",
+                [39, 38],
+                2,
+            ),
+            ("SELECT id, answer FROM answers, range(3) ORDER BY id DESC LIMIT 4", [39, 39, 39, 38], 4),
+            (
+                "SELECT t.id, answer FROM tickets t LEFT JOIN answers a ON a.id = t.id - 2 ORDER BY t.id LIMIT 3",
+                [0, 1, 2],
+                1,
+            ),
+            ("SELECT id, answer FROM everything ORDER BY id DESC LIMIT 2", [129, 128], 4),
+            ("SELECT id, answer FROM everything JOIN teams USING (team) ORDER BY id LIMIT 2", [0, 1], 4),
+            (
+                "SELECT id, answer FROM answers JOIN teams USING (team) ORDER BY id // 10 DESC, team, id LIMIT 2",
+                [32, 36],
+                2,
+            ),
+            (
+                "SELECT id, answer FROM (SELECT * FROM answers ORDER BY id DESC) JOIN teams USING (team) ORDER BY id LIMIT 1",
+                [0],
+                1,
+            ),
+            # The model checks the first rows in this order until 2 of them pass.
+            (
+                f"SELECT id FROM tickets JOIN teams USING (team) WHERE {condition} ORDER BY id DESC LIMIT 2",
+                [38, 37],
+                16,
+            ),
+            (
+                "SELECT id FROM answers LEFT JOIN teams USING (team) WHERE answer <> 'ok:x39' ORDER BY id DESC LIMIT 2",
+                [38, 37],
+                16,
+            ),
+            ("SELECT id FROM everything WHERE answer <> 'ok:visit 29' ORDER BY id DESC LIMIT 2", [128, 127], 32),
+            # Without an order, any rows do. DuckDB reads the smaller table of a join first and all of it.
+            (
+                "SELECT count(*) AS id FROM (FROM answers JOIN range(1000) r(id) USING (id) LIMIT 5) WHERE answer <> ''",
+                [5],
+                5,
+            ),
+            (
+                f"SELECT count(*) AS id FROM (FROM tickets JOIN range(1000) r(id) USING (id) WHERE {condition} LIMIT 5)",
+                [5],
+                16,
+            ),
+            # These need more rows. A FULL JOIN also returns the teams without a ticket.
+            ("SELECT id, answer FROM answers FULL JOIN teams USING (team) ORDER BY id DESC LIMIT 2", [39, 38], 40),
+            ("SELECT id FROM answers JOIN teams USING (team) ORDER BY answer DESC, id LIMIT 2", [9, 8], 30),
+            (
+                "SELECT count(*) AS id FROM (FROM answers JOIN teams USING (team) ORDER BY random() LIMIT 5) WHERE answer <> ''",
+                [5],
+                30,
+            ),
+        ):
+            calls.clear()
+            rows = query(f"{partners}{select};")
+            assert [row["id"] for row in rows] == ids, (select, rows)
+            assert len(calls) == expected, (select, len(calls))
+        # DuckDB can write these plans as SQL and runs that here, also where it compresses the columns of a sort.
+        latest = "(SELECT * FROM answers WHERE answer <> 'ok:x39' ORDER BY id)"
+        for join in ("JOIN", "LEFT JOIN"):
+            rows = query(
+                f"{partners}SET debug_verify_statement = 'explain_sql_strict'; "
+                f"SELECT id FROM {latest} {join} teams USING (team) ORDER BY upper(body) DESC, id LIMIT 2;"
+            )
+            assert [row["id"] for row in rows] == [9, 8], (join, rows)
         # A call or an answer that cannot change the result of a row costs nothing. The rows are the same as with a
         # macro that returns what the mock provider returns.
         labels = (

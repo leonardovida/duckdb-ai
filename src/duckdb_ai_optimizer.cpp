@@ -45,6 +45,7 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_dependent_join.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
+#include "duckdb/planner/operator/logical_explain.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -1448,6 +1449,21 @@ unique_ptr<Expression> GetInputColumn(LogicalOperator &op, idx_t input, const Bo
 	return is_input ? column.Copy() : nullptr;
 }
 
+//! Replaces the columns of an expression that moves below an operator. Returns whether each of them has a replacement.
+bool ReplaceColumns(unique_ptr<Expression> &expression,
+                    const std::function<unique_ptr<Expression>(const BoundColumnRefExpression &)> &get_replacement) {
+	bool can_replace = true;
+	ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+	    expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &place) {
+		    auto replacement = can_replace ? get_replacement(column) : nullptr;
+		    can_replace = replacement != nullptr;
+		    if (can_replace) {
+			    place = std::move(replacement);
+		    }
+	    });
+	return can_replace;
+}
+
 //! Leaves out the rows that a join drops before the model sees them. DuckDB reads each table on its own first, so
 //! FROM orders JOIN customers USING (customer_id) WHERE country = 'IT' AND ai_filter(note, '...') would pay for the
 //! orders of all countries. A new join below the model call compares the rows with the other table, which is read once.
@@ -1461,19 +1477,33 @@ public:
 	      drops_marked_rows(drops_marked_rows_p), first_block(first_block_p) {
 	}
 
-	//! Returns whether the join is now below a common table expression with one of its tables.
-	bool Apply() {
+	//! Finds the table whose rows can be left out early. Returns whether there is one.
+	bool FindTable() {
 		vector<idx_t> sides {0, 1};
 		if (plan->children[1]->EstimateCardinality(context) > plan->children[0]->EstimateCardinality(context)) {
 			std::swap(sides[0], sides[1]);
 		}
 		for (auto side : sides) {
 			if (FindPlaces(side)) {
-				AddJoins(side);
+				table_side = side;
 				return true;
 			}
 		}
 		return false;
+	}
+
+	idx_t GetTable() const {
+		return table_side;
+	}
+
+	//! Returns whether each remaining row of the table has a partner.
+	bool LeavesPartners() const {
+		return new_type == JoinType::SEMI && has_all_conditions;
+	}
+
+	//! Adds the new joins. The old one is then below a common table expression with the other table.
+	void Apply() {
+		AddJoins(table_side);
 	}
 
 private:
@@ -1497,7 +1527,8 @@ private:
 		for (auto &column : other_columns) {
 			other_bindings.insert(column.binding);
 		}
-		FindPlaces(rows, GetConditions(side), false);
+		bool drops_all_rows = FindPlaces(rows, GetConditions(side), false);
+		has_all_conditions = has_all_conditions && drops_all_rows;
 		return !places.empty();
 	}
 
@@ -1531,7 +1562,8 @@ private:
 				}
 			}
 		}
-		return KeepConditions(std::move(conditions), [&](JoinCondition &condition) {
+		auto condition_count = conditions.size();
+		auto kept = KeepConditions(std::move(conditions), [&](JoinCondition &condition) {
 			if (!condition.IsComparison()) {
 				auto &expression = condition.GetJoinExpression();
 				return new_type != JoinType::MARK && !expression.IsVolatile() && !CanFail(expression);
@@ -1540,6 +1572,8 @@ private:
 			return !condition.GetLHS().IsVolatile() && !condition.GetRHS().IsVolatile() &&
 			       !(side == 1 && CanFail(condition.GetRHS()));
 		});
+		has_all_conditions = kept.size() == condition_count;
+		return kept;
 	}
 
 	//! Leaves out some conditions. A row without a partner under the others can still be left out, but a row with a
@@ -1663,18 +1697,10 @@ private:
 			    condition.IsComparison() ? condition.LeftReference() : condition.JoinExpressionReference();
 			// The operator can leave out the rows that the condition fails on.
 			bool can_move = !drops_rows || !CanFail(*expression);
-			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-			    expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &child) {
-				    if (!can_move || other_bindings.count(column.Binding())) {
-					    return;
-				    }
-				    auto input_column = GetInputColumn(op, input, column);
-				    can_move = input_column != nullptr;
-				    if (can_move) {
-					    child = std::move(input_column);
-				    }
-			    });
-			return can_move;
+			return can_move && ReplaceColumns(expression, [&](const BoundColumnRefExpression &column) {
+				       return other_bindings.count(column.Binding()) ? column.Copy()
+				                                                     : GetInputColumn(op, input, column);
+			       });
 		});
 	}
 
@@ -1772,8 +1798,12 @@ private:
 	//! The number of rows that a LIMIT above the join needs at first, or 0.
 	idx_t first_block;
 
+	//! The table whose rows can be left out.
+	idx_t table_side = 0;
 	JoinType new_type = JoinType::SEMI;
 	vector<Place> places;
+	//! Whether the places have all conditions of the join and all rows of the table pass one of them.
+	bool has_all_conditions = false;
 	//! The columns of the table that the new joins read.
 	vector<Column> other_columns;
 	column_binding_set_t other_bindings;
@@ -2506,30 +2536,254 @@ bool DropsMarkedRows(const LogicalOperator &filter, const LogicalJoin &join) {
 	                   });
 }
 
-//! Leaves out the rows that the joins of a plan drop before the model sees them. A recursive query joins only the rows
-//! of its last step.
-void DropRows(ClientContext &context, Binder &binder, unique_ptr<LogicalOperator> &root,
-              unique_ptr<LogicalOperator> &plan, reference_set_t<LogicalOperator> &callers,
-              reference_set_t<LogicalOperator> &new_joins, bool drops_marked_rows, idx_t first_block) {
-	if (!callers.count(*plan) || plan->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
-		return;
+//! DuckDB sorts all rows for a larger LIMIT, as each thread would keep that many rows in memory.
+constexpr idx_t MOST_TOP_ROWS = 5000;
+
+//! The rows of an operator that a LIMIT needs: the first ones in an order, or any if there is no order.
+struct FirstRows {
+	idx_t count = 0;
+	vector<BoundOrderByNode> orders;
+	//! Whether the operator is below a join or UNION ALL that is below the LIMIT.
+	bool is_below_join = false;
+	//! Whether DuckDB stops reading the operator as soon as the LIMIT has enough rows.
+	bool can_stop = false;
+};
+
+//! Leaves out the rows that the rest of the query does not need before the model sees them. These are the rows without
+//! a partner in a join, and the rows after the first ones of a LIMIT. DuckDB only looks at the LIMIT after it has read
+//! all rows of a join: FROM tickets JOIN customers USING (customer_id) ORDER BY created_at DESC LIMIT 10 needs the
+//! latest 10 tickets that have a customer. A recursive query joins only the rows of its last step.
+class NeededRows {
+public:
+	NeededRows(ClientContext &context_p, Binder &binder_p, unique_ptr<LogicalOperator> &root_p, bool can_share_rows_p)
+	    : context(context_p), binder(binder_p), root(root_p), can_share_rows(can_share_rows_p) {
+		FindCallers(*root, callers);
 	}
-	bool is_limit = plan->type == LogicalOperatorType::LOGICAL_LIMIT;
-	if (is_limit) {
-		first_block = GetFirstBlock(plan->Cast<LogicalLimit>());
+
+	void Apply() {
+		Visit(root, nullptr, false, 0);
 	}
-	reference<LogicalOperator> op = *plan;
-	if (IsOptimizedJoin(*plan) && !new_joins.count(*plan) &&
-	    DroppedRows(context, binder, root, plan, callers, new_joins, drops_marked_rows, first_block).Apply()) {
-		DropRows(context, binder, root, plan->children[0], callers, new_joins, false, 0);
+
+private:
+	void Visit(unique_ptr<LogicalOperator> &plan, unique_ptr<FirstRows> first_rows, bool drops_marked_rows,
+	           idx_t first_block) {
+		bool calls_model = callers.count(*plan) > 0 && plan->type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		unique_ptr<DroppedRows> dropped_rows;
+		if (calls_model && can_share_rows && IsOptimizedJoin(*plan) && !new_joins.count(*plan)) {
+			dropped_rows =
+			    make_uniq<DroppedRows>(context, binder, root, plan, callers, new_joins, drops_marked_rows, first_block);
+			if (!dropped_rows->FindTable()) {
+				dropped_rows.reset();
+			}
+		}
+		vector<unique_ptr<FirstRows>> input_rows(plan->children.size());
+		if (first_rows && !(calls_model && FindInputRows(*plan, *first_rows, dropped_rows.get(), input_rows)) &&
+		    first_rows->is_below_join && !(first_rows->can_stop && SavesCalls(*plan))) {
+			KeepRows(plan, std::move(*first_rows));
+			Visit(plan, nullptr, false, 0);
+			return;
+		}
+		if (!calls_model) {
+			return;
+		}
+		bool is_limit = plan->type == LogicalOperatorType::LOGICAL_LIMIT;
+		if (is_limit) {
+			first_block = GetFirstBlock(plan->Cast<LogicalLimit>());
+		}
+		if (is_limit || plan->type == LogicalOperatorType::LOGICAL_TOP_N) {
+			input_rows[0] = GetFirstRows(*plan);
+		}
+		reference<LogicalOperator> op = *plan;
+		if (dropped_rows) {
+			dropped_rows->Apply();
+			// DuckDB reads all rows of a common table expression.
+			auto &other_rows = input_rows[1 - dropped_rows->GetTable()];
+			if (other_rows) {
+				other_rows->can_stop = false;
+			}
+			Visit(plan->children[0], std::move(other_rows), false, 0);
+		}
+		for (idx_t i = 0; i < op.get().children.size(); i++) {
+			auto &child = op.get().children[i];
+			drops_marked_rows = IsOptimizedJoin(*child) && DropsMarkedRows(op, child->Cast<LogicalJoin>());
+			Visit(child, std::move(input_rows[i]), drops_marked_rows,
+			      is_limit || StreamsInput(op, i) ? first_block : 0);
+		}
 	}
-	for (idx_t i = 0; i < op.get().children.size(); i++) {
-		auto &child = op.get().children[i];
-		drops_marked_rows = IsOptimizedJoin(*child) && DropsMarkedRows(op, child->Cast<LogicalJoin>());
-		DropRows(context, binder, root, child, callers, new_joins, drops_marked_rows,
-		         is_limit || StreamsInput(op, i) ? first_block : 0);
+
+	//! Returns the rows that a LIMIT reads, or nullptr if their number is not known yet.
+	static unique_ptr<FirstRows> GetFirstRows(LogicalOperator &op) {
+		auto rows = make_uniq<FirstRows>();
+		if (op.type == LogicalOperatorType::LOGICAL_TOP_N) {
+			auto &top = op.Cast<LogicalTopN>();
+			rows->count = top.limit + top.offset;
+			for (auto &order : top.orders) {
+				rows->orders.push_back(order.Copy());
+			}
+			return rows;
+		}
+		auto &limit = op.Cast<LogicalLimit>();
+		if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+		    limit.offset_val.Type() == LimitNodeType::EXPRESSION_VALUE) {
+			return nullptr;
+		}
+		rows->count = GetNeededRows(limit).GetIndex();
+		rows->can_stop = true;
+		return rows;
 	}
-}
+
+	//! Returns whether a query that needs fewer rows of the operator asks the model less often. An aggregation, for
+	//! example, reads all rows below it.
+	bool SavesCalls(LogicalOperator &op) const {
+		if (!callers.count(op)) {
+			return false;
+		}
+		bool is_join = IsOptimizedJoin(op) || op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+		bool is_sort = op.type == LogicalOperatorType::LOGICAL_ORDER_BY;
+		for (idx_t i = 0; i < op.children.size(); i++) {
+			if ((is_join || is_sort || StreamsInput(op, i)) && SavesCalls(*op.children[i])) {
+				return true;
+			}
+		}
+		return CallsModel(op) && (is_join || StreamsInput(op, 0));
+	}
+
+	//! Finds the rows of its inputs that an operator needs for its first rows. Returns whether this leaves any out.
+	bool FindInputRows(LogicalOperator &op, const FirstRows &rows, optional_ptr<const DroppedRows> dropped_rows,
+	                   vector<unique_ptr<FirstRows>> &input_rows) const {
+		bool has_rows = false;
+		for (auto input : GetInputs(op, rows, dropped_rows)) {
+			bool saves_calls = CallsModel(op) || SavesCalls(*op.children[input]) ||
+			                   (dropped_rows && dropped_rows->GetTable() != input);
+			if (saves_calls) {
+				input_rows[input] = GetInputRows(op, input, rows);
+				has_rows = has_rows || input_rows[input];
+			}
+		}
+		return has_rows;
+	}
+
+	//! Returns the inputs whose first rows are enough for the first rows of the operator. Each of them must be in at
+	//! least one row of the operator.
+	static vector<idx_t> GetInputs(const LogicalOperator &op, const FirstRows &rows,
+	                               optional_ptr<const DroppedRows> dropped_rows) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+			return {0};
+		case LogicalOperatorType::LOGICAL_FILTER:
+			return op.expressions.empty() ? vector<idx_t> {0} : vector<idx_t>();
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+			return {1};
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+			return {0, 1};
+		case LogicalOperatorType::LOGICAL_UNION: {
+			vector<idx_t> inputs;
+			// Without an order, DuckDB reads the next table only if the first ones have too few rows.
+			if (op.Cast<LogicalSetOperation>().setop_all && !rows.orders.empty()) {
+				for (idx_t i = 0; i < op.children.size(); i++) {
+					inputs.push_back(i);
+				}
+			}
+			return inputs;
+		}
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+			break;
+		default:
+			return {};
+		}
+		vector<idx_t> inputs;
+		switch (op.Cast<LogicalJoin>().join_type) {
+		case JoinType::INNER:
+			if (dropped_rows && dropped_rows->LeavesPartners()) {
+				inputs.push_back(dropped_rows->GetTable());
+			}
+			break;
+		case JoinType::LEFT:
+		case JoinType::MARK:
+		case JoinType::SINGLE:
+			inputs.push_back(0);
+			break;
+		case JoinType::RIGHT:
+			inputs.push_back(1);
+			break;
+		default:
+			break;
+		}
+		// An ASOF join picks the closest row of the second table.
+		if (op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN && !inputs.empty() && inputs[0] == 1) {
+			inputs.clear();
+		}
+		return inputs;
+	}
+
+	//! Returns the first rows in the order of the operator, or of a sort that it does, or nullptr if the input does not
+	//! have the sort keys.
+	static unique_ptr<FirstRows> GetInputRows(LogicalOperator &op, idx_t input, const FirstRows &rows) {
+		auto input_rows = make_uniq<FirstRows>();
+		input_rows->count = rows.count;
+		input_rows->is_below_join =
+		    rows.is_below_join || (op.children.size() > 1 && op.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+		input_rows->can_stop = rows.can_stop && StreamsInput(op, input);
+		if (op.type == LogicalOperatorType::LOGICAL_ORDER_BY && rows.orders.empty()) {
+			for (auto &order : op.Cast<LogicalOrder>().orders) {
+				input_rows->orders.push_back(order.Copy());
+			}
+			return input_rows;
+		}
+		for (auto &order : rows.orders) {
+			auto key = order.expression->Copy();
+			// A cross product with an empty table computes no sort key.
+			bool can_move =
+			    !key->IsVolatile() && !(op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT && CanFail(*key));
+			if (!can_move || !ReplaceColumns(key, [&](const BoundColumnRefExpression &column) {
+				    return GetInputColumn(op, input, column);
+			    })) {
+				return nullptr;
+			}
+			input_rows->orders.emplace_back(order.type, order.null_order, std::move(key));
+		}
+		return input_rows;
+	}
+
+	//! Leaves out all other rows of the operator.
+	void KeepRows(unique_ptr<LogicalOperator> &plan, FirstRows rows) {
+		auto row_count = plan->EstimateCardinality(context);
+		auto cardinality = MinValue(row_count, rows.count);
+		if (!rows.orders.empty() && rows.count <= MOST_TOP_ROWS) {
+			AddOperator(plan, make_uniq<LogicalTopN>(std::move(rows.orders), rows.count, 0), cardinality);
+			return;
+		}
+		if (!rows.orders.empty()) {
+			AddOperator(plan, make_uniq<LogicalOrder>(std::move(rows.orders)), row_count);
+		}
+		auto limit = BoundLimitNode::ConstantValue(NumericCast<int64_t>(rows.count));
+		AddOperator(plan, make_uniq<LogicalLimit>(std::move(limit), BoundLimitNode()), cardinality);
+	}
+
+	void AddOperator(unique_ptr<LogicalOperator> &plan, unique_ptr<LogicalOperator> op, idx_t cardinality) {
+		bool calls_model = callers.count(*plan) > 0;
+		op->SetEstimatedCardinality(cardinality);
+		op->children.push_back(std::move(plan));
+		plan = std::move(op);
+		if (calls_model) {
+			callers.insert(*plan);
+		}
+	}
+
+	ClientContext &context;
+	Binder &binder;
+	//! The whole query.
+	unique_ptr<LogicalOperator> &root;
+	//! Whether a table can be read twice through a common table expression.
+	const bool can_share_rows;
+	//! The operators that have a model call at or below them.
+	reference_set_t<LogicalOperator> callers;
+	//! The joins that this step added.
+	reference_set_t<LogicalOperator> new_joins;
+};
 
 void MoveJoinCalls(ClientContext &context, Binder &binder, unique_ptr<LogicalOperator> &root,
                    unique_ptr<LogicalOperator> &plan, bool can_share_rows, bool is_recursive, idx_t first_block) {
@@ -4029,19 +4283,12 @@ bool SortBeforeCalls(const vector<BoundOrderByNode> &orders, LogicalOperator &pl
 	for (auto &order : orders) {
 		auto key = order.expression->Copy();
 		bool can_move = !CanFail(*key);
-		for (idx_t i = 0; i < count; i++) {
+		for (idx_t i = 0; can_move && i < count; i++) {
 			auto input = GetOrderedInput(operators[i]).GetIndex();
-			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-			    key, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &place) {
-				    auto input_column = can_move ? GetInputColumn(operators[i], input, column) : nullptr;
-				    if (can_move && !input_column && i == 0) {
-					    input_column = GetHiddenColumn(operators[i], column, reader);
-				    }
-				    can_move = input_column != nullptr;
-				    if (can_move) {
-					    place = std::move(input_column);
-				    }
-			    });
+			can_move = ReplaceColumns(key, [&](const BoundColumnRefExpression &column) {
+				auto input_column = GetInputColumn(operators[i], input, column);
+				return input_column || i > 0 ? std::move(input_column) : GetHiddenColumn(operators[i], column, reader);
+			});
 		}
 		if (can_move && CanFail(*key)) {
 			// The sort also reads the rows that the model rejects, where created_at::TIMESTAMP can fail. For the
@@ -4289,6 +4536,30 @@ void SortConditions(LogicalOperator &plan) {
 	}
 }
 
+//! Returns whether the expression has a function with which DuckDB compresses the columns of a sort, join or group.
+bool CompressesColumn(const Expression &expression) {
+	bool compresses =
+	    expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	    StringUtil::StartsWith(expression.Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName(),
+	                           "__internal_compress");
+	ExpressionIterator::EnumerateChildren(
+	    expression, [&](const Expression &child) { compresses = compresses || CompressesColumn(child); });
+	return compresses;
+}
+
+//! Returns whether EXPLAIN (SQL) shows a plan with compressed columns. DuckDB can write it as SQL only without the
+//! operators of the extension, which hand on these columns in places where DuckDB itself never does.
+bool ShowsCompressedColumns(const LogicalOperator &plan) {
+	if (plan.type != LogicalOperatorType::LOGICAL_EXPLAIN ||
+	    plan.Cast<LogicalExplain>().explain_type != ExplainType::EXPLAIN_SQL) {
+		return false;
+	}
+	return HasOperator(plan, [](const LogicalOperator &op) {
+		return std::any_of(op.expressions.begin(), op.expressions.end(),
+		                   [](const unique_ptr<Expression> &expression) { return CompressesColumn(*expression); });
+	});
+}
+
 //! Runs before DuckDB plans correlated subqueries and before its optimizer, which replace some of the operators that
 //! drop rows. An optimizer extension that runs before the optimizer would switch a part of it off.
 void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
@@ -4305,7 +4576,7 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 
 //! Runs after DuckDB's optimizer, which puts common table expressions in their place.
 void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
-	if (!PlanCallsModel(*plan)) {
+	if (!PlanCallsModel(*plan) || ShowsCompressedColumns(*plan)) {
 		return;
 	}
 	column_binding_set_t model_columns;
@@ -4313,12 +4584,7 @@ void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator>
 	MoveModelCalls(input.optimizer.binder, plan, true);
 	bool can_share_rows =
 	    !HasOperator(*plan, [&](const LogicalOperator &op) { return IsLargeRangeJoin(input.context, op); });
-	if (can_share_rows) {
-		reference_set_t<LogicalOperator> callers;
-		reference_set_t<LogicalOperator> new_joins;
-		FindCallers(*plan, callers);
-		DropRows(input.context, input.optimizer.binder, plan, plan, callers, new_joins, false, 0);
-	}
+	NeededRows(input.context, input.optimizer.binder, plan, can_share_rows).Apply();
 	MoveJoinCalls(input.context, input.optimizer.binder, plan, plan, can_share_rows, false, 0);
 	SaveModelCalls(input.optimizer.binder, plan, true);
 	UnreadAnswers::RemoveMarks(*plan);

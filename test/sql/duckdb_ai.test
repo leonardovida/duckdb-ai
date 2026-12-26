@@ -2432,3 +2432,10 @@ query II
 EXPLAIN (SQL) SELECT id FROM explained_tickets WHERE ai_filter(body, 'is urgent') ORDER BY id DESC LIMIT 3;
 ----
 sql	<REGEX>:.*ORDER BY .* DESC.*WHERE .*ai_filter.*LIMIT CAST.3 AS BIGINT.*
+
+# The same with a join, for which DuckDB compresses the short texts of the sort.
+query II
+EXPLAIN (SQL) SELECT id, name FROM (SELECT * FROM explained_tickets WHERE ai_filter(body, 'is urgent') ORDER BY body)
+  JOIN (VALUES (1, 'a'), (2, 'b')) t(id, name) USING (id) ORDER BY upper(body) LIMIT 3;
+----
+sql	<REGEX>:.*WHERE .*ai_filter.*INNER JOIN.*LIMIT CAST.3 AS BIGINT.*
