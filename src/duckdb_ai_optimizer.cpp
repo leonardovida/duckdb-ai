@@ -797,6 +797,9 @@ private:
 			auto index = ColumnBinding::PushExpression(expressions, std::move(added.expressions[i]));
 			columns.emplace(added.columns[i], ColumnBinding(table_index, index));
 		}
+		if (expressions.empty()) {
+			expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		}
 		AddOperator(make_uniq<LogicalProjection>(table_index, std::move(expressions)));
 	}
 

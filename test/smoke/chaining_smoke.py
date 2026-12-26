@@ -285,6 +285,13 @@ def run(duckdb_path):
                 10,
                 10,
             ),
+            # The prompt reads no column of the rows that are left.
+            (
+                "SELECT count(*) AS n FROM tickets WHERE ai_complete('ping') = 'ok:ping' "
+                "AND NOT EXISTS (FROM done WHERE done.id = tickets.id)",
+                3,
+                3,
+            ),
             # A cast that needs the model condition still runs after it.
             (
                 "SELECT count(*) AS n FROM pages WHERE ai_complete(page) = 'ok:12' "
