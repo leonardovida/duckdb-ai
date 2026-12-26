@@ -59,6 +59,10 @@ python3 test/smoke/run_all.py --list               # suite names
 The DuckDB 2.0 shell detects coding agents and changes its output format. Set
 `DUCKDB_AGENT_MODE=0` when a script parses the output.
 
+On a pull request CI only runs `make test` and `make smoke` on Linux. The format
+check, clang-tidy, the sanitizers and the macOS and Windows builds run once a day
+on `main`, so run `make format-check` and `make tidy-check-ai` before you push.
+
 The formatter gate uses DuckDB's formatter. Since DuckDB 2.0 it installs its pinned
 tools (clang-format 11, black, cmake-format) into a virtualenv on first use:
 
