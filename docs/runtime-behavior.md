@@ -97,9 +97,10 @@ LIMIT 10;
 ```
 
 You can sort by columns of either table, as in
-`ORDER BY customers.revenue DESC LIMIT 10`. If the view combines several tables
-with `UNION ALL`, the model sees up to 10 rows of each. Version 0.13.1 and earlier
-summarize every ticket.
+`ORDER BY customers.revenue DESC LIMIT 10`. If both tables are views that call a
+model, the query makes up to 20 calls: 10 for each view. If a view combines
+several tables with `UNION ALL`, the model sees up to 10 rows of each. Version
+0.13.1 and earlier summarize every ticket.
 
 A row also needs no call if the answer cannot change its result. This query calls
 the model only for tickets without a `manual_label`, although the view asks it
