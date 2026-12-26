@@ -35,6 +35,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -569,6 +570,24 @@ idx_t CountReferences(const LogicalOperator &plan, TableIndex cte_index) {
 	return count;
 }
 
+//! Removes common table expressions that nothing reads. DuckDB does so before it finds out from statistics that a
+//! subquery has no rows, and it would ask the model for all rows of the table.
+void RemoveUnreadTables(unique_ptr<LogicalOperator> &plan, unordered_set<TableIndex> &read_tables) {
+	if (plan->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		read_tables.insert(plan->Cast<LogicalCTERef>().cte_index);
+	}
+	// The query that reads the table is the last child.
+	for (idx_t i = plan->children.size(); i > 0; i--) {
+		RemoveUnreadTables(plan->children[i - 1], read_tables);
+		if (i == 2 && plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+		    read_tables.find(plan->Cast<LogicalMaterializedCTE>().table_index) == read_tables.end() &&
+		    !plan->children[0]->HasSideEffects()) {
+			plan = std::move(plan->children[1]);
+			return;
+		}
+	}
+}
+
 //! Returns whether a child of the operator belongs to the input of a correlated subquery, if the operator does or not.
 bool IsSubqueryInput(const LogicalOperator &op, idx_t child_index, bool is_input) {
 	if (IsDependentJoin(op)) {
@@ -814,12 +833,21 @@ private:
 		auto &other = *op.children[1 - source];
 		if (IsDependentJoin(op)) {
 			// The subquery would run for more rows.
-			return can_run_first && !HasOperator(other, [](const LogicalOperator &part) {
-				       return HasSubquery(part) || CallsModel(part) || CanFailOnText(part);
+			return can_run_first && !HasOperator(other, [&](const LogicalOperator &part) {
+				       return HasSubquery(part) || CallsModel(part) || ReadsAnswers(part) || CanFailOnText(part);
 			       });
 		}
 		// DuckDB can filter the first input with the join keys of the second.
 		return can_run_first && !(source == 1 && PlanCallsModel(other));
+	}
+
+	//! Returns whether the operator reads a common table expression that calls a model.
+	bool ReadsAnswers(const LogicalOperator &op) const {
+		return op.type == LogicalOperatorType::LOGICAL_CTE_REF && HasOperator(*root, [&](const LogicalOperator &table) {
+			       return table.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+			              table.Cast<LogicalMaterializedCTE>().table_index == op.Cast<LogicalCTERef>().cte_index &&
+			              PlanCallsModel(*table.children[0]);
+		       });
 	}
 
 	//! Finds the columns that call a model or read the answer of a late column, and that no operator needs earlier.
@@ -1189,6 +1217,322 @@ void MoveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, bool opti
 	MoveModelCalls(binder, root, parents, root, optimized);
 }
 
+//! Moves tables with model calls out of correlated subqueries. DuckDB joins the tables of such a subquery with the rows
+//! around it before it calls volatile functions, so
+//! SELECT id, (SELECT profile FROM customer_profiles c WHERE c.id = t.customer_id) FROM tickets t
+//! would ask about a customer again for each of their tickets. A common table expression outside of the subquery keeps
+//! the answers with the rows of their own table. DuckDB's optimizer puts it back in its place later.
+class SubqueryTables {
+public:
+	SubqueryTables(Binder &binder_p, unique_ptr<LogicalOperator> &root_p) : binder(binder_p), root(root_p) {
+	}
+
+	void MoveOut() {
+		MoveOut(root);
+	}
+
+private:
+	struct Table {
+		TableIndex index;
+		unique_ptr<LogicalOperator> plan;
+	};
+
+	//! Adds the tables like those of a WITH clause: DuckDB looks for conditions right above a correlated subquery.
+	void MoveOut(unique_ptr<LogicalOperator> &plan) {
+		vector<Table> tables;
+		TakeAllTables(plan, tables);
+		for (auto &table : tables) {
+			SubqueryTables(binder, table.plan).MoveOut();
+			auto column_count = table.plan->GetColumnBindings().size();
+			plan =
+			    make_uniq<LogicalMaterializedCTE>("ai_subquery_table", table.index, column_count, std::move(table.plan),
+			                                      std::move(plan), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
+		}
+	}
+
+	//! Returns whether the operator is a step of a query. Tables stay inside of a statement or a WITH clause.
+	static bool IsQueryStep(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+		case LogicalOperatorType::LOGICAL_UNNEST:
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_DISTINCT:
+		case LogicalOperatorType::LOGICAL_UNION:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT:
+			return true;
+		default:
+			return IsJoin(op) || op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
+			       op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+		}
+	}
+
+	void TakeAllTables(unique_ptr<LogicalOperator> &plan, vector<Table> &tables) {
+		parents.push_back(*plan);
+		for (idx_t i = 0; i < plan->children.size(); i++) {
+			auto &child = plan->children[i];
+			if (IsDependentJoin(*plan) && i == 1) {
+				subquery_tables.clear();
+				FindTables(*child, subquery_tables);
+				RemoveRowNumbers(plan->Cast<LogicalDependentJoin>());
+				TakeTables(child, tables);
+			} else if (IsQueryStep(*plan)) {
+				TakeAllTables(child, tables);
+			} else if (i == 0 || plan->type != LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+				// Each step of a recursive query would ask for the whole table again.
+				MoveOut(child);
+			}
+		}
+		VisitSubqueries(*plan, [&](unique_ptr<LogicalOperator> &subquery) {
+			SubqueryTables part(binder, subquery);
+			FindTables(*subquery, part.subquery_tables);
+			part.TakeTables(subquery, tables);
+		});
+		parents.pop_back();
+	}
+
+	//! Visits the subqueries that DuckDB did not plan yet.
+	static void VisitSubqueries(LogicalOperator &op,
+	                            const std::function<void(unique_ptr<LogicalOperator> &subquery)> &visitor) {
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](unique_ptr<Expression> *expression) {
+			ExpressionIterator::VisitExpressionMutable<BoundSubqueryExpression>(
+			    *expression, [&](BoundSubqueryExpression &subquery, unique_ptr<Expression> &) {
+				    visitor(subquery.SubqueryMutable().plan);
+			    });
+		});
+	}
+
+	//! Takes the tables of a subquery that call a model.
+	void TakeTables(unique_ptr<LogicalOperator> &plan, vector<Table> &tables) {
+		if (IsOwnTable(*plan)) {
+			tables.push_back(TakeTable(plan));
+			return;
+		}
+		if (plan->type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+			// EXPLAIN must not show the inside of such a view.
+			return;
+		}
+		if (KeepsFirstRows(*plan) && limits.insert(*plan).second) {
+			// SELECT summary ... ORDER BY created_at DESC LIMIT 1 only needs the answers for the last rows.
+			LateModelCalls(binder, root, parents, plan, false).Apply();
+			TakeTables(plan, tables);
+			return;
+		}
+		parents.push_back(*plan);
+		for (auto &child : plan->children) {
+			TakeTables(child, tables);
+		}
+		VisitSubqueries(*plan, [&](unique_ptr<LogicalOperator> &subquery) {
+			SubqueryTables part(binder, subquery);
+			part.subquery_tables = subquery_tables;
+			part.TakeTables(subquery, tables);
+		});
+		parents.pop_back();
+	}
+
+	//! Puts a reference in the place of a table. The operators above read its columns instead.
+	Table TakeTable(unique_ptr<LogicalOperator> &plan) {
+		auto table_index = *GetTableIndex(*plan);
+		RenameTable(*plan, binder.GenerateTableIndex());
+		plan->ResolveOperatorTypes();
+		vector<Identifier> names;
+		for (idx_t i = 0; i < plan->types.size(); i++) {
+			names.emplace_back("column" + std::to_string(i));
+		}
+		auto cte_index = binder.GenerateTableIndex();
+		auto reference = make_uniq<LogicalCTERef>(table_index, cte_index, plan->types, std::move(names));
+		Table table {cte_index, std::move(plan)};
+		plan = std::move(reference);
+		return table;
+	}
+
+	//! Returns the table index of the columns of a plan such as SELECT ... ORDER BY revenue DESC LIMIT 10.
+	static optional_ptr<TableIndex> GetTableIndex(LogicalOperator &plan) {
+		switch (plan.type) {
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+			return plan.Cast<LogicalProjection>().table_index;
+		case LogicalOperatorType::LOGICAL_UNION:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT:
+			return plan.Cast<LogicalSetOperation>().table_index;
+		default:
+			auto input = GetInput(plan);
+			return input ? GetTableIndex(*input) : nullptr;
+		}
+	}
+
+	//! Returns the input of an operator that hands on all columns of it.
+	static optional_ptr<LogicalOperator> GetInput(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_FILTER:
+			return op.Cast<LogicalFilter>().projection_map.empty() ? op.children[0].get() : nullptr;
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+			return op.Cast<LogicalOrder>().projection_map.empty() ? op.children[0].get() : nullptr;
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_DISTINCT:
+		case LogicalOperatorType::LOGICAL_SECURE_VIEW:
+			return op.children[0].get();
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+			// The first input is a common table expression, the second one the query that reads it.
+			return op.Cast<LogicalMaterializedCTE>().correlated_columns.empty() ? op.children[1].get() : nullptr;
+		default:
+			return nullptr;
+		}
+	}
+
+	//! Gives the columns of a plan another table index.
+	static void RenameTable(LogicalOperator &plan, TableIndex new_index) {
+		ColumnBindingReplacer replacer;
+		for (auto &column : plan.GetColumnBindings()) {
+			replacer.replacement_bindings.emplace_back(column, ColumnBinding(new_index, column.column_index));
+		}
+		for (optional_ptr<LogicalOperator> op = plan; op; op = GetInput(*op)) {
+			replacer.VisitOperatorBindings(*op);
+		}
+		*GetTableIndex(plan) = new_index;
+	}
+
+	//! Returns whether the operator can keep a few rows for each row of the outer query.
+	static bool KeepsFirstRows(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_LIMIT:
+		case LogicalOperatorType::LOGICAL_SAMPLE:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			return true;
+		case LogicalOperatorType::LOGICAL_DISTINCT:
+			return op.Cast<LogicalDistinct>().distinct_type == DistinctType::DISTINCT_ON;
+		default:
+			return false;
+		}
+	}
+
+	//! DuckDB numbers the rows of the outer query if the subquery has a volatile function, which has to run for each of
+	//! them. If only the tables of the subquery call a model, it can join the values that the subquery reads instead.
+	void RemoveRowNumbers(LogicalDependentJoin &join) {
+		RemoveNestedRowNumbers(*join.children[1]);
+		if (join.perform_delim || !CallsInTables(*join.children[1])) {
+			return;
+		}
+		CorrelatedColumns columns;
+		for (idx_t i = 0; i < join.correlated_columns.size(); i++) {
+			auto &column = join.correlated_columns[i];
+			if (i == join.correlated_columns.GetDelimIndex()) {
+				continue;
+			}
+			if (TypeVisitor::Contains(
+			        column.type, [](const LogicalType &type) { return type.InternalType() == PhysicalType::LIST; })) {
+				// DuckDB does not compare lists for this.
+				return;
+			}
+			columns.AddColumnToBack(column);
+		}
+		join.correlated_columns = std::move(columns);
+		join.perform_delim = true;
+	}
+
+	void RemoveNestedRowNumbers(LogicalOperator &plan) {
+		if (IsDependentJoin(plan)) {
+			RemoveNestedRowNumbers(*plan.children[0]);
+			RemoveRowNumbers(plan.Cast<LogicalDependentJoin>());
+			return;
+		}
+		for (auto &child : plan.children) {
+			RemoveNestedRowNumbers(*child);
+		}
+	}
+
+	//! Returns whether all volatile functions of a subquery are model calls in tables of its own.
+	bool CallsInTables(LogicalOperator &plan) const {
+		if (IsOwnTable(plan)) {
+			return true;
+		}
+		bool calls_in_tables = true;
+		LogicalOperatorVisitor::EnumerateExpressions(plan, [&](const unique_ptr<Expression> *expression) {
+			calls_in_tables = calls_in_tables && !(*expression)->IsVolatile();
+		});
+		for (auto &child : plan.children) {
+			calls_in_tables = calls_in_tables && CallsInTables(*child);
+		}
+		VisitSubqueries(plan, [&](unique_ptr<LogicalOperator> &subquery) {
+			calls_in_tables = calls_in_tables && CallsInTables(*subquery);
+		});
+		return calls_in_tables;
+	}
+
+	//! Finds the tables that the operators of a plan define.
+	static void FindTables(LogicalOperator &plan, unordered_set<TableIndex> &tables) {
+		for (auto &table : plan.GetTableIndex()) {
+			tables.insert(table);
+		}
+		for (auto &child : plan.children) {
+			FindTables(*child, tables);
+		}
+		VisitSubqueries(plan, [&](unique_ptr<LogicalOperator> &subquery) { FindTables(*subquery, tables); });
+	}
+
+	//! Returns whether the plan is a table that calls a model and reads nothing else of the query. Only the model can
+	//! give it other values each time.
+	bool IsOwnTable(LogicalOperator &plan) const {
+		if (!GetTableIndex(plan) || !PlanCallsModel(plan) || plan.HasSideEffects()) {
+			return false;
+		}
+		unordered_set<TableIndex> tables;
+		FindTables(plan, tables);
+		return !HasOperator(plan, [&](const LogicalOperator &op) {
+			if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+				auto cte_index = op.Cast<LogicalCTERef>().cte_index;
+				return !tables.count(cte_index) && subquery_tables.count(cte_index) > 0;
+			}
+			bool is_dependent = HasSubquery(op);
+			LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+				ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+				    **expression, [&](const BoundColumnRefExpression &column) {
+					    is_dependent = is_dependent || !tables.count(column.Binding().table_index);
+				    });
+				is_dependent = is_dependent || IsRandom(**expression);
+			});
+			return is_dependent;
+		});
+	}
+
+	//! Returns whether the expression has a volatile function that does not call a model, such as random().
+	static bool IsRandom(const Expression &expression) {
+		if (!expression.IsVolatile()) {
+			return false;
+		}
+		bool is_random = false;
+		bool has_volatile_part = false;
+		auto check_part = [&](const Expression &part) {
+			has_volatile_part = has_volatile_part || part.IsVolatile();
+			is_random = is_random || IsRandom(part);
+		};
+		ExpressionIterator::EnumerateChildren(expression, check_part);
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			auto &call = expression.Cast<BoundFunctionExpression>();
+			auto lambda = GetLambda(call);
+			if (lambda) {
+				check_part(*lambda);
+			} else if (call.Function().GetStability() == FunctionStability::VOLATILE) {
+				return is_random || !IsModelFunction(call.Function());
+			}
+		}
+		return is_random || (!has_volatile_part && !IsModelCall(expression));
+	}
+
+	Binder &binder;
+	unique_ptr<LogicalOperator> &root;
+	//! The operators above the current one, from the root down.
+	vector<reference<LogicalOperator>> parents;
+	//! All tables of the current subquery.
+	unordered_set<TableIndex> subquery_tables;
+	//! The operators below which the calls that can wait are moved already.
+	reference_set_t<const LogicalOperator> limits;
+};
+
 //! Returns whether each model call in the expression reads one of the columns.
 bool ModelCallsRead(const Expression &expression, const column_binding_set_t &columns) {
 	bool all_read = !IsModelCall(expression) || ReadsColumn(expression, columns);
@@ -1548,6 +1892,8 @@ unique_ptr<LogicalJoin> JoinRows(ClientContext &context, JoinType type, unique_p
 	                [](const JoinCondition &condition) { return condition.IsComparison(); })) {
 		auto comparison_join = make_uniq<LogicalComparisonJoin>(type);
 		comparison_join->conditions = std::move(conditions);
+		// A NULL counts for the rows of its own group only.
+		comparison_join->TryGetMarkJoinGroupTypes(comparison_join->mark_types);
 		join = std::move(comparison_join);
 	} else {
 		auto any_join = make_uniq<LogicalAnyJoin>(type);
@@ -5214,6 +5560,10 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 			InlineTables(statement.plan, false);
 		}
 		RepeatedModelCalls(input.context).Replace(*statement.plan);
+		if (!Optimizer::OptimizerDisabled(input.context, OptimizerType::CTE_INLINING) &&
+		    !Optimizer::OptimizerDisabled(input.context, OptimizerType::EXTENSION)) {
+			SubqueryTables(input.binder, statement.plan).MoveOut();
+		}
 		SaveModelCalls(input.binder, statement.plan, false);
 		MoveModelCalls(input.binder, statement.plan, false);
 		ClearChecked(*statement.plan);
@@ -5223,7 +5573,12 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 
 //! Runs after DuckDB's optimizer, which puts common table expressions in their place.
 void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
-	if (!PlanCallsModel(*plan) || ShowsCompressedColumns(*plan)) {
+	if (!PlanCallsModel(*plan)) {
+		return;
+	}
+	unordered_set<TableIndex> read_tables;
+	RemoveUnreadTables(plan, read_tables);
+	if (ShowsCompressedColumns(*plan)) {
 		return;
 	}
 	column_binding_set_t model_columns;

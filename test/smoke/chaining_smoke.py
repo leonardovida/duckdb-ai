@@ -135,6 +135,21 @@ def run(duckdb_path):
         query(sql)
         return sum(1 for call_kind, _ in calls if call_kind == kind)
 
+    def check_calls(setup, queries):
+        """Compare the rows of each query with those of a macro that needs no model, and count the calls."""
+        # A call with a prompt of its own ends each query.
+        statements = setup + "".join(f"{select}; SELECT MODEL('end'); " for select, _ in queries)
+        calls.clear()
+        results = query_all(statements.replace("MODEL(", "ai_complete("))[::2]
+        right_results = query_all(statements.replace("MODEL(", "reply("))[::2]
+        assert len(results) == len(right_results) == len(queries), (len(results), len(right_results))
+        prompts = [prompt for _, prompt in calls]
+        for (select, expected), rows, right_rows in zip(queries, results, right_results):
+            end = prompts.index("end")
+            assert end == expected, (select, end)
+            prompts = prompts[end + 1 :]
+            assert sorted(map(json.dumps, rows)) == sorted(map(json.dumps, right_rows)), (select, rows, right_rows)
+
     try:
         # NULL inputs never call the model.
         assert count("SELECT ai_complete(x) FROM (VALUES (NULL::VARCHAR), (NULL)) t(x);") == 0
@@ -914,18 +929,97 @@ def run(duckdb_path):
                 1,
             ),
         )
-        # A call with a prompt of its own ends each query.
-        statements = labels + "".join(f"{select}; SELECT MODEL('end'); " for select, _ in needed_calls)
+        check_calls(labels, needed_calls)
+        # A subquery that looks up an answer of a view asks once per row of the view, however many rows of the outer query
+        # look it up. The rows are the same as with the macro.
+        lookups = (
+            f"{partners}CREATE MACRO reply(prompt) AS 'ok:' || prompt; "
+            "CREATE VIEW notes AS SELECT *, MODEL(body) AS note FROM tickets; "
+            "CREATE VIEW profiles AS SELECT *, MODEL(country) AS profile FROM teams; "
+            "CREATE VIEW regions AS SELECT *, MODEL(name) AS region FROM zones; "
+            "CREATE VIEW totals AS SELECT team, max(MODEL(body)) AS best FROM tickets GROUP BY team; "
+            "CREATE VIEW last_teams AS FROM profiles ORDER BY team DESC LIMIT 2; "
+            "CREATE VIEW final AS WITH base AS (FROM teams), final AS (SELECT *, MODEL(country) AS profile FROM base) FROM final; "
+            "CREATE SECURE VIEW secret AS SELECT *, MODEL(country) AS profile FROM teams; "
+        )
+        lookup = "SELECT profile FROM {} p WHERE p.team = t.team"
+        lookup_calls = (
+            (f"SELECT id, ({lookup.format('profiles')}) AS profile FROM tickets t", 3),
+            (f"SELECT id, ({lookup.format('last_teams')}) AS profile FROM tickets t", 2),
+            (f"SELECT id, ({lookup.format('final')}) AS profile FROM tickets t", 3),
+            (f"SELECT id, ({lookup.format('secret')}) AS profile FROM tickets t", 3),
+            (
+                f"SELECT id, ({lookup.format('(SELECT team, MODEL(country) AS profile FROM teams)')}) AS profile FROM tickets t",
+                3,
+            ),
+            (f"SELECT id, profile FROM tickets t, LATERAL ({lookup.format('profiles')})", 3),
+            (f"SELECT id FROM tickets t ORDER BY ({lookup.format('profiles')}) DESC, id LIMIT 3", 3),
+            ("SELECT id, (SELECT best FROM totals WHERE totals.team = t.team) AS best FROM tickets t", 40),
+            ("SELECT id FROM tickets t WHERE EXISTS (FROM profiles p WHERE p.team = t.team AND profile <> 'ok:US')", 3),
+            (
+                "SELECT id FROM tickets t WHERE NOT EXISTS (FROM profiles p WHERE p.team = t.team AND profile <> 'ok:US')",
+                3,
+            ),
+            ("SELECT id FROM tickets t WHERE EXISTS (FROM secret p WHERE p.team = t.team AND profile <> 'ok:US')", 3),
+            (
+                "SELECT id FROM tickets t WHERE EXISTS (FROM profiles p WHERE p.team = t.team AND profile <> 'ok:US' "
+                "AND EXISTS (FROM regions r WHERE r.zone = p.zone AND region <> 'ok:north'))",
+                4,
+            ),
+            (
+                "SELECT t.id FROM tickets t JOIN done ON done.id = t.id "
+                f"AND ({lookup.format('profiles')}) = 'ok:IT'",
+                3,
+            ),
+            # The last note of each team, and the notes of the first 2 tickets.
+            (
+                "SELECT id, (SELECT note FROM notes n WHERE n.team = t.team ORDER BY n.id DESC LIMIT 1) AS note FROM tickets t",
+                4,
+            ),
+            (f"SELECT id, ({lookup.format('profiles')}) AS profile FROM tickets t WHERE id < 2", 2),
+            # 5 notes have the id of a ticket. The ticket without an id needs the 10 notes of its team.
+            (
+                "SELECT id, nullif(id, 5) IN (SELECT 2 * n.id FROM notes n WHERE n.team = t.team AND note <> 'ok:x0') AS found "
+                "FROM tickets t",
+                15,
+            ),
+            # Each step of the recursive query looks up one note.
+            (
+                "WITH RECURSIVE steps(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM steps "
+                "WHERE EXISTS (FROM notes WHERE id = n AND note <> 'ok:x5')) FROM steps",
+                6,
+            ),
+            (f"UPDATE tickets t SET body = ({lookup.format('profiles')}) RETURNING id, body", 3),
+            # DuckDB knows that there is no team 20, so nothing reads the notes.
+            (
+                "SELECT id, (SELECT max(note) FROM notes n WHERE n.team = t.id "
+                "AND (SELECT count(*) FROM visits v WHERE v.ticket = n.id) > 1) AS note FROM tickets t WHERE id = 20",
+                0,
+            ),
+            # This call belongs to the ticket.
+            ("SELECT id, (SELECT MODEL(country) FROM teams WHERE teams.team = t.team) AS profile FROM tickets t", 30),
+        )
+        check_calls(lookups, lookup_calls)
+        summary = "SELECT id, (SELECT answer FROM summaries s WHERE s.team = t.team) AS answer FROM tickets t"
         calls.clear()
-        results = query_all(statements.replace("MODEL(", "ai_complete("))[::2]
-        right_results = query_all(statements.replace("MODEL(", "reply("))[::2]
-        assert len(results) == len(right_results) == len(needed_calls), (len(results), len(right_results))
-        prompts = [prompt for _, prompt in calls]
-        for (select, expected), rows, right_rows in zip(needed_calls, results, right_results):
-            end = prompts.index("end")
-            assert end == expected, (select, end)
-            prompts = prompts[end + 1 :]
-            assert sorted(map(json.dumps, rows)) == sorted(map(json.dumps, right_rows)), (select, rows, right_rows)
+        query(f"{partners}{summary};")
+        assert len(calls) == 4, calls
+        # A random number around the answer is a new one for each row of the outer query.
+        rows = query(
+            f"{partners}CREATE VIEW tags AS SELECT team, "
+            "list_transform([ai_complete(country)], lambda answer: answer || random())[1] AS tag FROM teams; "
+            "SELECT count(DISTINCT tag) = count(*) AS all_differ "
+            "FROM tickets t, LATERAL (SELECT tag FROM tags WHERE tags.team = t.team);"
+        )
+        assert rows == [{"all_differ": True}], rows
+        # DuckDB can write the plan as SQL, and does not show what is inside of the secure view.
+        lookups = lookups.replace("MODEL(", "ai_complete(")
+        for view in ("profiles", "last_teams", "final", "secret"):
+            select = f"SELECT id, ({lookup.format(view)}) AS profile FROM tickets t WHERE id IN (3, 4) ORDER BY id"
+            rows = query(f"{lookups}SET debug_verify_statement = 'explain_sql_strict'; {select};")
+            profile = None if view == "last_teams" else "ok:IT"
+            assert rows == [{"id": 3, "profile": None}, {"id": 4, "profile": profile}], (view, rows)
+        assert "ai_complete" not in json.dumps(query(f"{lookups}EXPLAIN (FORMAT JSON) {select};")), select
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
