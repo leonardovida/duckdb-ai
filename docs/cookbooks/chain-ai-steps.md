@@ -36,7 +36,8 @@ These behaviors are covered by the extension's tests, so you can rely on them:
 | `WHERE <condition> AND ai_filter(x, ...)` with conditions on columns of the same table | Only rows that pass the other conditions, in either order. |
 | `WHERE ai_filter(x, ...) AND id NOT IN (SELECT id FROM done)`, or a condition with `IN`, `EXISTS` or `(SELECT max(created_at) FROM done)` | Only rows that pass the other conditions, from the release after 0.13.1. Earlier versions call the model for every row. |
 | `ORDER BY ... LIMIT 10`, `OFFSET`, `DISTINCT ON` or `QUALIFY` after a model function in `SELECT` | Only the rows that the query returns, from the release after 0.13.1. Earlier versions call the model for every row. |
-| `WHERE ai_filter(x, ...) LIMIT 5` | 16 rows, then 32, 64 and so on until 5 rows pass, from the release after 0.13.1. Earlier versions start with 2,048 rows. |
+| `WHERE ai_filter(x, ...) LIMIT 5` | 16 rows, then 32, 64 and so on until 5 rows pass, from the release after 0.13.1. Earlier versions start with 2,048 rows per thread. |
+| `WHERE ai_filter(x, ...) ORDER BY created_at DESC LIMIT 5` | The same, starting with the latest rows. Earlier versions call the model for every row. |
 | Reading several fields of a call from a subquery: `SELECT r.a, r.b FROM (SELECT ai_...(x) AS r ...)` | One per row. |
 | `unnest(ai_extract_record(x, ...))`, `NULLIF(ai_complete(x), '')`, `CASE ai_classify(x, ...) WHEN ...` or a macro that uses its argument several times | One per row, from the release after 0.13.1. Earlier versions make one call for each field or use, and the answers can differ. |
 | `JOIN customers c ON ... WHERE c.country = 'IT' AND ai_filter(t.x, ...)`, or a join with a view or subquery that calls a model | Only rows with a match in the other table, from the release after 0.13.1. Earlier versions call the model for every row. |

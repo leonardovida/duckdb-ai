@@ -119,9 +119,29 @@ These queries need more calls than they return rows:
 
 A `LIMIT` ends the query as soon as enough rows match. For
 `WHERE ai_filter(...) LIMIT 5` the model sees 16 rows first, then 32, 64 and so
-on, up to 2,048 at a time. Every DuckDB thread that reads the table starts with
-its own 16 rows. In 0.13.1 and earlier the first block has 2,048 rows, and the
-same is true if you load another extension with rules for query plans after `ai`.
+on, up to 2,048 at a time. With an `ORDER BY`, DuckDB sorts the rows before the
+model sees them. This query starts with the latest tickets and stops when 10 of
+them are urgent:
+
+```sql
+SELECT ticket_id, body
+FROM tickets
+WHERE ai_filter(body, 'is urgent')
+ORDER BY created_at DESC
+LIMIT 10;
+```
+
+`ORDER BY random() LIMIT 10` returns a random sample of the matches in the same
+way. The model still sees every row if the sort key is an answer.
+
+Queries with a `LIMIT` read the rows with 1 DuckDB thread, because each thread
+would pay for enough rows of its own. The requests of a block still run at the
+same time. Only a table with more than 10 million rows is read with all threads
+if other conditions also drop rows of it.
+
+In 0.13.1 and earlier, a query with an `ORDER BY` calls the model for every row.
+Without one, each thread starts with 2,048 rows. The first block also has 2,048
+rows if you load another extension with rules for query plans after `ai`.
 
 Each place where you write a model function costs its own call:
 `SELECT ai_complete(body), ai_complete(body)` makes 2 calls per row, and the 2

@@ -190,12 +190,16 @@ def run(duckdb_path):
         # The rows that the query returns depend on these answers, so the model sees all rows.
         for select in (
             "SELECT id FROM answers ORDER BY length(answer), id LIMIT 2",
-            "SELECT id FROM answers WHERE answer IN ('ok:x0', 'ok:x1') ORDER BY id LIMIT 2",
+            "SELECT id FROM (SELECT id, unnest([answer, answer]) AS part FROM answers) ORDER BY part, id LIMIT 1",
+            "SELECT id FROM answers WHERE answer IN ('ok:x0', 'ok:x1') ORDER BY id LIMIT 100%",
+            "SELECT id FROM answers WHERE answer IN ('ok:x0', 'ok:x1') ORDER BY id OFFSET 0",
         ):
             calls.clear()
-            assert query(f"{tickets}{select};") == [{"id": 0}, {"id": 1}], select
+            assert query(f"{tickets}{select};") in ([{"id": 0}], [{"id": 0}, {"id": 1}]), select
             assert len(calls) == 40, (select, len(calls))
-        # When a LIMIT needs a few matches, the model sees 16 rows first and then blocks that double in size.
+        # When a LIMIT needs a few matches, the model sees 16 rows first and then blocks that double in size. Before that,
+        # DuckDB sorts the rows.
+        due = "(SELECT *, CASE WHEN id = 7 THEN 'soon' ELSE id::VARCHAR END AS due FROM tickets)"
         for select, ids, expected in (
             ("SELECT id FROM tickets WHERE ai_complete(body) = 'ok:x5' LIMIT 1", [5], 16),
             ("SELECT id FROM tickets WHERE ai_complete(body) = 'ok:x20' LIMIT 1", [20], 16 + 32),
@@ -203,11 +207,47 @@ def run(duckdb_path):
             ("SELECT id FROM answers WHERE answer = 'ok:x5' LIMIT 1", [5], 16),
             ("SELECT id FROM answers JOIN range(4) t(team) USING (team) WHERE answer = 'ok:x5' LIMIT 1", [5], 16),
             ("SELECT 1 AS id WHERE EXISTS (FROM answers WHERE answer = 'ok:x5')", [1], 16),
+            ("SELECT id FROM tickets WHERE ai_complete(body) <> 'ok:x2998' ORDER BY id DESC LIMIT 2", [2999, 2997], 16),
+            ("SELECT id FROM answers WHERE answer = 'ok:x2980' ORDER BY id DESC LIMIT 1", [2980], 16 + 32),
+            ("SELECT id FROM answers WHERE answer <> '' ORDER BY team DESC, id LIMIT 2 OFFSET 20", [83, 87], 22),
+            ("SELECT id FROM (FROM tickets ORDER BY id DESC) WHERE ai_complete(body) <> '' LIMIT 1", [2999], 16),
+            ("SELECT id FROM answers WHERE answer <> '' ORDER BY id DESC LIMIT 2100", list(range(2999, 899, -1)), 3000),
+            (
+                "SELECT id FROM (SELECT id, unnest(string_split(answer, ':')) AS part FROM answers) ORDER BY id DESC LIMIT 3",
+                [2999, 2999, 2998],
+                16,
+            ),
+            # The sort key of a row that the model rejects can be wrong.
+            (f"SELECT id FROM {due} WHERE ai_complete(body) <> 'ok:x7' ORDER BY due::INTEGER DESC LIMIT 1", [2999], 16),
+            ("SELECT count(*) AS id FROM (FROM answers WHERE answer <> '' ORDER BY random() LIMIT 5)", [5], 16),
+            (
+                "SELECT (count(*) = 5 AND list(r) = list_sort(list(r)))::INTEGER AS id "
+                "FROM (SELECT random() AS r FROM answers WHERE answer <> '' ORDER BY r LIMIT 5)",
+                [1],
+                3000,
+            ),
+            # The query does not read a table after it has enough rows.
+            ("SELECT id FROM (FROM answers UNION ALL FROM answers) WHERE answer <> '' LIMIT 3", [0, 1, 2], 16),
+            (
+                "SELECT i % 1 AS id FROM range(2990, 3010) r(i) LEFT JOIN tickets ON id = i "
+                "WHERE ai_complete(coalesce(body, 'none')) <> '' LIMIT 3",
+                [0, 0, 0],
+                10,
+            ),
         ):
             calls.clear()
             rows = query(f"{tickets.replace('range(40)', 'range(3000)')}{select};")
             assert rows == [{"id": i} for i in ids], (select, rows)
             assert len(calls) == expected, (select, len(calls))
+        # Each thread would read another part of a large table and pay for enough rows of its own.
+        for select, ids in (
+            ("SELECT id FROM answers WHERE answer <> '' LIMIT 20", list(range(20))),
+            ("SELECT id FROM answers WHERE answer <> '' ORDER BY id DESC LIMIT 20", list(range(249999, 249979, -1))),
+        ):
+            calls.clear()
+            rows = query(f"SET threads = 4; {tickets.replace('range(40)', 'range(250000)')}{select};")
+            assert rows == [{"id": i} for i in ids], (select, rows)
+            assert len(calls) == 20, (select, len(calls))
 
         # Conditions that need no model run first, also when they read another table.
         others = (

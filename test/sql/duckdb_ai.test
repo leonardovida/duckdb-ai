@@ -2418,3 +2418,17 @@ SELECT * FROM (SELECT 'hello world' AS body) d,
   ai_prep_search(d.body, enrich := true, secret := 'ai_missing_secret', provider := 'openai', allowed_hosts := 'blocked.invalid');
 ----
 AI secret "ai_missing_secret" was not found
+
+# DuckDB can still show the plan of a query as SQL when the extension adds its own operators for a LIMIT.
+statement ok
+CREATE TABLE explained_tickets AS SELECT i AS id, 'ticket ' || i AS body FROM range(100) r(i);
+
+query II
+EXPLAIN (SQL) SELECT id FROM explained_tickets WHERE ai_filter(body, 'is urgent') LIMIT 3;
+----
+sql	<REGEX>:.*WHERE .*ai_filter.*LIMIT CAST.3 AS BIGINT.*
+
+query II
+EXPLAIN (SQL) SELECT id FROM explained_tickets WHERE ai_filter(body, 'is urgent') ORDER BY id DESC LIMIT 3;
+----
+sql	<REGEX>:.*ORDER BY .* DESC.*WHERE .*ai_filter.*LIMIT CAST.3 AS BIGINT.*
