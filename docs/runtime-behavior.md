@@ -96,10 +96,10 @@ ORDER BY ticket_id DESC
 LIMIT 10;
 ```
 
-The sort columns must come from the table that the model reads or from the first
-table of a `LEFT JOIN`. If the view combines several tables with `UNION ALL`, the
-model sees up to 10 rows of each. Version 0.13.1 and earlier summarize every
-ticket.
+You can sort by columns of either table, as in
+`ORDER BY customers.revenue DESC LIMIT 10`. If the view combines several tables
+with `UNION ALL`, the model sees up to 10 rows of each. Version 0.13.1 and earlier
+summarize every ticket.
 
 A row also needs no call if the answer cannot change its result. This query calls
 the model only for tickets without a `manual_label`, although the view asks it
@@ -125,10 +125,11 @@ These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
   `GROUP BY`.
-- An `ORDER BY ... LIMIT` follows a `GROUP BY` that reads the answers, or a join
-  with the table that has the sort column, as in
-  `ORDER BY customers.revenue DESC LIMIT 10`. Join, group and limit the input
-  first and call the model on the result.
+- An `ORDER BY ... LIMIT` follows a `GROUP BY` that reads the answers or a
+  `FULL JOIN`, or one sort expression reads both tables of a join, as in
+  `ORDER BY customers.revenue * tickets.priority`. Join, group and limit the input
+  first and call the model on the result. Do the same if you join on a range such
+  as `BETWEEN` and sort by the other table.
 - A column of another table decides which answers of a view are needed, as in
   `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
   after the join instead.

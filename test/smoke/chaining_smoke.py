@@ -638,6 +638,46 @@ def run(duckdb_path):
                 [0],
                 1,
             ),
+            # The other table can have the sort key. A ticket can have several partners, or none.
+            ("SELECT id, answer FROM answers JOIN teams USING (team) ORDER BY country, id DESC LIMIT 2", [38, 34], 2),
+            (
+                "SELECT id, answer FROM answers LEFT JOIN teams USING (team) ORDER BY coalesce(country, 'AT'), id LIMIT 2",
+                [3, 7],
+                2,
+            ),
+            (
+                "SELECT id, answer FROM answers JOIN (FROM teams UNION ALL SELECT team, 'A' || country, zone FROM teams) "
+                "USING (team) ORDER BY country, id LIMIT 2 OFFSET 9",
+                [38, 0],
+                11,
+            ),
+            (
+                "SELECT id, answer FROM answers JOIN teams USING (team) JOIN zones USING (zone) ORDER BY name, id LIMIT 2",
+                [2, 6],
+                2,
+            ),
+            ("SELECT id, answer FROM answers, refs ORDER BY word, id LIMIT 3", [0, 1, 2], 3),
+            ("SELECT id, answer FROM everything JOIN teams USING (team) ORDER BY country, id LIMIT 2", [2, 6], 4),
+            (
+                "SELECT id, answer FROM (SELECT id, 2 AS team, 'old' AS answer FROM done UNION ALL SELECT id + 100, team, answer "
+                "FROM answers) JOIN teams USING (team) ORDER BY country DESC, id LIMIT 3",
+                [101, 105, 109],
+                3,
+            ),
+            ("SELECT v.id, answer FROM visits v JOIN answers a ON a.id = ticket ORDER BY v.id LIMIT 3", [0, 1, 2], 3),
+            (
+                "SELECT team AS id, answer FROM (SELECT team, ai_complete(string_agg(answer, ' ' ORDER BY id)) AS answer "
+                "FROM answers GROUP BY team) JOIN teams USING (team) ORDER BY country LIMIT 1",
+                [2],
+                31,
+            ),
+            # The model checks all 3 summaries with a team and the one of all tickets before the sort.
+            (
+                "SELECT team AS id, answer FROM (SELECT team, ai_agg(body, 'sum up') AS answer FROM tickets GROUP BY ROLLUP (team)) "
+                "JOIN teams USING (team) WHERE ai_complete('check ' || answer) <> '' ORDER BY country LIMIT 1",
+                [2],
+                7,
+            ),
             # The model checks the first rows in this order until 2 of them pass.
             (
                 f"SELECT id FROM tickets JOIN teams USING (team) WHERE {condition} ORDER BY id DESC LIMIT 2",
@@ -647,6 +687,11 @@ def run(duckdb_path):
             (
                 "SELECT id FROM answers LEFT JOIN teams USING (team) WHERE answer <> 'ok:x39' ORDER BY id DESC LIMIT 2",
                 [38, 37],
+                16,
+            ),
+            (
+                f"SELECT id FROM tickets JOIN teams USING (team) WHERE {condition} ORDER BY country, id LIMIT 2",
+                [2, 6],
                 16,
             ),
             ("SELECT id FROM everything WHERE answer <> 'ok:visit 29' ORDER BY id DESC LIMIT 2", [128, 127], 32),
@@ -664,6 +709,8 @@ def run(duckdb_path):
             # These need more rows. A FULL JOIN also returns the teams without a ticket.
             ("SELECT id, answer FROM answers FULL JOIN teams USING (team) ORDER BY id DESC LIMIT 2", [39, 38], 40),
             ("SELECT id FROM answers JOIN teams USING (team) ORDER BY answer DESC, id LIMIT 2", [9, 8], 30),
+            ("SELECT id, answer FROM answers JOIN teams USING (team) ORDER BY zone * 100 - id LIMIT 2", [37, 36], 30),
+            ("SELECT id, answer FROM answers JOIN refs ON id < ticket ORDER BY word, id LIMIT 2", [0, 0], 40),
             (
                 "SELECT count(*) AS id FROM (FROM answers JOIN teams USING (team) ORDER BY random() LIMIT 5) WHERE answer <> ''",
                 [5],
@@ -677,11 +724,12 @@ def run(duckdb_path):
         # DuckDB can write these plans as SQL and runs that here, also where it compresses the columns of a sort.
         latest = "(SELECT * FROM answers WHERE answer <> 'ok:x39' ORDER BY id)"
         for join in ("JOIN", "LEFT JOIN"):
-            rows = query(
-                f"{partners}SET debug_verify_statement = 'explain_sql_strict'; "
-                f"SELECT id FROM {latest} {join} teams USING (team) ORDER BY upper(body) DESC, id LIMIT 2;"
-            )
-            assert [row["id"] for row in rows] == [9, 8], (join, rows)
+            for order, ids in (("upper(body) DESC, id", [9, 8]), ("country DESC NULLS LAST, id", [1, 5])):
+                rows = query(
+                    f"{partners}SET debug_verify_statement = 'explain_sql_strict'; "
+                    f"SELECT id FROM {latest} {join} teams USING (team) ORDER BY {order} LIMIT 2;"
+                )
+                assert [row["id"] for row in rows] == ids, (join, order, rows)
         # A call or an answer that cannot change the result of a row costs nothing. The rows are the same as with a
         # macro that returns what the mock provider returns.
         labels = (
