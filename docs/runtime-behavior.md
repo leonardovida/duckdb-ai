@@ -92,9 +92,27 @@ share one call and one answer:
 - `CASE ai_classify(...) WHEN 'billing' THEN ... WHEN 'technical' THEN ... END`.
 - An aggregate that `HAVING` or `SELECT` repeats, such as `max(ai_score(...))`.
 
-Join conditions, `VALUES` lists and lambdas are the exceptions. There, each copy
-makes its own call, so compute the answer in a subquery first. Version 0.13.1
-and earlier make a call for every copy.
+`VALUES` lists and lambdas are the exceptions. There, each copy makes its own
+call, so compute the answer in a subquery first. Version 0.13.1 and earlier make
+a call for every copy.
+
+DuckDB checks a join condition for each pair of rows. A model call that reads
+only one of the 2 tables still runs once per row of that table. This query asks
+for 1 score per ticket and gives each ticket the highest level that it reaches:
+
+```sql
+SELECT ticket_id, level
+FROM tickets
+ASOF JOIN levels ON ai_score(body, 'needs an answer today') >= min_score;
+```
+
+Rows that the other conditions of the join rule out, such as
+`tickets.team = levels.team`, make no call. A call that reads both tables, such
+as `ai_filter(a.name || ' and ' || b.name, 'are the same company')`, runs for
+each pair that the other conditions leave. With a `LIMIT` or in a recursive
+query, a call can also run for each pair if that needs fewer calls. Version
+0.13.1 and earlier can call the model for each pair, so a ticket could match 2
+levels or none.
 
 To set a limit that no query can pass, use
 [`max_requests_per_query`](#limit-requests-per-query).
