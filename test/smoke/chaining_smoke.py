@@ -1095,6 +1095,92 @@ def run(duckdb_path):
                 )
             )
             assert rows == query(f"{shared}{select};".replace("MODEL(", "reply(")), (select, rows)
+        # MERGE INTO asks only for the rows of the action that reads the answer, also if the source makes the call. The table
+        # has notes for tickets 0 to 19 and for 5 that are gone. 4 of these tickets have a new body and 2 have no note.
+        merges = (
+            f"{tickets}CREATE MACRO reply(prompt) AS 'ok:' || prompt; "
+            "CREATE TABLE notes AS SELECT i AS id, CASE WHEN i % 5 = 0 THEN 'old' ELSE 'x' || i END AS body, "
+            "CASE WHEN i % 10 <> 3 THEN 'old note' END AS note FROM range(-5, 20) t(i); "
+            "CREATE TABLE repeated AS FROM notes UNION ALL FROM notes; "
+            "CREATE TABLE saved (id BIGINT PRIMARY KEY, body VARCHAR, note VARCHAR); INSERT INTO saved FROM notes; "
+            "CREATE VIEW new_notes AS SELECT *, MODEL(body) AS note FROM tickets; "
+        )
+        from_tickets = "MERGE INTO notes USING tickets t ON notes.id = t.id"
+        from_view = "MERGE INTO notes USING new_notes t ON notes.id = t.id"
+        gone = "WHEN NOT MATCHED BY SOURCE"
+        insert = "INSERT VALUES (t.id, t.body, MODEL(t.body))"
+        insert_note = "INSERT VALUES (t.id, t.body, t.note)"
+        merge_calls = (
+            (f"{from_tickets} WHEN NOT MATCHED THEN {insert}", 20),
+            (f"{from_tickets} WHEN MATCHED AND notes.note IS NULL THEN UPDATE SET note = MODEL(t.body)", 2),
+            (
+                f"{from_tickets} WHEN MATCHED AND notes.body <> t.body THEN UPDATE SET note = MODEL(t.body), body = t.body "
+                f"WHEN NOT MATCHED THEN {insert}",
+                24,
+            ),
+            (
+                f"{from_tickets} WHEN MATCHED AND notes.body = t.body THEN DO NOTHING "
+                "WHEN MATCHED THEN UPDATE SET note = MODEL(t.body)",
+                4,
+            ),
+            (
+                f"{from_tickets} {gone} THEN UPDATE SET note = MODEL('gone ' || notes.id) "
+                f"WHEN NOT MATCHED AND t.team = 1 THEN {insert} WHEN MATCHED THEN DELETE",
+                10,
+            ),
+            (f"{from_tickets} WHEN MATCHED THEN DELETE WHEN NOT MATCHED AND MODEL(t.body) LIKE '%9' THEN {insert}", 40),
+            (f"{from_view} WHEN NOT MATCHED THEN {insert_note}", 20),
+            (f"{from_view} WHEN NOT MATCHED AND t.team = 1 THEN {insert_note}", 5),
+            (f"{from_view} WHEN MATCHED THEN UPDATE SET note = t.note", 20),
+            (f"{from_view} WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN {insert_note}", 20),
+            (f"{from_view} {gone} THEN DELETE WHEN NOT MATCHED THEN {insert_note}", 20),
+            (f"{from_view} {gone} THEN DELETE WHEN MATCHED THEN DELETE", 0),
+            (
+                f"WITH new AS (FROM new_notes) {from_view.replace('new_notes', 'new')} WHEN NOT MATCHED THEN {insert_note}",
+                20,
+            ),
+            # A ticket can have several partners.
+            (f"{from_view.replace('notes.id =', 'notes.id + 1 >=')} WHEN NOT MATCHED THEN {insert_note}", 19),
+            (
+                "MERGE INTO repeated USING new_notes t ON repeated.id = t.id "
+                f"WHEN MATCHED THEN DELETE WHEN NOT MATCHED THEN {insert_note}",
+                20,
+            ),
+            # A row that is in the target only has no answer, although its prompt would not be NULL.
+            (
+                "MERGE INTO notes USING (SELECT *, MODEL('a joke') AS note FROM tickets) t ON notes.id = t.id "
+                f"{gone} AND notes.id < -3 THEN DELETE {gone} THEN UPDATE SET note = 'gone' "
+                f"WHEN NOT MATCHED THEN {insert_note}",
+                20,
+            ),
+        )
+        check_calls(merges, [(f"BEGIN; {merge} RETURNING merge_action, *; ROLLBACK", n) for merge, n in merge_calls])
+        # DuckDB plans an INSERT with ON CONFLICT as a MERGE INTO.
+        from_answers = "INSERT INTO saved SELECT id, body, MODEL(body) FROM tickets"
+        conflict_calls = (
+            (f"{from_answers} ON CONFLICT DO NOTHING", 20),
+            ("INSERT OR IGNORE INTO saved SELECT id, body, note FROM new_notes WHERE team = 1", 5),
+            (f"{from_answers} ON CONFLICT DO UPDATE SET body = excluded.body", 20),
+            (f"{from_answers} ON CONFLICT DO UPDATE SET note = excluded.note", 40),
+        )
+        check_calls(merges, [(f"BEGIN; {insert} RETURNING *; ROLLBACK", n) for insert, n in conflict_calls])
+        joins = (
+            (
+                "SELECT t.id, CASE WHEN n.id IS NULL THEN t.note ELSE n.note END AS note "
+                "FROM new_notes t LEFT JOIN notes n ON n.id = t.id",
+                20,
+            ),
+            (
+                "SELECT t.id, CASE WHEN n.rowid IS NULL THEN t.note ELSE n.note END AS note "
+                "FROM new_notes t FULL JOIN repeated n ON n.id BETWEEN t.id AND t.id + 1 AND n.note IS NOT NULL",
+                20,
+            ),
+        )
+        check_calls(merges, joins)
+        for merge in (merge_calls[2][0], merge_calls[6][0], merge_calls[9][0]):
+            statements = f"{merges}SET debug_verify_statement = 'explain_sql_strict'; {merge}; FROM notes ORDER BY ALL;"
+            rows = query(statements.replace("MODEL(", "ai_complete("))
+            assert rows == query(statements.replace("MODEL(", "reply(")), (merge, rows)
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
@@ -1218,7 +1304,7 @@ def run(duckdb_path):
         thread.join()
     print(
         "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, conditions on other tables, "
-        "join conditions, unread answers, WITH tables, subquery fields, copies, cookbook reruns"
+        "join conditions, unread answers, WITH tables, MERGE INTO, subquery fields, copies, cookbook reruns"
     )
 
 

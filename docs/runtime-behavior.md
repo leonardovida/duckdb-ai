@@ -148,6 +148,32 @@ and `OR`, and for aggregates such as
 0.13.1 and earlier skip these rows only if the model function itself is inside
 the `CASE` or `coalesce()`.
 
+`INSERT OR IGNORE`, `INSERT ... ON CONFLICT DO NOTHING` and `MERGE INTO` need an
+answer only for the rows that they write. If `ticket_labels` has a primary key,
+this statement calls the model only for new tickets each time it runs:
+
+```sql
+INSERT INTO ticket_labels (ticket_id, label)
+SELECT ticket_id, ai_classify(body, ['billing', 'technical'])
+FROM tickets
+ON CONFLICT DO NOTHING;
+```
+
+A model function in an action of `MERGE INTO` runs for the rows of that action.
+This statement also asks again about tickets whose text has changed:
+
+```sql
+MERGE INTO ticket_labels AS l
+USING tickets AS t ON l.ticket_id = t.ticket_id
+WHEN MATCHED AND l.body <> t.body THEN
+    UPDATE SET body = t.body, label = ai_classify(t.body, ['billing', 'technical'])
+WHEN NOT MATCHED THEN
+    INSERT (ticket_id, body, label)
+    VALUES (t.ticket_id, t.body, ai_classify(t.body, ['billing', 'technical']));
+```
+
+Version 0.13.1 and earlier call the model for every ticket in both statements.
+
 These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
@@ -159,7 +185,9 @@ These queries need more calls than they return rows:
   as `BETWEEN` and sort by the other table.
 - A column of another table decides which answers of a view are needed, as in
   `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
-  after the join instead.
+  after the join instead. The same goes for a `MERGE INTO` whose source calls the
+  model if `WHEN MATCHED` uses the answer for some of the rows. Call the model in
+  the actions instead.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
 - Two parts of a query read the same answer of a `WITH` table. The model then sees
   all rows of that table. If only one part reads the answer, it sees the rows that
