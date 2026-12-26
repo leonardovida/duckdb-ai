@@ -93,7 +93,11 @@ def run(duckdb_path):
                 },
             )
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    class Server(ThreadingHTTPServer):
+        # Windows refuses a connection if this many are already waiting. The default is 5.
+        request_queue_size = 128
+
+    server = Server(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     base = f"http://127.0.0.1:{server.server_port}"
@@ -1020,6 +1024,77 @@ def run(duckdb_path):
             profile = None if view == "last_teams" else "ok:IT"
             assert rows == [{"id": 3, "profile": None}, {"id": 4, "profile": profile}], (view, rows)
         assert "ai_complete" not in json.dumps(query(f"{lookups}EXPLAIN (FORMAT JSON) {select};")), select
+        # A table of a WITH clause can be read more than once. The part of the query that reads an answer makes the call,
+        # so the model sees only the rows that this part needs.
+        shared = (
+            f"{tickets}CREATE MACRO reply(prompt) AS 'ok:' || prompt; "
+            "CREATE TABLE last_notes (id BIGINT, note VARCHAR); "
+            "CREATE VIEW latest AS WITH notes AS (SELECT *, MODEL(body) AS note FROM tickets) "
+            "SELECT id, team, note FROM notes WHERE id IN (SELECT max(id) FROM notes GROUP BY team); "
+        )
+        notes = "WITH notes AS (SELECT *, MODEL(body) AS note, MODEL('b' || body) AS other FROM tickets)"
+        chain = f"{notes}, sums AS (SELECT *, MODEL('c' || note) AS sum FROM notes)"
+        last = "id = (SELECT max(id) FROM {0} n WHERE n.team = {0}.team)"
+        shared_calls = (
+            (f"{notes} SELECT id, note FROM notes WHERE {last.format('notes')}", 4),
+            (f"{notes} SELECT id, note FROM notes WHERE id IN (SELECT max(id) FROM notes GROUP BY team)", 4),
+            ("SELECT note FROM latest WHERE team <> 2", 3),
+            (f"{notes} SELECT id, note, (SELECT count(*) FROM notes) AS rows FROM notes ORDER BY id DESC LIMIT 3", 3),
+            (
+                f"{notes}, totals AS (SELECT team, count(*) AS rows FROM notes GROUP BY team) "
+                "SELECT id, note, rows FROM notes JOIN totals USING (team) WHERE id % 10 = 0",
+                4,
+            ),
+            (f"{notes} SELECT a.id, a.note FROM notes a JOIN notes b ON b.id = 9 * a.id AND b.team = 2", 1),
+            (f"{notes} SELECT count(*) AS n FROM notes WHERE id > (SELECT min(id) FROM notes)", 0),
+            # Two parts read different answers.
+            (f"{notes} SELECT id, note FROM notes WHERE id < 3 UNION ALL SELECT id, other FROM notes WHERE id > 34", 8),
+            # DuckDB knows that there is no ticket 50, so only one part is left.
+            (
+                f"{notes} (SELECT id, note FROM notes ORDER BY id DESC LIMIT 3) "
+                "UNION ALL SELECT id, note FROM notes WHERE id > 50",
+                3,
+            ),
+            # Calls that build on each other.
+            (f"{chain} SELECT id, note, sum FROM sums WHERE {last.format('sums')}", 8),
+            (f"{chain} SELECT id, sum FROM sums WHERE id < 3 UNION ALL SELECT id, other FROM notes WHERE id > 34", 11),
+            # Two parts need the same answer, so the table still has it for all rows.
+            (f"{notes} SELECT a.note, b.note AS next FROM notes a JOIN notes b ON b.id = a.id + 1 WHERE a.id < 3", 40),
+            (
+                f"{chain} SELECT id, sum FROM sums WHERE id < 3 "
+                "UNION ALL (SELECT id, note FROM notes ORDER BY id DESC LIMIT 5)",
+                43,
+            ),
+            (f"{notes.replace(' AS (', ' AS MATERIALIZED (')} SELECT note FROM notes WHERE {last.format('notes')}", 40),
+            # The rows of the table depend on the answer.
+            (
+                "WITH notes AS (SELECT *, MODEL('b' || body) AS other FROM tickets WHERE MODEL(body) LIKE '%3') "
+                f"SELECT id, other FROM notes WHERE {last.format('notes')}",
+                42,
+            ),
+            # Each step of a recursive query reads the table again, but the model does not.
+            (
+                "WITH RECURSIVE notes AS (SELECT *, MODEL(body) AS note FROM tickets), steps AS (SELECT id, note FROM notes "
+                "WHERE id = 1 UNION ALL SELECT n.id, n.note FROM steps JOIN notes n ON n.id = 2 * steps.id) FROM steps",
+                40,
+            ),
+            # Both parts see the same random numbers.
+            (
+                "WITH notes AS (SELECT id, random() AS number, MODEL(body) AS note FROM tickets) SELECT a.id, a.note "
+                "FROM notes a JOIN notes b USING (id) WHERE a.number = b.number AND id < 3",
+                3,
+            ),
+            (f"INSERT INTO last_notes {notes} SELECT id, other FROM notes WHERE {last.format('notes')} RETURNING *", 4),
+        )
+        check_calls(shared, shared_calls)
+        shared = shared.replace("MODEL(", "ai_complete(")
+        for select in (shared_calls[0][0], shared_calls[3][0], shared_calls[7][0], shared_calls[10][0]):
+            rows = query(
+                f"{shared}SET debug_verify_statement = 'explain_sql_strict'; {select};".replace(
+                    "MODEL(", "ai_complete("
+                )
+            )
+            assert rows == query(f"{shared}{select};".replace("MODEL(", "reply(")), (select, rows)
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
@@ -1143,7 +1218,7 @@ def run(duckdb_path):
         thread.join()
     print(
         "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, conditions on other tables, "
-        "join conditions, unread answers, subquery fields, copies, cookbook reruns"
+        "join conditions, unread answers, WITH tables, subquery fields, copies, cookbook reruns"
     )
 
 
