@@ -1004,6 +1004,14 @@ def run(duckdb_path):
         calls.clear()
         query(f"{partners}{summary};")
         assert len(calls) == 4, calls
+        # A random number around the answer is a new one for each row of the outer query.
+        rows = query(
+            f"{partners}CREATE VIEW tags AS SELECT team, "
+            "list_transform([ai_complete(country)], lambda answer: answer || random())[1] AS tag FROM teams; "
+            "SELECT count(DISTINCT tag) = count(*) AS all_differ "
+            "FROM tickets t, LATERAL (SELECT tag FROM tags WHERE tags.team = t.team);"
+        )
+        assert rows == [{"all_differ": True}], rows
         # DuckDB can write the plan as SQL, and does not show what is inside of the secure view.
         lookups = lookups.replace("MODEL(", "ai_complete(")
         for view in ("profiles", "last_teams", "final", "secret"):

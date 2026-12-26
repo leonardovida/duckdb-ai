@@ -1505,12 +1505,22 @@ private:
 			return false;
 		}
 		bool is_random = false;
-		bool has_volatile_input = false;
-		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
-			has_volatile_input = has_volatile_input || child.IsVolatile();
-			is_random = is_random || IsRandom(child);
-		});
-		return is_random || (!has_volatile_input && !IsModelCall(expression));
+		bool has_volatile_part = false;
+		auto check_part = [&](const Expression &part) {
+			has_volatile_part = has_volatile_part || part.IsVolatile();
+			is_random = is_random || IsRandom(part);
+		};
+		ExpressionIterator::EnumerateChildren(expression, check_part);
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+			auto &call = expression.Cast<BoundFunctionExpression>();
+			auto lambda = GetLambda(call);
+			if (lambda) {
+				check_part(*lambda);
+			} else if (call.Function().GetStability() == FunctionStability::VOLATILE) {
+				return is_random || !IsModelFunction(call.Function());
+			}
+		}
+		return is_random || (!has_volatile_part && !IsModelCall(expression));
 	}
 
 	Binder &binder;
