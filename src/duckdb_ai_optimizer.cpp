@@ -1411,8 +1411,8 @@ private:
 			}
 			auto &expression = condition.GetJoinExpression();
 			is_first = is_first && !CallsModel(expression);
-			// DuckDB checks the comparisons first, so they can rule out the text that another condition fails on.
-			if (is_first && !expression.IsVolatile() && !(calls_in_comparison && CanFailOnText(expression))) {
+			// DuckDB checks the comparisons first, so they can rule out the values that another condition fails on.
+			if (is_first && !expression.IsVolatile() && !(calls_in_comparison && CanFail(expression))) {
 				first_conditions.push_back(condition.Copy());
 			}
 		}
@@ -1466,6 +1466,12 @@ private:
 			bool costs_more = PlanCallsModel(other) && (first_block > 0 || other_count > row_count);
 			if (skips_rows &&
 			    (costs_more || HasOperator(other, [](const LogicalOperator &op) { return CanFail(op); }))) {
+				can_find_partners = false;
+			}
+			// It computes no keys of the first table if the second one is empty.
+			if (std::any_of(first_conditions.begin(), first_conditions.end(), [](const JoinCondition &condition) {
+				    return condition.IsComparison() && CanFail(condition.GetLHS());
+			    })) {
 				can_find_partners = false;
 			}
 		}
@@ -1562,7 +1568,7 @@ private:
 			return false;
 		}
 		bool can_fail = expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
-		                CanFailOnText(expression.Cast<BoundFunctionExpression>());
+		                CanFail(expression.Cast<BoundFunctionExpression>());
 		ExpressionIterator::EnumerateChildren(
 		    expression, [&](const Expression &child) { can_fail = can_fail || CanFailOnAnswer(child); });
 		return can_fail;
@@ -1627,7 +1633,7 @@ private:
 			}
 			if (!ReadsOnly(condition, 1 - side)) {
 				pair_conditions.push_back(condition);
-			} else if (CanFailOnText(condition.GetJoinExpression())) {
+			} else if (CanFail(condition.GetJoinExpression())) {
 				// The join may not check it for all of these rows.
 				input.has_exact_partners = false;
 			} else {
@@ -1788,8 +1794,7 @@ private:
 		}
 		for (auto &condition : first_conditions) {
 			// The join may not check a condition such as code::INTEGER > 3 for all of these rows.
-			if (ReadsOnly(condition, side) &&
-			    (input.has_exact_partners || !CanFailOnText(condition.GetJoinExpression()))) {
+			if (ReadsOnly(condition, side) && (input.has_exact_partners || !CanFail(condition.GetJoinExpression()))) {
 				checks.push_back(condition.GetJoinExpression().Copy());
 			}
 		}

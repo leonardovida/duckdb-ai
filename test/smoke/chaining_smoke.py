@@ -392,10 +392,22 @@ def run(duckdb_path):
                 0,
                 0,
             ),
-            # DuckDB checks this cast only for rows with the same id.
+            (
+                "SELECT n.id FROM notes n LEFT JOIN (FROM rules WHERE word = 'none') r "
+                "ON r.team = n.code::INTEGER AND contains(ai_complete(word), n.code)",
+                5000,
+                0,
+            ),
+            # DuckDB checks these casts only for rows with the same id.
             (
                 "SELECT t.id FROM tickets t FULL JOIN pages p "
                 "ON p.id = t.id AND page::INTEGER > 3 AND ai_complete(t.body) <> ''",
+                41,
+                1,
+            ),
+            (
+                "SELECT t.id FROM tickets t FULL JOIN pages p "
+                "ON p.id = t.id AND (p.id * 2)::TINYINT > 3 AND ai_complete(t.body) <> ''",
                 41,
                 1,
             ),
