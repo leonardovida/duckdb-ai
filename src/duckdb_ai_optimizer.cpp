@@ -2764,7 +2764,7 @@ reference_set_t<const Expression> GetFilteredParts(const Expression &aggregate) 
 class NeededParts {
 public:
 	//! Returns whether to skip the parts of the expression.
-	using Visitor = std::function<bool(const Expression &expression, const Place &place)>;
+	using Visitor = std::function<bool(NeededParts &parts, const Expression &expression, const Place &place)>;
 
 	NeededParts(const column_binding_set_t &model_columns_p, Visitor visitor_p)
 	    : model_columns(model_columns_p), visitor(std::move(visitor_p)) {
@@ -2797,7 +2797,7 @@ public:
 		}
 		for (auto &column : FindOutput(operators)) {
 			if (model_columns.count(column)) {
-				visitor(BoundColumnRefExpression(LogicalType::ANY, column), place);
+				visitor(*this, BoundColumnRefExpression(LogicalType::ANY, column), place);
 			}
 		}
 	}
@@ -2825,7 +2825,7 @@ private:
 	}
 
 	void Visit(const Expression &expression, bool is_condition) {
-		if (visitor(expression, place)) {
+		if (visitor(*this, expression, place)) {
 			return;
 		}
 		auto step_count = place.size();
@@ -3080,7 +3080,7 @@ private:
 	void FindCalls() {
 		calls.clear();
 		answers.clear();
-		NeededParts parts(model_columns, [&](const Expression &expression, const Place &place) {
+		NeededParts walk(model_columns, [&](NeededParts &parts, const Expression &expression, const Place &place) {
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				auto &column = expression.Cast<BoundColumnRefExpression>().Binding();
 				if (model_columns.count(column)) {
@@ -3099,8 +3099,8 @@ private:
 			calls.push_back({expression, parts.ConditionIndex(), {place}});
 			return true;
 		});
-		parts.Visit(operators);
-		parts.VisitOutput(operators);
+		walk.Visit(operators);
+		walk.VisitOutput(operators);
 	}
 
 	optional_ptr<Call> FindCopy(const Expression &expression) {
@@ -3409,7 +3409,7 @@ private:
 		read_columns.clear();
 		vector<Answer> new_answers;
 		column_binding_map_t<idx_t> positions;
-		NeededParts parts(model_columns, [&](const Expression &expression, const Place &place) {
+		NeededParts parts(model_columns, [&](NeededParts &, const Expression &expression, const Place &place) {
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 				auto &column = expression.Cast<BoundColumnRefExpression>().Binding();
 				read_columns.insert(column);
@@ -3571,7 +3571,7 @@ private:
 	//! all.
 	bool AddReader(LogicalOperator &reader, const ColumnBinding &column, unique_ptr<Expression> &condition) const {
 		vector<Place> places;
-		NeededParts parts(model_columns, [&](const Expression &expression, const Place &place) {
+		NeededParts parts(model_columns, [&](NeededParts &, const Expression &expression, const Place &place) {
 			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
 			    expression.Cast<BoundColumnRefExpression>().Binding() == column) {
 				places.push_back(place);
