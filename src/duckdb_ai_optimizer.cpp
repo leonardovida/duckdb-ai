@@ -1152,6 +1152,493 @@ bool CallsModel(const JoinCondition &condition) {
 	                                : CallsModel(condition.GetJoinExpression());
 }
 
+struct Column {
+	ColumnBinding binding;
+	LogicalType type;
+};
+
+vector<Column> GetColumns(LogicalOperator &op) {
+	op.ResolveOperatorTypes();
+	auto bindings = op.GetColumnBindings();
+	vector<Column> columns;
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		columns.push_back({bindings[i], op.types[i]});
+	}
+	return columns;
+}
+
+//! A first table with more rows than this is not kept to save a few calls for a much smaller second one.
+constexpr idx_t MOST_SHARED_ROWS = 1000000;
+
+//! Reads the first columns of a common table expression. Adds the places where the new operator has them.
+unique_ptr<LogicalOperator> ReadTable(Binder &binder, TableIndex cte_index, const vector<Column> &columns,
+                                      idx_t column_count, idx_t cardinality, ColumnPlaces &places) {
+	auto table_index = binder.GenerateTableIndex();
+	vector<LogicalType> types;
+	vector<Identifier> names;
+	for (idx_t i = 0; i < column_count; i++) {
+		places[columns[i].binding] = ColumnBinding(table_index, ProjectionIndex(i));
+		types.push_back(columns[i].type);
+		names.emplace_back("column" + std::to_string(i));
+	}
+	auto reference = make_uniq<LogicalCTERef>(table_index, cte_index, std::move(types), std::move(names));
+	reference->SetEstimatedCardinality(cardinality);
+	return std::move(reference);
+}
+
+//! Returns whether a join returns the rows of a table that have no partner in the other one.
+bool KeepsRows(JoinType join_type, idx_t side) {
+	switch (join_type) {
+	case JoinType::ANTI:
+	case JoinType::LEFT:
+	case JoinType::MARK:
+	case JoinType::SINGLE:
+		return side == 0;
+	case JoinType::RIGHT:
+	case JoinType::RIGHT_ANTI:
+		return side == 1;
+	default:
+		return join_type == JoinType::OUTER;
+	}
+}
+
+bool IsEquality(const JoinCondition &condition) {
+	return condition.IsComparison() && (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL ||
+	                                    condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+}
+
+//! Returns whether a table has too many rows to keep it for the sake of a much smaller one.
+bool IsMuchLarger(idx_t row_count, idx_t other_count) {
+	return row_count > MOST_SHARED_ROWS && row_count / 100 > other_count;
+}
+
+//! Returns whether the first table of a join can be read before the second one. DuckDB keeps the second one in memory
+//! anyway, but it reads the first one while it joins. It skips rows of the first one if a LIMIT has enough rows, if the
+//! second one is empty or if their key is not in it. These rows must not need more calls, and they must not fail.
+bool CanReadAhead(ClientContext &context, LogicalOperator &join, idx_t first_block) {
+	auto &rows = *join.children[0];
+	if (first_block == 0 && KeepsRows(join.Cast<LogicalJoin>().join_type, 0)) {
+		return true;
+	}
+	bool costs_more = PlanCallsModel(rows) && (first_block > 0 || rows.EstimateCardinality(context) >
+	                                                                  join.children[1]->EstimateCardinality(context));
+	return !costs_more && !HasOperator(rows, [](const LogicalOperator &op) { return CanFail(op); });
+}
+
+//! Adds the parts of an AND as conditions of their own.
+void SplitConditions(unique_ptr<Expression> expression, vector<JoinCondition> &conditions) {
+	if (expression->GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+		conditions.emplace_back(std::move(expression));
+		return;
+	}
+	for (auto &part : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
+		SplitConditions(std::move(part), conditions);
+	}
+}
+
+unique_ptr<LogicalJoin> JoinRows(ClientContext &context, JoinType type, unique_ptr<LogicalOperator> rows,
+                                 unique_ptr<LogicalOperator> partners, vector<JoinCondition> conditions) {
+	unique_ptr<LogicalJoin> join;
+	if (std::any_of(conditions.begin(), conditions.end(),
+	                [](const JoinCondition &condition) { return condition.IsComparison(); })) {
+		auto comparison_join = make_uniq<LogicalComparisonJoin>(type);
+		comparison_join->conditions = std::move(conditions);
+		join = std::move(comparison_join);
+	} else {
+		auto any_join = make_uniq<LogicalAnyJoin>(type);
+		any_join->condition = JoinCondition::CreateExpression(std::move(conditions));
+		join = std::move(any_join);
+	}
+	join->SetEstimatedCardinality(rows->EstimateCardinality(context));
+	join->children.push_back(std::move(rows));
+	join->children.push_back(std::move(partners));
+	return join;
+}
+
+//! Leaves out the rows that a join drops before the model sees them. DuckDB reads each table on its own first, so
+//! FROM orders JOIN customers USING (customer_id) WHERE country = 'IT' AND ai_filter(note, '...') would pay for the
+//! orders of all countries. A new join below the model call compares the rows with the other table, which is read once.
+class DroppedRows {
+public:
+	DroppedRows(ClientContext &context_p, Binder &binder_p, unique_ptr<LogicalOperator> &root_p,
+	            unique_ptr<LogicalOperator> &plan_p, reference_set_t<LogicalOperator> &callers_p,
+	            reference_set_t<LogicalOperator> &new_joins_p, bool drops_marked_rows_p, idx_t first_block_p)
+	    : context(context_p), binder(binder_p), root(root_p), plan(plan_p),
+	      join_type(plan_p->Cast<LogicalJoin>().join_type), callers(callers_p), new_joins(new_joins_p),
+	      drops_marked_rows(drops_marked_rows_p), first_block(first_block_p) {
+	}
+
+	//! Returns whether the join is now below a common table expression with one of its tables.
+	bool Apply() {
+		vector<idx_t> sides {0, 1};
+		if (plan->children[1]->EstimateCardinality(context) > plan->children[0]->EstimateCardinality(context)) {
+			std::swap(sides[0], sides[1]);
+		}
+		for (auto side : sides) {
+			if (FindPlaces(side)) {
+				AddJoins(side);
+				return true;
+			}
+		}
+		return false;
+	}
+
+private:
+	//! A part of the plan whose rows can be left out, and the conditions with its columns on the left.
+	struct Place {
+		reference<unique_ptr<LogicalOperator>> rows;
+		vector<JoinCondition> conditions;
+	};
+
+	//! Finds the places below one of the tables where a new join saves calls.
+	bool FindPlaces(idx_t side) {
+		auto &rows = plan->children[side];
+		auto &other = *plan->children[1 - side];
+		if (!callers.count(*rows) || !FindNewType(side) ||
+		    IsMuchLarger(other.EstimateCardinality(context), rows->EstimateCardinality(context)) ||
+		    (side == 1 && !CanReadAhead(context, *plan, first_block))) {
+			return false;
+		}
+		other_columns = GetColumns(other);
+		other_bindings.clear();
+		for (auto &column : other_columns) {
+			other_bindings.insert(column.binding);
+		}
+		FindPlaces(rows, GetConditions(side), false);
+		return !places.empty();
+	}
+
+	//! Finds the type of a join that leaves out rows of this table without a change of the result.
+	bool FindNewType(idx_t side) {
+		if (!KeepsRows(join_type, side)) {
+			// A NULL in the subquery of NOT IN changes the result, so a mark must tell these rows apart.
+			new_type = join_type == JoinType::MARK ? JoinType::MARK : JoinType::SEMI;
+			return true;
+		}
+		// The rows with a partner are not needed.
+		new_type = JoinType::ANTI;
+		return join_type == JoinType::ANTI || join_type == JoinType::RIGHT_ANTI ||
+		       (join_type == JoinType::MARK && drops_marked_rows);
+	}
+
+	//! Returns the conditions of the join that can be checked early, with the columns of this table on the left.
+	vector<JoinCondition> GetConditions(idx_t side) {
+		vector<JoinCondition> conditions;
+		if (plan->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			SplitConditions(plan->Cast<LogicalAnyJoin>().condition->Copy(), conditions);
+		} else {
+			for (auto &condition : plan->Cast<LogicalComparisonJoin>().conditions) {
+				if (!condition.IsComparison()) {
+					SplitConditions(condition.GetJoinExpression().Copy(), conditions);
+					continue;
+				}
+				conditions.push_back(condition.Copy());
+				if (side == 1) {
+					conditions.back().Swap();
+				}
+			}
+		}
+		return KeepConditions(std::move(conditions), [&](JoinCondition &condition) {
+			if (!condition.IsComparison()) {
+				auto &expression = condition.GetJoinExpression();
+				return new_type != JoinType::MARK && !expression.IsVolatile() && !CanFail(expression);
+			}
+			// DuckDB computes no keys of the first table if the second one is empty.
+			return !condition.GetLHS().IsVolatile() && !condition.GetRHS().IsVolatile() &&
+			       !(side == 1 && CanFail(condition.GetRHS()));
+		});
+	}
+
+	//! Leaves out some conditions. A row without a partner under the others can still be left out, but a row with a
+	//! partner cannot.
+	vector<JoinCondition> KeepConditions(vector<JoinCondition> conditions,
+	                                     const std::function<bool(JoinCondition &)> &check) const {
+		vector<JoinCondition> kept;
+		for (auto &condition : conditions) {
+			if (check(condition)) {
+				kept.push_back(std::move(condition));
+			} else if (new_type == JoinType::ANTI) {
+				return vector<JoinCondition>();
+			}
+		}
+		if (std::none_of(kept.begin(), kept.end(),
+		                 [&](const JoinCondition &condition) { return ReadsRows(condition); })) {
+			return vector<JoinCondition>();
+		}
+		return kept;
+	}
+
+	//! Returns whether the condition reads more than the other table.
+	bool ReadsRows(const JoinCondition &condition) const {
+		if (condition.IsComparison()) {
+			return true;
+		}
+		bool reads_rows = false;
+		VisitColumns(condition.GetJoinExpression(), [&](const BoundColumnRefExpression &column) {
+			reads_rows = reads_rows || !other_bindings.count(column.Binding());
+		});
+		return reads_rows;
+	}
+
+	//! Finds the lowest places where these conditions can leave out rows before a model call. Returns whether all rows
+	//! of the operator pass such a place with all of the conditions.
+	bool FindPlaces(unique_ptr<LogicalOperator> &rows, vector<JoinCondition> conditions, bool is_called) {
+		if (conditions.empty()) {
+			return false;
+		}
+		idx_t count = 0;
+		auto inputs = callers.count(*rows) ? GetInputs(*rows) : vector<idx_t>();
+		for (auto index : inputs) {
+			auto input_conditions = MoveConditions(*rows, index, conditions);
+			bool has_all_conditions = input_conditions.size() == conditions.size();
+			if (FindPlaces(rows->children[index], std::move(input_conditions), CallsModel(*rows)) &&
+			    has_all_conditions) {
+				count++;
+			}
+		}
+		if (count > 0 && (rows->type != LogicalOperatorType::LOGICAL_UNION || count == inputs.size())) {
+			return true;
+		}
+		if (is_called) {
+			places.push_back({rows, std::move(conditions)});
+		}
+		return is_called;
+	}
+
+	//! Returns the inputs of an operator whose rows can be left out before the operator reads them.
+	static vector<idx_t> GetInputs(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+			if (op.Cast<LogicalAggregate>().groups.empty()) {
+				return {};
+			}
+			return {0};
+		case LogicalOperatorType::LOGICAL_DISTINCT:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_UNNEST:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			return {0};
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+			return {1};
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+			return {0, 1};
+		case LogicalOperatorType::LOGICAL_UNION: {
+			vector<idx_t> inputs;
+			for (idx_t i = 0; i < op.children.size(); i++) {
+				inputs.push_back(i);
+			}
+			return inputs;
+		}
+		case LogicalOperatorType::LOGICAL_ANY_JOIN:
+		case LogicalOperatorType::LOGICAL_ASOF_JOIN:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+			break;
+		default:
+			return {};
+		}
+		// An ASOF join picks the closest row of the second table.
+		bool is_asof = op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN;
+		switch (op.Cast<LogicalJoin>().join_type) {
+		case JoinType::INNER:
+			return is_asof ? vector<idx_t> {0} : vector<idx_t> {0, 1};
+		case JoinType::ANTI:
+		case JoinType::LEFT:
+		case JoinType::MARK:
+		case JoinType::SEMI:
+		case JoinType::SINGLE:
+			return {0};
+		case JoinType::RIGHT:
+		case JoinType::RIGHT_ANTI:
+		case JoinType::RIGHT_SEMI:
+			return is_asof ? vector<idx_t>() : vector<idx_t> {1};
+		default:
+			return {};
+		}
+	}
+
+	//! Returns the conditions with the columns of an input instead of those of the operator.
+	vector<JoinCondition> MoveConditions(LogicalOperator &op, idx_t input, const vector<JoinCondition> &conditions) {
+		vector<JoinCondition> copies;
+		for (auto &condition : conditions) {
+			copies.push_back(condition.Copy());
+		}
+		bool drops_rows = CanDropRows(op);
+		return KeepConditions(std::move(copies), [&](JoinCondition &condition) {
+			auto &expression =
+			    condition.IsComparison() ? condition.LeftReference() : condition.JoinExpressionReference();
+			// The operator can leave out the rows that the condition fails on.
+			bool can_move = !drops_rows || !CanFail(*expression);
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &child) {
+				    if (!can_move || other_bindings.count(column.Binding())) {
+					    return;
+				    }
+				    auto input_column = GetInputColumn(op, input, column);
+				    can_move = input_column != nullptr;
+				    if (can_move) {
+					    child = std::move(input_column);
+				    }
+			    });
+			return can_move;
+		});
+	}
+
+	static bool CanDropRows(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		case LogicalOperatorType::LOGICAL_DISTINCT:
+		case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		case LogicalOperatorType::LOGICAL_ORDER_BY:
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_UNION:
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			return false;
+		case LogicalOperatorType::LOGICAL_FILTER:
+			return !op.expressions.empty();
+		default:
+			return true;
+		}
+	}
+
+	//! Returns what a column of the operator is in its input, or nullptr if the operator needs the rows of the input
+	//! that have another value in it.
+	static unique_ptr<Expression> GetInputColumn(LogicalOperator &op, idx_t input,
+	                                             const BoundColumnRefExpression &column) {
+		auto binding = column.Binding();
+		auto index = binding.column_index.GetIndex();
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+			return CopyIfStable(*op.expressions[index]);
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+			auto &aggregate = op.Cast<LogicalAggregate>();
+			if (binding.table_index != aggregate.group_index || aggregate.grouping_sets.size() > 1) {
+				return nullptr;
+			}
+			return CopyIfStable(*aggregate.groups[index]);
+		}
+		case LogicalOperatorType::LOGICAL_UNION:
+			return make_uniq<BoundColumnRefExpression>(column.GetReturnType(),
+			                                           op.children[input]->GetColumnBindings()[index]);
+		case LogicalOperatorType::LOGICAL_DISTINCT:
+			if (!HasColumn(op.Cast<LogicalDistinct>().distinct_targets, binding)) {
+				return nullptr;
+			}
+			break;
+		case LogicalOperatorType::LOGICAL_WINDOW:
+			if (!std::all_of(op.expressions.begin(), op.expressions.end(), [&](const unique_ptr<Expression> &window) {
+				    return HasColumn(window->Cast<BoundWindowExpression>().Partitions(), binding);
+			    })) {
+				return nullptr;
+			}
+			break;
+		default:
+			break;
+		}
+		auto bindings = op.children[input]->GetColumnBindings();
+		bool is_input = std::find(bindings.begin(), bindings.end(), binding) != bindings.end();
+		return is_input ? column.Copy() : nullptr;
+	}
+
+	static unique_ptr<Expression> CopyIfStable(const Expression &expression) {
+		return expression.IsVolatile() ? nullptr : expression.Copy();
+	}
+
+	static bool HasColumn(const vector<unique_ptr<Expression>> &expressions, const ColumnBinding &binding) {
+		return std::any_of(expressions.begin(), expressions.end(), [&](const unique_ptr<Expression> &expression) {
+			return expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			       expression->Cast<BoundColumnRefExpression>().Binding() == binding;
+		});
+	}
+
+	//! Lets the join and the new joins read the other table from a common table expression.
+	void AddJoins(idx_t side) {
+		auto &other = plan->children[1 - side];
+		other_count = other->EstimateCardinality(context);
+		table_index = binder.GenerateTableIndex();
+		auto table = std::move(other);
+		ColumnPlaces new_columns;
+		other = ReadTable(binder, table_index, other_columns, other_columns.size(), other_count, new_columns);
+		CorrelatedColumnBindingReplacer replacer;
+		for (auto &column : new_columns) {
+			replacer.replacement_bindings.emplace_back(column.first, column.second);
+		}
+		replacer.BuildIndex();
+		replacer.VisitOperator(*root);
+		for (auto &place : places) {
+			AddJoin(place);
+		}
+		auto cardinality = plan->EstimateCardinality(context);
+		plan = make_uniq<LogicalMaterializedCTE>("ai_join_rows", table_index, other_columns.size(), std::move(table),
+		                                         std::move(plan), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		plan->SetEstimatedCardinality(cardinality);
+		callers.insert(*plan);
+	}
+
+	void AddJoin(Place &place) {
+		auto &rows = place.rows.get();
+		ColumnPlaces new_columns;
+		auto partners = ReadTable(binder, table_index, other_columns, other_columns.size(), other_count, new_columns);
+		for (auto &condition : place.conditions) {
+			UpdateColumns(condition, new_columns);
+		}
+		std::stable_partition(place.conditions.begin(), place.conditions.end(),
+		                      [](const JoinCondition &condition) { return condition.IsComparison(); });
+		bool calls_model = callers.count(*rows) > 0;
+		auto columns = GetColumns(*rows);
+		auto join = JoinRows(context, new_type, std::move(rows), std::move(partners), std::move(place.conditions));
+		new_joins.insert(*join);
+		if (calls_model) {
+			callers.insert(*join);
+		}
+		if (new_type != JoinType::MARK) {
+			rows = std::move(join);
+			return;
+		}
+		join->mark_index = binder.GenerateTableIndex();
+		auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_DISTINCT_FROM,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN,
+		                                        ColumnBinding(join->mark_index, ProjectionIndex(0))),
+		    make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))));
+		for (idx_t i = 0; i < columns.size(); i++) {
+			filter->projection_map.push_back(ProjectionIndex(i));
+		}
+		filter->SetEstimatedCardinality(join->EstimateCardinality(context));
+		filter->children.push_back(std::move(join));
+		if (calls_model) {
+			callers.insert(*filter);
+		}
+		rows = std::move(filter);
+	}
+
+	ClientContext &context;
+	Binder &binder;
+	//! The whole query.
+	unique_ptr<LogicalOperator> &root;
+	//! The join.
+	unique_ptr<LogicalOperator> &plan;
+	JoinType join_type;
+	//! The operators that have a model call at or below them.
+	reference_set_t<LogicalOperator> &callers;
+	//! The joins that this step added.
+	reference_set_t<LogicalOperator> &new_joins;
+	//! Whether the query drops the rows that a mark join marks, as NOT IN does.
+	bool drops_marked_rows;
+	//! The number of rows that a LIMIT above the join needs at first, or 0.
+	idx_t first_block;
+
+	JoinType new_type = JoinType::SEMI;
+	vector<Place> places;
+	//! The columns of the table that the new joins read.
+	vector<Column> other_columns;
+	column_binding_set_t other_bindings;
+	idx_t other_count = 0;
+	//! The common table expression with this table.
+	TableIndex table_index;
+};
+
 //! Calls the model once for each row of a table if a join condition reads only that table. DuckDB checks the condition
 //! for each pair of rows: FROM tickets t JOIN buckets b ON ai_score(t.body, 'urgency') BETWEEN b.low AND b.high would
 //! pay for each ticket once per bucket, and the scores can differ. Rows that have no partner under the other conditions
@@ -1182,11 +1669,6 @@ public:
 	}
 
 private:
-	struct Column {
-		ColumnBinding binding;
-		LogicalType type;
-	};
-
 	//! One of the two tables that are joined.
 	struct Input {
 		//! The columns of the table, and then the ones that were added.
@@ -1211,20 +1693,7 @@ private:
 	//! The rows of a table that get an answer before the join.
 	enum class CalledRows : uint8_t { NONE, ALL, WITH_PARTNER };
 
-	//! A first table with more rows than this is not kept to save a few calls for a much smaller second one.
-	static constexpr idx_t MOST_SHARED_ROWS = 1000000;
-
 	using CallVisitor = std::function<void(unique_ptr<Expression> &call, bool is_condition)>;
-
-	static vector<Column> GetColumns(LogicalOperator &op) {
-		op.ResolveOperatorTypes();
-		auto bindings = op.GetColumnBindings();
-		vector<Column> columns;
-		for (idx_t i = 0; i < bindings.size(); i++) {
-			columns.push_back({bindings[i], op.types[i]});
-		}
-		return columns;
-	}
 
 	void FindInputs() {
 		for (idx_t side = 0; side < 2; side++) {
@@ -1234,21 +1703,7 @@ private:
 			for (auto &column : input.columns) {
 				input.places.emplace(column.binding, column.binding);
 			}
-			switch (join_type) {
-			case JoinType::ANTI:
-			case JoinType::LEFT:
-			case JoinType::MARK:
-			case JoinType::SINGLE:
-				input.keeps_rows = side == 0;
-				break;
-			case JoinType::RIGHT:
-			case JoinType::RIGHT_ANTI:
-				input.keeps_rows = side == 1;
-				break;
-			default:
-				input.keeps_rows = join_type == JoinType::OUTER;
-				break;
-			}
+			input.keeps_rows = KeepsRows(join_type, side);
 			inputs.push_back(std::move(input));
 		}
 	}
@@ -1256,7 +1711,7 @@ private:
 	//! Takes the conditions out of the join, with each part of an AND as a condition of its own.
 	void TakeConditions() {
 		if (plan->type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-			AddConditions(std::move(plan->Cast<LogicalAnyJoin>().condition));
+			SplitConditions(std::move(plan->Cast<LogicalAnyJoin>().condition), conditions);
 			return;
 		}
 		for (auto &condition : plan->Cast<LogicalComparisonJoin>().conditions) {
@@ -1264,18 +1719,8 @@ private:
 			if (condition.IsComparison()) {
 				conditions.push_back(std::move(condition));
 			} else {
-				AddConditions(std::move(condition.JoinExpressionReference()));
+				SplitConditions(std::move(condition.JoinExpressionReference()), conditions);
 			}
-		}
-	}
-
-	void AddConditions(unique_ptr<Expression> expression) {
-		if (expression->GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
-			conditions.emplace_back(std::move(expression));
-			return;
-		}
-		for (auto &part : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
-			AddConditions(std::move(part));
 		}
 	}
 
@@ -1432,11 +1877,6 @@ private:
 		       std::any_of(conditions.begin(), conditions.end(), IsEquality);
 	}
 
-	static bool IsEquality(const JoinCondition &condition) {
-		return condition.IsComparison() && (condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL ||
-		                                    condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
-	}
-
 	//! Returns whether another condition has calls that can move.
 	bool HasOtherCalls() {
 		return std::any_of(conditions.begin(), conditions.end(), [&](JoinCondition &condition) {
@@ -1455,31 +1895,22 @@ private:
 			return CalledRows::NONE;
 		}
 		auto row_count = plan->children[side]->EstimateCardinality(context);
-		auto &other = *plan->children[1 - side];
-		auto other_count = other.EstimateCardinality(context);
+		auto other_count = plan->children[1 - side]->EstimateCardinality(context);
 		bool can_find_partners = can_share_rows && !is_recursive;
 		if (side == 1) {
-			// DuckDB keeps the second table in memory anyway, but it reads the first one while it joins. It skips rows
-			// of the first one if a LIMIT has enough rows, if the second one is empty or if their key is not in it.
 			if (first_block > 0 && !calls_in_comparison && row_count > first_block &&
 			    std::any_of(first_conditions.begin(), first_conditions.end(), IsEquality)) {
 				return CalledRows::NONE;
 			}
-			if (other_count > MOST_SHARED_ROWS && other_count / 100 > row_count) {
+			if (IsMuchLarger(other_count, row_count)) {
 				return CalledRows::ALL;
 			}
-			bool skips_rows = first_block > 0 || !inputs[0].keeps_rows;
-			bool costs_more = PlanCallsModel(other) && (first_block > 0 || other_count > row_count);
-			if (skips_rows &&
-			    (costs_more || HasOperator(other, [](const LogicalOperator &op) { return CanFail(op); }))) {
-				can_find_partners = false;
-			}
-			// It computes no keys of the first table if the second one is empty.
-			if (std::any_of(first_conditions.begin(), first_conditions.end(), [](const JoinCondition &condition) {
+			// DuckDB computes no keys of the first table if the second one is empty.
+			bool keys_can_fail =
+			    std::any_of(first_conditions.begin(), first_conditions.end(), [](const JoinCondition &condition) {
 				    return condition.IsComparison() && CanFail(condition.GetLHS());
-			    })) {
-				can_find_partners = false;
-			}
+			    });
+			can_find_partners = can_find_partners && !keys_can_fail && CanReadAhead(context, *plan, first_block);
 		}
 		if (can_find_partners) {
 			return CalledRows::WITH_PARTNER;
@@ -1613,17 +2044,7 @@ private:
 
 	unique_ptr<LogicalOperator> ReadRows(idx_t side, idx_t cardinality, ColumnPlaces &places) {
 		auto &input = inputs[side];
-		auto table_index = binder.GenerateTableIndex();
-		vector<LogicalType> types;
-		vector<Identifier> names;
-		for (idx_t i = 0; i < input.shared_column_count; i++) {
-			places[input.columns[i].binding] = ColumnBinding(table_index, ProjectionIndex(i));
-			types.push_back(input.columns[i].type);
-			names.emplace_back("column" + std::to_string(i));
-		}
-		auto reference = make_uniq<LogicalCTERef>(table_index, input.rows_index, std::move(types), std::move(names));
-		reference->SetEstimatedCardinality(cardinality);
-		return std::move(reference);
+		return ReadTable(binder, input.rows_index, input.columns, input.shared_column_count, cardinality, places);
 	}
 
 	//! Leaves out the rows of a table that have no partner under the first conditions. If the join returns these rows,
@@ -1693,7 +2114,7 @@ private:
 			                          ExpressionType::COMPARE_EQUAL);
 		}
 		if (!input.keeps_rows) {
-			rows = JoinRows(JoinType::SEMI, std::move(rows), std::move(partners), std::move(partner_join));
+			rows = JoinRows(context, JoinType::SEMI, std::move(rows), std::move(partners), std::move(partner_join));
 			return;
 		}
 		unique_ptr<LogicalJoin> join;
@@ -1703,37 +2124,18 @@ private:
 			same_number.emplace_back(make_uniq<BoundColumnRefExpression>(number.type, input.places[number.binding]),
 			                         make_uniq<BoundColumnRefExpression>(number.type, places[number.binding]),
 			                         ExpressionType::COMPARE_EQUAL);
-			join = JoinRows(
-			    JoinType::MARK, std::move(rows),
-			    JoinRows(JoinType::SEMI, std::move(numbered_rows), std::move(partners), std::move(partner_join)),
-			    std::move(same_number));
+			join = JoinRows(context, JoinType::MARK, std::move(rows),
+			                JoinRows(context, JoinType::SEMI, std::move(numbered_rows), std::move(partners),
+			                         std::move(partner_join)),
+			                std::move(same_number));
 		} else {
-			join = JoinRows(JoinType::MARK, std::move(rows), std::move(partners), std::move(partner_join));
+			join = JoinRows(context, JoinType::MARK, std::move(rows), std::move(partners), std::move(partner_join));
 		}
 		join->mark_index = binder.GenerateTableIndex();
 		auto mark = AddColumn(input, LogicalType::BOOLEAN);
 		input.places[mark] = ColumnBinding(join->mark_index, ProjectionIndex(0));
 		input.marks.push_back(mark);
 		rows = std::move(join);
-	}
-
-	unique_ptr<LogicalJoin> JoinRows(JoinType type, unique_ptr<LogicalOperator> rows,
-	                                 unique_ptr<LogicalOperator> partners, vector<JoinCondition> join_conditions) {
-		unique_ptr<LogicalJoin> join;
-		if (std::any_of(join_conditions.begin(), join_conditions.end(),
-		                [](const JoinCondition &condition) { return condition.IsComparison(); })) {
-			auto comparison_join = make_uniq<LogicalComparisonJoin>(type);
-			comparison_join->conditions = std::move(join_conditions);
-			join = std::move(comparison_join);
-		} else {
-			auto any_join = make_uniq<LogicalAnyJoin>(type);
-			any_join->condition = JoinCondition::CreateExpression(std::move(join_conditions));
-			join = std::move(any_join);
-		}
-		join->SetEstimatedCardinality(rows->EstimateCardinality(context));
-		join->children.push_back(std::move(rows));
-		join->children.push_back(std::move(partners));
-		return join;
 	}
 
 	//! Returns whether DuckDB can mark rows by these conditions: several equalities or one other comparison.
@@ -1929,6 +2331,63 @@ bool IsLargeRangeJoin(ClientContext &context, const LogicalOperator &op) {
 	       });
 }
 
+//! Finds the operators that have a model call at or below them.
+bool FindCallers(LogicalOperator &op, reference_set_t<LogicalOperator> &callers) {
+	bool calls_model = CallsModel(op);
+	for (auto &child : op.children) {
+		calls_model = FindCallers(*child, callers) || calls_model;
+	}
+	if (calls_model) {
+		callers.insert(op);
+	}
+	return calls_model;
+}
+
+//! Returns whether the operator joins two tables on conditions after the optimizer.
+bool IsOptimizedJoin(const LogicalOperator &op) {
+	return op.type == LogicalOperatorType::LOGICAL_ANY_JOIN || op.type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
+	       op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+}
+
+//! Returns whether the filter drops the rows that a mark join below it marks, as NOT IN does.
+bool DropsMarkedRows(const LogicalOperator &filter, const LogicalJoin &join) {
+	return IsFilter(filter) && join.join_type == JoinType::MARK &&
+	       std::any_of(filter.expressions.begin(), filter.expressions.end(),
+	                   [&](const unique_ptr<Expression> &condition) {
+		                   if (condition->GetExpressionType() != ExpressionType::OPERATOR_NOT) {
+			                   return false;
+		                   }
+		                   auto &mark = *condition->Cast<BoundOperatorExpression>().GetChildren()[0];
+		                   return mark.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		                          mark.Cast<BoundColumnRefExpression>().Binding().table_index == join.mark_index;
+	                   });
+}
+
+//! Leaves out the rows that the joins of a plan drop before the model sees them. A recursive query joins only the rows
+//! of its last step.
+void DropRows(ClientContext &context, Binder &binder, unique_ptr<LogicalOperator> &root,
+              unique_ptr<LogicalOperator> &plan, reference_set_t<LogicalOperator> &callers,
+              reference_set_t<LogicalOperator> &new_joins, bool drops_marked_rows, idx_t first_block) {
+	if (!callers.count(*plan) || plan->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+		return;
+	}
+	bool is_limit = plan->type == LogicalOperatorType::LOGICAL_LIMIT;
+	if (is_limit) {
+		first_block = GetFirstBlock(plan->Cast<LogicalLimit>());
+	}
+	reference<LogicalOperator> op = *plan;
+	if (IsOptimizedJoin(*plan) && !new_joins.count(*plan) &&
+	    DroppedRows(context, binder, root, plan, callers, new_joins, drops_marked_rows, first_block).Apply()) {
+		DropRows(context, binder, root, plan->children[0], callers, new_joins, false, 0);
+	}
+	for (idx_t i = 0; i < op.get().children.size(); i++) {
+		auto &child = op.get().children[i];
+		drops_marked_rows = IsOptimizedJoin(*child) && DropsMarkedRows(op, child->Cast<LogicalJoin>());
+		DropRows(context, binder, root, child, callers, new_joins, drops_marked_rows,
+		         is_limit || StreamsInput(op, i) ? first_block : 0);
+	}
+}
+
 void MoveJoinCalls(ClientContext &context, Binder &binder, unique_ptr<LogicalOperator> &root,
                    unique_ptr<LogicalOperator> &plan, bool can_share_rows, bool is_recursive, idx_t first_block) {
 	is_recursive = is_recursive || plan->type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
@@ -1940,9 +2399,7 @@ void MoveJoinCalls(ClientContext &context, Binder &binder, unique_ptr<LogicalOpe
 		MoveJoinCalls(context, binder, root, plan->children[i], can_share_rows, is_recursive,
 		              is_limit || StreamsInput(*plan, i) ? first_block : 0);
 	}
-	if ((plan->type == LogicalOperatorType::LOGICAL_ANY_JOIN || plan->type == LogicalOperatorType::LOGICAL_ASOF_JOIN ||
-	     plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
-	    CallsModel(*plan)) {
+	if (IsOptimizedJoin(*plan) && CallsModel(*plan)) {
 		JoinModelCalls(context, binder, root, plan, can_share_rows, is_recursive, first_block).Apply();
 	}
 }
@@ -2667,11 +3124,20 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 
 //! Runs after DuckDB's optimizer, which puts common table expressions in their place.
 void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan) {
+	if (!PlanCallsModel(*plan)) {
+		return;
+	}
 	column_binding_set_t model_columns;
 	SplitJoins(plan, model_columns);
 	MoveModelCalls(input.optimizer.binder, plan, true);
 	bool can_share_rows =
 	    !HasOperator(*plan, [&](const LogicalOperator &op) { return IsLargeRangeJoin(input.context, op); });
+	if (can_share_rows) {
+		reference_set_t<LogicalOperator> callers;
+		reference_set_t<LogicalOperator> new_joins;
+		FindCallers(*plan, callers);
+		DropRows(input.context, input.optimizer.binder, plan, plan, callers, new_joins, false, 0);
+	}
 	MoveJoinCalls(input.context, input.optimizer.binder, plan, plan, can_share_rows, false, 0);
 	ShareModelCalls(input.optimizer.binder, plan, true);
 	MoveModelCalls(input.optimizer.binder, plan, true);

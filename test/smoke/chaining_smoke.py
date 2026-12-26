@@ -432,6 +432,127 @@ def run(duckdb_path):
             assert len(rows) == row_count, (select, len(rows))
             assert len(calls) == expected, (select, len(calls))
             assert all(row.get("name", "") is not None for row in rows), (select, rows)
+        # Rows of a table that a join drops need no call. This holds for both tables, and for groups and set operations.
+        partners = (
+            f"{others}CREATE TABLE teams AS SELECT * FROM (VALUES (0, 'IT', 1), (1, 'US', 1), (2, 'FR', 2)) t(team, country, zone); "
+            "CREATE TABLE zones AS SELECT * FROM (VALUES (1, 'south'), (2, 'north')) t(zone, name); "
+            "CREATE TABLE visits AS SELECT i AS id, CASE WHEN i % 5 < 4 THEN (i * 7) % 40 END AS ticket FROM range(30) t(i); "
+            "CREATE TABLE refs AS SELECT * FROM (VALUES (1, 'a'), (NULL, 'b'), (50, 'c'), (60, 'd')) t(ticket, word); "
+            "CREATE VIEW summaries AS SELECT team, ai_agg(body, 'sum up') AS answer FROM tickets GROUP BY team; "
+            "CREATE VIEW everything AS SELECT id, team, ai_complete(body) AS answer FROM tickets UNION ALL "
+            "SELECT id + 100, id % 4, ai_complete('visit ' || id) FROM visits; "
+        )
+        italian = list(range(0, 40, 4))
+        for select, ids, expected in (
+            (f"SELECT id FROM tickets JOIN teams USING (team) WHERE country = 'IT' AND {condition}", italian, 10),
+            ("SELECT id, answer FROM answers JOIN teams USING (team) WHERE country = 'IT'", italian, 10),
+            (
+                f"SELECT id FROM tickets JOIN teams USING (team) JOIN zones USING (zone) WHERE name = 'north' AND {condition}",
+                list(range(2, 40, 4)),
+                10,
+            ),
+            ("SELECT id, answer FROM answers WHERE team IN (SELECT team FROM teams WHERE country = 'IT')", italian, 10),
+            (
+                f"DELETE FROM tickets t USING teams WHERE t.team = teams.team AND country = 'IT' AND {condition} RETURNING id",
+                italian,
+                10,
+            ),
+            # The second table of a LEFT JOIN, and subqueries.
+            (
+                "SELECT v.id FROM visits v LEFT JOIN answers a ON a.id = ticket WHERE v.id < 3 AND a.answer <> ''",
+                [0, 1, 2],
+                3,
+            ),
+            (
+                "SELECT v.id, a.answer FROM visits v LEFT JOIN answers a ON a.id = ticket WHERE v.id IN (3, 4)",
+                [3, 4],
+                1,
+            ),
+            (
+                f"SELECT id FROM visits WHERE id < 5 AND ticket IN (SELECT id FROM tickets WHERE {condition})",
+                [0, 1, 2, 3],
+                4,
+            ),
+            (
+                f"SELECT id FROM visits v WHERE id < 5 AND EXISTS (FROM tickets t WHERE t.id = ticket AND {condition})",
+                [0, 1, 2, 3],
+                4,
+            ),
+            (
+                f"SELECT id FROM visits v WHERE id < 5 AND NOT EXISTS (FROM tickets t WHERE t.id = ticket AND {condition})",
+                [4],
+                4,
+            ),
+            (
+                f"SELECT id FROM visits v ANTI JOIN (FROM tickets WHERE {condition}) t ON t.id = ticket WHERE id < 5",
+                [4],
+                4,
+            ),
+            # A NULL in the subquery or in the key changes what IN returns, so these rows get a call too.
+            (
+                "SELECT id FROM tickets WHERE id < 3 AND id NOT IN (SELECT ticket FROM refs WHERE ai_complete(word) <> '')",
+                [],
+                2,
+            ),
+            (
+                "SELECT id FROM tickets WHERE id < 3 AND id NOT IN (SELECT ticket FROM refs WHERE ai_complete(word) = 'ok:a')",
+                [0, 2],
+                2,
+            ),
+            (
+                "SELECT id FROM tickets WHERE id < 3 "
+                "AND (id IN (SELECT ticket FROM refs WHERE ai_complete(word) <> '')) IS NULL",
+                [0, 2],
+                2,
+            ),
+            (
+                "SELECT id FROM visits WHERE id < 5 AND ticket NOT IN (SELECT ticket FROM refs WHERE ai_complete(word) = 'x')",
+                [0, 1, 2, 3, 4],
+                4,
+            ),
+            # Rows with a partner are the ones that NOT IN and ANTI drop.
+            (
+                "SELECT id FROM answers WHERE id NOT IN (SELECT ticket FROM visits WHERE id < 3) AND answer <> ''",
+                [i for i in range(40) if i not in (0, 7, 14)],
+                37,
+            ),
+            # One call per group that is needed.
+            ("SELECT team AS id, answer FROM summaries JOIN teams USING (team) WHERE country = 'IT'", [0], 1),
+            ("SELECT team AS id, answer FROM summaries WHERE team NOT IN (SELECT team FROM teams)", [3], 1),
+            (
+                "SELECT team AS id, answer FROM (SELECT team, max(ai_complete(body)) AS answer FROM tickets GROUP BY team) "
+                "JOIN teams USING (team) WHERE country = 'IT'",
+                [0],
+                10,
+            ),
+            (
+                "SELECT id, answer FROM everything JOIN teams USING (team) WHERE country = 'IT'",
+                italian + list(range(100, 130, 4)),
+                18,
+            ),
+            (
+                "SELECT id, answer FROM (FROM answers QUALIFY row_number() OVER (PARTITION BY team ORDER BY id) = 2) "
+                "JOIN teams USING (team) WHERE country = 'IT'",
+                [4],
+                1,
+            ),
+            # The model rules out the page that the cast fails on.
+            (
+                "SELECT id FROM (FROM pages WHERE ai_complete(page) <> 'ok:abc') JOIN done ON id = page::INTEGER",
+                [12],
+                2,
+            ),
+            # A FULL JOIN returns all rows.
+            (
+                "SELECT coalesce(id, 40) AS id FROM answers FULL JOIN (FROM teams WHERE country = 'IT') USING (team) WHERE coalesce(answer, 'x') <> ''",
+                list(range(40)),
+                40,
+            ),
+        ):
+            calls.clear()
+            rows = query(f"{partners}{select};")
+            assert sorted(row["id"] for row in rows) == ids, (select, rows)
+            assert len(calls) == expected, (select, len(calls))
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
