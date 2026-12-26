@@ -7,6 +7,28 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+## 0.14.0 - 2026-12-26
+
+### Highlights
+
+- Queries call the model only for the rows whose answer they need. `ORDER BY ... LIMIT 10`, joins, views, `WITH` tables, `INSERT ... ON CONFLICT DO NOTHING` and `MERGE INTO` could send every row of a table. [#268](https://github.com/leonardovida/duckdb-ai/pull/268) [#273](https://github.com/leonardovida/duckdb-ai/pull/273) [#281](https://github.com/leonardovida/duckdb-ai/pull/281) [#282](https://github.com/leonardovida/duckdb-ai/pull/282)
+- A Quack server can serve several teams. Each team has its own token and limits, and queries take turns at the provider. [#194](https://github.com/leonardovida/duckdb-ai/pull/194) [#196](https://github.com/leonardovida/duckdb-ai/pull/196)
+- `ai_enrich(..., background := true)` labels a table in a job that goes on when the client disconnects, and `ai_chat_start()` with `ai_chat_read()` shows an answer while the model writes it, also through a Quack server. [#200](https://github.com/leonardovida/duckdb-ai/pull/200) [#202](https://github.com/leonardovida/duckdb-ai/pull/202)
+- Functions with a structured answer, such as `ai_score()` and `ai_extract_record()`, send each provider a schema that it accepts. Several providers rejected or ignored them. [#206](https://github.com/leonardovida/duckdb-ai/pull/206) [#237](https://github.com/leonardovida/duckdb-ai/pull/237) [#238](https://github.com/leonardovida/duckdb-ai/pull/238)
+
+### Upgrading from 0.13
+
+This release is a minor version because it adds functions, adds a column to `ai_usage()` and changes some defaults.
+
+1. Add the new column to tables that store `SELECT * FROM ai_usage()`: `ALTER TABLE ai_usage_events ADD COLUMN tenant VARCHAR;`. [#196](https://github.com/leonardovida/duckdb-ai/pull/196)
+2. If you use Fireworks, MiniMax, SambaNova, Together, OpenRouter or Vercel AI Gateway without `model`, check the new default model and its price. `ai_embed()` with Together needs a `model`. [#209](https://github.com/leonardovida/duckdb-ai/pull/209)
+3. If you limit hosts with `duckdb_ai_allowed_hosts`, `allowed_hosts` or `DUCKDB_AI_ALLOWED_HOSTS`, check the entries with a port, which now allow only that port. For Vertex AI with a location, add its regional host. [#214](https://github.com/leonardovida/duckdb-ai/pull/214) [#215](https://github.com/leonardovida/duckdb-ai/pull/215)
+4. Correct misspelled names and invalid values in the `options` of `CREATE EXTERNAL MODEL`. They are errors now. [#220](https://github.com/leonardovida/duckdb-ai/pull/220)
+5. Change `version` in `ai_enrich()` to get new answers of `ai_filter()`, whose prompt changed. Saved answers stay as they are. [#250](https://github.com/leonardovida/duckdb-ai/pull/250)
+6. Refresh stored chunks and vectors of documents with Markdown tables. [#191](https://github.com/leonardovida/duckdb-ai/pull/191)
+
+Some replies that were accepted before are now errors, which follow `on_error` and `return_result`: answers that stop for a tool call or inside the reasoning of the model, streams with a damaged part, and replies that only repeat the question. Budgets and cost estimates change for models with cached or thinking tokens, because they now use the prices of the provider. [#183](https://github.com/leonardovida/duckdb-ai/pull/183) [#184](https://github.com/leonardovida/duckdb-ai/pull/184) [#212](https://github.com/leonardovida/duckdb-ai/pull/212) [#253](https://github.com/leonardovida/duckdb-ai/pull/253) [#266](https://github.com/leonardovida/duckdb-ai/pull/266)
+
 ### Features
 
 - `ai_model_catalog()`, `ai_model_prices()` and cost estimates include TypeSafe `jev-1.16.0`. Estimates use the standard price of $0.042 per million input tokens, not the lower introductory price that ends on December 31, 2026. [#176](https://github.com/leonardovida/duckdb-ai/pull/176)
