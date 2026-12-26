@@ -721,13 +721,82 @@ def run(duckdb_path):
             rows = query(f"{partners}{select};")
             assert [row["id"] for row in rows] == ids, (select, rows)
             assert len(calls) == expected, (select, len(calls))
+        # Both tables can have answers. The first rows of one table then need only their partners in the other one.
+        pairs = (
+            f"{partners}CREATE VIEW profiles AS SELECT *, coalesce(nullif(country, 'US'), 'AT') AS land, "
+            "ai_complete(country) AS profile FROM teams; "
+            "CREATE VIEW regions AS SELECT *, ai_complete(name) AS region FROM zones; "
+            "CREATE TABLE codes AS SELECT i AS id, CASE WHEN i % 2 = 0 THEN i::VARCHAR ELSE 'none' END AS code "
+            "FROM range(240) t(i); "
+            "CREATE VIEW notes AS SELECT id, code::INTEGER AS number, ai_complete('note ' || code) AS note FROM codes "
+            "WHERE ai_complete(code) <> 'ok:none'; "
+        )
+        both = "SELECT a.id, a.answer, b.answer AS other FROM answers a"
+        for select, ids, expected in (
+            (f"{both} JOIN answers b ON b.id = a.id - 10 ORDER BY a.id DESC LIMIT 2", [39, 38], 4),
+            (f"{both} LEFT JOIN answers b ON b.id = a.id - 38 ORDER BY b.body, a.id LIMIT 3", [38, 39, 0], 5),
+            (
+                "SELECT id, answer, profile, region FROM answers JOIN profiles USING (team) JOIN regions USING (zone) "
+                "ORDER BY id DESC LIMIT 2",
+                [38, 37],
+                6,
+            ),
+            (
+                "SELECT id, answer, profile FROM answers JOIN profiles USING (team) WHERE answer <> 'ok:x38' "
+                "ORDER BY id DESC LIMIT 2",
+                [37, 36],
+                18,
+            ),
+            (
+                "SELECT id, a.answer, s.answer AS summary FROM answers a JOIN summaries s USING (team) ORDER BY id DESC LIMIT 1",
+                [39],
+                2,
+            ),
+            # A ticket without a team has no country, also where the view replaces a missing one.
+            (
+                "SELECT id, answer, profile FROM answers LEFT JOIN profiles USING (team) ORDER BY land, id LIMIT 2",
+                [1, 5],
+                3,
+            ),
+            (
+                "SELECT id, answer, profile FROM profiles RIGHT JOIN answers USING (team) ORDER BY land NULLS FIRST, id LIMIT 2",
+                [3, 7],
+                2,
+            ),
+            ("SELECT id, profile FROM tickets LEFT JOIN profiles USING (team) ORDER BY land, id LIMIT 2", [1, 5], 1),
+            # Without a LIMIT, only tickets with a partner need an answer.
+            (f"{both} JOIN answers b ON b.id = a.id - 35 ORDER BY a.id", [35, 36, 37, 38, 39], 10),
+            (f"{both} JOIN answers b ON b.id = a.id - 35 WHERE b.answer <> 'ok:x1' ORDER BY a.id", [35, 37, 38, 39], 9),
+            (
+                "SELECT a.id, a.answer, word FROM answers a JOIN (SELECT id + 30 AS id, 'done' AS word FROM done UNION ALL "
+                "SELECT id, ai_complete('visit ' || id) FROM visits) USING (id) ORDER BY a.id",
+                list(range(40)),
+                70,
+            ),
+            # The closest partner can be any earlier ticket of the team.
+            (
+                f"{both} ASOF JOIN answers b ON a.team = b.team AND a.id >= b.id + 3 ORDER BY a.id DESC LIMIT 2",
+                [39, 38],
+                20,
+            ),
+            # A cast in a join condition only works for the notes that pass the model's check.
+            (
+                "SELECT a.*, note FROM answers a JOIN notes n ON a.id = n.id AND team < number ORDER BY a.id DESC LIMIT 2",
+                [38, 36],
+                98,
+            ),
+        ):
+            calls.clear()
+            rows = query(f"{pairs}{select};")
+            assert [row["id"] for row in rows] == ids, (select, rows)
+            assert len(calls) == expected, (select, len(calls))
         # DuckDB can write these plans as SQL and runs that here, also where it compresses the columns of a sort.
         latest = "(SELECT * FROM answers WHERE answer <> 'ok:x39' ORDER BY id)"
-        for join in ("JOIN", "LEFT JOIN"):
+        for join in ("JOIN teams", "LEFT JOIN teams", "JOIN profiles", "LEFT JOIN profiles"):
             for order, ids in (("upper(body) DESC, id", [9, 8]), ("country DESC NULLS LAST, id", [1, 5])):
                 rows = query(
-                    f"{partners}SET debug_verify_statement = 'explain_sql_strict'; "
-                    f"SELECT id FROM {latest} {join} teams USING (team) ORDER BY {order} LIMIT 2;"
+                    f"{pairs}SET debug_verify_statement = 'explain_sql_strict'; "
+                    f"FROM {latest} {join} USING (team) ORDER BY {order} LIMIT 2;"
                 )
                 assert [row["id"] for row in rows] == ids, (join, order, rows)
         # A call or an answer that cannot change the result of a row costs nothing. The rows are the same as with a
