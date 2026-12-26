@@ -37,6 +37,7 @@
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/logical_plan_sql_export_context.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -50,6 +51,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
@@ -57,6 +59,7 @@
 #include "duckdb/planner/planner_extension.hpp"
 
 #include <algorithm>
+#include <atomic>
 
 namespace duckdb {
 namespace duckdb_ai {
@@ -1220,27 +1223,40 @@ bool AreCopies(const Expression &left, const Expression &right) {
 //! The model sees at least this many rows at once, so that several requests can run at the same time.
 constexpr idx_t SMALLEST_BLOCK = 16;
 
-//! Returns how many rows a LIMIT needs at first, or 0 if it cannot stop the query early.
-idx_t GetFirstBlock(const LogicalLimit &limit) {
+//! Returns how many rows a LIMIT needs before it ends the query, or an invalid number if it needs all of them, as
+//! LIMIT 10% does.
+optional_idx GetNeededRows(const LogicalLimit &limit) {
+	auto type = limit.limit_val.Type();
+	if (type != LimitNodeType::CONSTANT_VALUE && type != LimitNodeType::EXPRESSION_VALUE) {
+		return optional_idx();
+	}
 	idx_t rows = 0;
 	for (auto value : {&limit.limit_val, &limit.offset_val}) {
 		if (value->Type() == LimitNodeType::CONSTANT_VALUE) {
-			rows += MinValue<idx_t>(value->GetConstantValue(), STANDARD_VECTOR_SIZE);
+			rows += MinValue<idx_t>(value->GetConstantValue(), NumericLimits<int64_t>::Maximum() / 2);
 		}
 	}
-	bool needs_all_rows = limit.limit_val.Type() == LimitNodeType::CONSTANT_PERCENTAGE ||
-	                      limit.limit_val.Type() == LimitNodeType::EXPRESSION_PERCENTAGE;
-	return needs_all_rows || rows >= STANDARD_VECTOR_SIZE ? 0 : MaxValue(rows, SMALLEST_BLOCK);
+	return rows;
+}
+
+//! Returns how many rows a LIMIT needs at first, or 0 if DuckDB reads more than that at once.
+idx_t GetFirstBlock(const LogicalLimit &limit) {
+	auto rows = GetNeededRows(limit);
+	return !rows.IsValid() || rows.GetIndex() >= STANDARD_VECTOR_SIZE ? 0 : MaxValue(rows.GetIndex(), SMALLEST_BLOCK);
 }
 
 //! Returns whether DuckDB passes the rows of an input on while it still reads this input.
 bool StreamsInput(const LogicalOperator &op, idx_t child_index) {
 	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+	case LogicalOperatorType::LOGICAL_ANY_JOIN: {
+		// These joins only have rows of the second input, which DuckDB hands on at the end.
+		auto join_type = op.Cast<LogicalJoin>().join_type;
+		return child_index == 0 && join_type != JoinType::RIGHT_SEMI && join_type != JoinType::RIGHT_ANTI;
+	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_UNNEST:
-	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
-	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		return child_index == 0;
 	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
@@ -1381,6 +1397,55 @@ unique_ptr<LogicalJoin> JoinRows(ClientContext &context, JoinType type, unique_p
 	join->children.push_back(std::move(rows));
 	join->children.push_back(std::move(partners));
 	return join;
+}
+
+unique_ptr<Expression> CopyIfStable(const Expression &expression) {
+	return expression.IsVolatile() ? nullptr : expression.Copy();
+}
+
+bool HasColumn(const vector<unique_ptr<Expression>> &expressions, const ColumnBinding &binding) {
+	return std::any_of(expressions.begin(), expressions.end(), [&](const unique_ptr<Expression> &expression) {
+		return expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		       expression->Cast<BoundColumnRefExpression>().Binding() == binding;
+	});
+}
+
+//! Returns what a column of the operator is in its input, or nullptr if the operator needs the rows of the input
+//! that have another value in it.
+unique_ptr<Expression> GetInputColumn(LogicalOperator &op, idx_t input, const BoundColumnRefExpression &column) {
+	auto binding = column.Binding();
+	auto index = binding.column_index.GetIndex();
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		return CopyIfStable(*op.expressions[index]);
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
+		auto &aggregate = op.Cast<LogicalAggregate>();
+		if (binding.table_index != aggregate.group_index || aggregate.grouping_sets.size() > 1) {
+			return nullptr;
+		}
+		return CopyIfStable(*aggregate.groups[index]);
+	}
+	case LogicalOperatorType::LOGICAL_UNION:
+		return make_uniq<BoundColumnRefExpression>(column.GetReturnType(),
+		                                           op.children[input]->GetColumnBindings()[index]);
+	case LogicalOperatorType::LOGICAL_DISTINCT:
+		if (!HasColumn(op.Cast<LogicalDistinct>().distinct_targets, binding)) {
+			return nullptr;
+		}
+		break;
+	case LogicalOperatorType::LOGICAL_WINDOW:
+		if (!std::all_of(op.expressions.begin(), op.expressions.end(), [&](const unique_ptr<Expression> &window) {
+			    return HasColumn(window->Cast<BoundWindowExpression>().Partitions(), binding);
+		    })) {
+			return nullptr;
+		}
+		break;
+	default:
+		break;
+	}
+	auto bindings = op.children[input]->GetColumnBindings();
+	bool is_input = std::find(bindings.begin(), bindings.end(), binding) != bindings.end();
+	return is_input ? column.Copy() : nullptr;
 }
 
 //! Leaves out the rows that a join drops before the model sees them. DuckDB reads each table on its own first, so
@@ -1628,56 +1693,6 @@ private:
 		default:
 			return true;
 		}
-	}
-
-	//! Returns what a column of the operator is in its input, or nullptr if the operator needs the rows of the input
-	//! that have another value in it.
-	static unique_ptr<Expression> GetInputColumn(LogicalOperator &op, idx_t input,
-	                                             const BoundColumnRefExpression &column) {
-		auto binding = column.Binding();
-		auto index = binding.column_index.GetIndex();
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_PROJECTION:
-			return CopyIfStable(*op.expressions[index]);
-		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY: {
-			auto &aggregate = op.Cast<LogicalAggregate>();
-			if (binding.table_index != aggregate.group_index || aggregate.grouping_sets.size() > 1) {
-				return nullptr;
-			}
-			return CopyIfStable(*aggregate.groups[index]);
-		}
-		case LogicalOperatorType::LOGICAL_UNION:
-			return make_uniq<BoundColumnRefExpression>(column.GetReturnType(),
-			                                           op.children[input]->GetColumnBindings()[index]);
-		case LogicalOperatorType::LOGICAL_DISTINCT:
-			if (!HasColumn(op.Cast<LogicalDistinct>().distinct_targets, binding)) {
-				return nullptr;
-			}
-			break;
-		case LogicalOperatorType::LOGICAL_WINDOW:
-			if (!std::all_of(op.expressions.begin(), op.expressions.end(), [&](const unique_ptr<Expression> &window) {
-				    return HasColumn(window->Cast<BoundWindowExpression>().Partitions(), binding);
-			    })) {
-				return nullptr;
-			}
-			break;
-		default:
-			break;
-		}
-		auto bindings = op.children[input]->GetColumnBindings();
-		bool is_input = std::find(bindings.begin(), bindings.end(), binding) != bindings.end();
-		return is_input ? column.Copy() : nullptr;
-	}
-
-	static unique_ptr<Expression> CopyIfStable(const Expression &expression) {
-		return expression.IsVolatile() ? nullptr : expression.Copy();
-	}
-
-	static bool HasColumn(const vector<unique_ptr<Expression>> &expressions, const ColumnBinding &binding) {
-		return std::any_of(expressions.begin(), expressions.end(), [&](const unique_ptr<Expression> &expression) {
-			return expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-			       expression->Cast<BoundColumnRefExpression>().Binding() == binding;
-		});
 	}
 
 	//! Lets the join and the new joins read the other table from a common table expression.
@@ -3654,7 +3669,31 @@ private:
 	vector<Target> targets;
 };
 
-constexpr const char *ROW_BLOCKS_NAME = "AI_ROW_BLOCKS";
+//! One thread reads this many rows of a table in about a second.
+constexpr idx_t MOST_ROWS_PER_THREAD = 10000000;
+
+//! Counts the rows that have reached a LIMIT.
+class RowCounter {
+public:
+	explicit RowCounter(idx_t needed_rows_p) : needed_rows(needed_rows_p) {
+	}
+
+	void Reset() {
+		rows = 0;
+	}
+
+	void Add(idx_t count) {
+		rows += count;
+	}
+
+	bool HasEnough() const {
+		return rows >= needed_rows;
+	}
+
+private:
+	const idx_t needed_rows;
+	std::atomic<idx_t> rows {0};
+};
 
 class RowBlocksState : public OperatorState {
 public:
@@ -3666,14 +3705,61 @@ public:
 	idx_t position = 0;
 };
 
+//! An operator that hands on rows of its input without a copy.
+class PhysicalRowOperator : public PhysicalOperator {
+public:
+	PhysicalRowOperator(PhysicalPlan &physical_plan, vector<LogicalType> types, idx_t estimated_cardinality)
+	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, std::move(types), estimated_cardinality) {
+	}
+
+	void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const override {
+		chunk.Initialize(allocator, types, vector<bool>(types.size(), false));
+	}
+};
+
+class LogicalRowOperator : public LogicalExtensionOperator {
+public:
+	explicit LogicalRowOperator(unique_ptr<LogicalOperator> child) {
+		if (child->has_estimated_cardinality) {
+			SetEstimatedCardinality(child->estimated_cardinality);
+		}
+		children.push_back(std::move(child));
+	}
+
+	vector<ColumnBinding> GetColumnBindings() override {
+		return children[0]->GetColumnBindings();
+	}
+
+	//! EXPLAIN (SQL) shows the query without this operator, which does not change the result.
+	LogicalPlanSQLExportResult ToSQL(LogicalPlanSQLExportContext &export_context,
+	                                 const LogicalPlanVerificationPath &path) override {
+		return export_context.Export(*children[0], path);
+	}
+
+	string GetExtensionName() const override {
+		return "ai";
+	}
+
+	bool SupportSerialization() const override {
+		return false;
+	}
+
+protected:
+	void ResolveTypes() override {
+		types = children[0]->types;
+	}
+};
+
+constexpr const char *ROW_BLOCKS_NAME = "AI_ROW_BLOCKS";
+
 //! Hands on its rows in small blocks that double in size. WHERE ai_filter(...) LIMIT 5 then stops after the first
 //! blocks with 5 matches, while DuckDB passes 2,048 rows at once to a filter.
-class PhysicalRowBlocks : public PhysicalOperator {
+class PhysicalRowBlocks : public PhysicalRowOperator {
 public:
-	PhysicalRowBlocks(PhysicalPlan &physical_plan, vector<LogicalType> types, idx_t first_block_p,
-	                  idx_t estimated_cardinality)
-	    : PhysicalOperator(physical_plan, PhysicalOperatorType::EXTENSION, std::move(types), estimated_cardinality),
-	      first_block(first_block_p) {
+	PhysicalRowBlocks(PhysicalPlan &physical_plan, vector<LogicalType> types, idx_t first_block_p, bool is_parallel_p,
+	                  shared_ptr<RowCounter> counter_p, idx_t estimated_cardinality)
+	    : PhysicalRowOperator(physical_plan, std::move(types), estimated_cardinality), first_block(first_block_p),
+	      is_parallel(is_parallel_p), counter(std::move(counter_p)) {
 	}
 
 	string GetName() const override {
@@ -3681,12 +3767,7 @@ public:
 	}
 
 	bool ParallelOperator() const override {
-		return true;
-	}
-
-	void InitializeOutputChunk(Allocator &allocator, DataChunk &chunk) const override {
-		// The output only refers to the input.
-		chunk.Initialize(allocator, types, vector<bool>(types.size(), false));
+		return is_parallel;
 	}
 
 	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &) const override {
@@ -3695,6 +3776,9 @@ public:
 
 	OperatorResultType Execute(ExecutionContext &, DataChunk &input, DataChunk &chunk, GlobalOperatorState &,
 	                           OperatorState &state_p) const override {
+		if (counter && counter->HasEnough()) {
+			return OperatorResultType::FINISHED;
+		}
 		auto &state = state_p.Cast<RowBlocksState>();
 		auto rows = MinValue<idx_t>(state.block_size, input.size() - state.position);
 		state.block_size = MinValue<idx_t>(2 * state.block_size, STANDARD_VECTOR_SIZE);
@@ -3713,75 +3797,316 @@ public:
 
 private:
 	idx_t first_block;
+	//! Whether several threads may read rows, which start at different places of a table.
+	bool is_parallel;
+	//! Tells when the LIMIT has enough rows, if DuckDB does not notice it.
+	shared_ptr<RowCounter> counter;
 };
 
-class LogicalRowBlocks : public LogicalExtensionOperator {
+class LogicalRowBlocks : public LogicalRowOperator {
 public:
-	LogicalRowBlocks(unique_ptr<LogicalOperator> child, idx_t first_block_p) : first_block(first_block_p) {
-		if (child->has_estimated_cardinality) {
-			SetEstimatedCardinality(child->estimated_cardinality);
-		}
-		children.push_back(std::move(child));
+	LogicalRowBlocks(unique_ptr<LogicalOperator> child, idx_t first_block_p, bool is_parallel_p)
+	    : LogicalRowOperator(std::move(child)), first_block(first_block_p), is_parallel(is_parallel_p) {
 	}
 
 	PhysicalOperator &CreatePlan(ClientContext &, PhysicalPlanGenerator &planner) override {
 		auto &child = planner.CreatePlan(*children[0]);
-		auto &blocks = planner.Make<PhysicalRowBlocks>(types, first_block, estimated_cardinality);
+		auto &blocks = planner.Make<PhysicalRowBlocks>(types, first_block, is_parallel, counter, estimated_cardinality);
 		blocks.children.push_back(child);
 		return blocks;
-	}
-
-	vector<ColumnBinding> GetColumnBindings() override {
-		return children[0]->GetColumnBindings();
 	}
 
 	string GetName() const override {
 		return ROW_BLOCKS_NAME;
 	}
 
-	bool SupportSerialization() const override {
-		return false;
+	const idx_t first_block;
+	const bool is_parallel;
+	shared_ptr<RowCounter> counter;
+};
+
+constexpr const char *ROW_COUNT_NAME = "AI_ROW_COUNT";
+
+//! Counts the rows for a LIMIT that reads several tables. DuckDB reads one after the other and takes enough rows from
+//! each of them, although the LIMIT may not need the next one anymore.
+class PhysicalRowCount : public PhysicalRowOperator {
+public:
+	PhysicalRowCount(PhysicalPlan &physical_plan, vector<LogicalType> types, shared_ptr<RowCounter> counter_p,
+	                 idx_t estimated_cardinality)
+	    : PhysicalRowOperator(physical_plan, std::move(types), estimated_cardinality), counter(std::move(counter_p)) {
 	}
 
-protected:
-	void ResolveTypes() override {
-		types = children[0]->types;
+	string GetName() const override {
+		return ROW_COUNT_NAME;
+	}
+
+	bool ParallelOperator() const override {
+		return true;
+	}
+
+	//! DuckDB calls this each time that the query starts.
+	unique_ptr<GlobalOperatorState> GetGlobalOperatorState(ClientContext &context) const override {
+		counter->Reset();
+		return PhysicalRowOperator::GetGlobalOperatorState(context);
+	}
+
+	OperatorResultType Execute(ExecutionContext &, DataChunk &input, DataChunk &chunk, GlobalOperatorState &,
+	                           OperatorState &) const override {
+		counter->Add(input.size());
+		chunk.Reference(input);
+		return OperatorResultType::NEED_MORE_INPUT;
 	}
 
 private:
-	idx_t first_block;
+	shared_ptr<RowCounter> counter;
 };
 
-//! Lets the lowest operator that calls a model see its rows in blocks. Returns whether there is one.
-bool AddRowBlocks(LogicalOperator &op, idx_t first_block) {
-	bool streams_rows = false;
-	bool has_blocks = true;
-	for (idx_t i = 0; i < op.children.size(); i++) {
-		if (StreamsInput(op, i)) {
-			has_blocks = AddRowBlocks(*op.children[i], first_block) && has_blocks;
-			streams_rows = true;
-		}
+class LogicalRowCount : public LogicalRowOperator {
+public:
+	LogicalRowCount(unique_ptr<LogicalOperator> child, shared_ptr<RowCounter> counter_p)
+	    : LogicalRowOperator(std::move(child)), counter(std::move(counter_p)) {
 	}
-	if (!streams_rows) {
-		return false;
-	}
-	if (!has_blocks && CallsModel(op)) {
-		op.children[0] = make_uniq<LogicalRowBlocks>(std::move(op.children[0]), first_block);
-		has_blocks = true;
-	}
-	return has_blocks;
-}
 
-//! Adds row blocks below each LIMIT that can end the query early.
-void LimitRowBlocks(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
-		auto first_block = GetFirstBlock(op.Cast<LogicalLimit>());
-		if (first_block > 0) {
-			AddRowBlocks(*op.children[0], first_block);
+	PhysicalOperator &CreatePlan(ClientContext &, PhysicalPlanGenerator &planner) override {
+		auto &child = planner.CreatePlan(*children[0]);
+		auto &count = planner.Make<PhysicalRowCount>(types, counter, estimated_cardinality);
+		count.children.push_back(child);
+		return count;
+	}
+
+	string GetName() const override {
+		return ROW_COUNT_NAME;
+	}
+
+private:
+	shared_ptr<RowCounter> counter;
+};
+
+//! Lets operators that call a model see their rows in blocks if a LIMIT can end the query early.
+class LimitedModelCalls {
+public:
+	LimitedModelCalls(ClientContext &context_p, LogicalLimit &limit_p) : context(context_p), limit(limit_p) {
+	}
+
+	void Apply() {
+		auto rows = GetNeededRows(limit);
+		if (!rows.IsValid()) {
+			return;
 		}
+		needed_rows = rows.GetIndex();
+		AddBlocks(*limit.children[0]);
+		bool can_count = reads_several_tables && limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE &&
+		                 limit.offset_val.Type() != LimitNodeType::EXPRESSION_VALUE;
+		for (auto &block : blocks) {
+			// The LIMIT takes the first rows of a table, and a thread can find later ones before them.
+			can_count = can_count && !block.get().is_parallel;
+		}
+		if (blocks.empty() || !can_count) {
+			return;
+		}
+		auto counter = make_shared_ptr<RowCounter>(needed_rows);
+		for (auto &block : blocks) {
+			block.get().counter = counter;
+		}
+		limit.children[0] = make_uniq<LogicalRowCount>(std::move(limit.children[0]), std::move(counter));
+	}
+
+private:
+	//! Adds blocks below the lowest operator that calls a model. Returns whether there is one.
+	bool AddBlocks(LogicalOperator &op) {
+		idx_t input_count = 0;
+		idx_t block_count = 0;
+		for (idx_t i = 0; i < op.children.size(); i++) {
+			if (StreamsInput(op, i)) {
+				input_count++;
+				block_count += AddBlocks(*op.children[i]);
+			}
+		}
+		bool has_unmatched_rows = IsJoin(op) && PropagatesBuildSide(op.Cast<LogicalJoin>().join_type);
+		reads_several_tables = reads_several_tables || input_count > 1 || has_unmatched_rows;
+		if (block_count == input_count && input_count > 0) {
+			return true;
+		}
+		if (input_count == 0 || !CallsModel(op)) {
+			return false;
+		}
+		auto &rows = op.children[0];
+		auto row_count = rows->EstimateCardinality(context);
+		auto first_block = MinValue<idx_t>(MaxValue(needed_rows, SMALLEST_BLOCK), STANDARD_VECTOR_SIZE);
+		if (first_block < STANDARD_VECTOR_SIZE || needed_rows < row_count) {
+			// Each thread of DuckDB reads another part of a table and pays for enough rows of its own, but the LIMIT
+			// takes those of the first part. More threads only help to find the few rows of a large table that pass
+			// other conditions.
+			auto table_rows = GetTableRows(*rows);
+			bool is_parallel = table_rows > MOST_ROWS_PER_THREAD && row_count < table_rows;
+			auto row_blocks = make_uniq<LogicalRowBlocks>(std::move(rows), first_block, is_parallel);
+			blocks.push_back(*row_blocks);
+			rows = std::move(row_blocks);
+		}
+		return true;
+	}
+
+	//! Returns how many rows the tables have that DuckDB still reads while the operator hands on its first rows.
+	idx_t GetTableRows(LogicalOperator &op) {
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			return op.Cast<LogicalGet>().EstimateSourceCardinality(context);
+		}
+		idx_t rows = 0;
+		for (idx_t i = 0; i < op.children.size(); i++) {
+			if (StreamsInput(op, i)) {
+				rows += GetTableRows(*op.children[i]);
+			}
+		}
+		return rows;
+	}
+
+	ClientContext &context;
+	LogicalLimit &limit;
+	idx_t needed_rows = 0;
+	//! Whether DuckDB reads one input after the other for the LIMIT.
+	bool reads_several_tables = false;
+	vector<reference<LogicalRowBlocks>> blocks;
+};
+
+void LimitModelCalls(ClientContext &context, LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_LIMIT) {
+		LimitedModelCalls(context, op.Cast<LogicalLimit>()).Apply();
 	}
 	for (auto &child : op.children) {
-		LimitRowBlocks(*child);
+		LimitModelCalls(context, *child);
+	}
+}
+
+//! Returns the input whose rows the operator hands on one after the other in the same order.
+optional_idx GetOrderedInput(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+		return 0;
+	case LogicalOperatorType::LOGICAL_MATERIALIZED_CTE:
+		return 1;
+	default:
+		return optional_idx();
+	}
+}
+
+//! Returns the value of a column that only a sort reads, such as the one of ORDER BY random(), or nullptr if the query
+//! also needs it for something else. The operator above the sort is reader.
+unique_ptr<Expression> GetHiddenColumn(LogicalOperator &op, const BoundColumnRefExpression &column,
+                                       optional_ptr<LogicalOperator> reader) {
+	if (!IsProjection(op) || !reader || !IsProjection(*reader)) {
+		return nullptr;
+	}
+	bool is_read = false;
+	LogicalOperatorVisitor::EnumerateExpressions(*reader, [&](unique_ptr<Expression> *expression) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    **expression,
+		    [&](const BoundColumnRefExpression &other) { is_read = is_read || other.Binding() == column.Binding(); });
+	});
+	auto &value = *op.expressions[column.Binding().column_index.GetIndex()];
+	return is_read || CallsModel(value) ? nullptr : value.Copy();
+}
+
+//! Sorts the rows below the last operator of a plan that calls a model, if the sort key needs no model. Returns whether
+//! the plan hands on its rows in this order now. The operator above the old sort is reader.
+bool SortBeforeCalls(const vector<BoundOrderByNode> &orders, LogicalOperator &plan,
+                     optional_ptr<LogicalOperator> reader) {
+	vector<reference<LogicalOperator>> operators;
+	idx_t count = 0;
+	reference<LogicalOperator> op = plan;
+	for (auto input = GetOrderedInput(op); input.IsValid(); input = GetOrderedInput(op)) {
+		operators.push_back(op);
+		if (CallsModel(op.get())) {
+			count = operators.size();
+		}
+		op = *op.get().children[input.GetIndex()];
+	}
+	if (count == 0) {
+		return false;
+	}
+	vector<BoundOrderByNode> new_orders;
+	for (auto &order : orders) {
+		auto key = order.expression->Copy();
+		bool can_move = !CanFail(*key);
+		for (idx_t i = 0; i < count; i++) {
+			auto input = GetOrderedInput(operators[i]).GetIndex();
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    key, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &place) {
+				    auto input_column = can_move ? GetInputColumn(operators[i], input, column) : nullptr;
+				    if (can_move && !input_column && i == 0) {
+					    input_column = GetHiddenColumn(operators[i], column, reader);
+				    }
+				    can_move = input_column != nullptr;
+				    if (can_move) {
+					    place = std::move(input_column);
+				    }
+			    });
+		}
+		if (can_move && CanFail(*key)) {
+			// The sort also reads the rows that the model rejects, where created_at::TIMESTAMP can fail. For the
+			// others, the projection above still computes it.
+			can_move = !key->IsVolatile();
+			auto value = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_TRY, key->GetReturnType());
+			value->GetChildrenMutable().push_back(std::move(key));
+			key = std::move(value);
+		}
+		if (!can_move) {
+			return false;
+		}
+		new_orders.emplace_back(order.type, order.null_order, std::move(key));
+	}
+	auto &caller = operators[count - 1].get();
+	auto &rows = caller.children[GetOrderedInput(caller).GetIndex()];
+	auto sort = make_uniq<LogicalOrder>(std::move(new_orders));
+	if (rows->has_estimated_cardinality) {
+		sort->SetEstimatedCardinality(rows->estimated_cardinality);
+	}
+	sort->children.push_back(std::move(rows));
+	rows = std::move(sort);
+	return true;
+}
+
+//! Sorts rows before a model decides which of them a LIMIT gets. DuckDB sorts last, so
+//! WHERE ai_filter(body, ...) ORDER BY created_at DESC LIMIT 10 would pay for every row. In the right order, the query
+//! can stop after the first 10 rows that pass.
+void SortBeforeCalls(unique_ptr<LogicalOperator> &plan, optional_ptr<LogicalOperator> reader = nullptr) {
+	for (auto &child : plan->children) {
+		SortBeforeCalls(child, plan.get());
+	}
+	if (plan->type == LogicalOperatorType::LOGICAL_TOP_N) {
+		auto &top = plan->Cast<LogicalTopN>();
+		if (!SortBeforeCalls(top.orders, *top.children[0], reader)) {
+			return;
+		}
+		auto limit = make_uniq<LogicalLimit>(BoundLimitNode::ConstantValue(NumericCast<int64_t>(top.limit)),
+		                                     BoundLimitNode::ConstantValue(NumericCast<int64_t>(top.offset)));
+		limit->unpruned_offset = top.unpruned_offset;
+		if (top.has_estimated_cardinality) {
+			limit->SetEstimatedCardinality(top.estimated_cardinality);
+		}
+		limit->children.push_back(std::move(top.children[0]));
+		plan = std::move(limit);
+		return;
+	}
+	// DuckDB keeps both operators for a large or computed LIMIT.
+	if (plan->type != LogicalOperatorType::LOGICAL_LIMIT || !GetNeededRows(plan->Cast<LogicalLimit>()).IsValid()) {
+		return;
+	}
+	reference<unique_ptr<LogicalOperator>> input = plan->children[0];
+	reader = plan.get();
+	while (IsProjection(*input.get())) {
+		reader = input.get().get();
+		input = input.get()->children[0];
+	}
+	if (input.get()->type != LogicalOperatorType::LOGICAL_ORDER_BY) {
+		return;
+	}
+	auto &sort = input.get()->Cast<LogicalOrder>();
+	// Without a projection above it, the sort decides which columns the query has.
+	bool hides_columns = !sort.projection_map.empty() && &input.get() == &plan->children[0];
+	if (!hides_columns && SortBeforeCalls(sort.orders, *sort.children[0], reader)) {
+		input.get() = std::move(sort.children[0]);
 	}
 }
 
@@ -4000,8 +4325,9 @@ void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator>
 	MoveModelCalls(input.optimizer.binder, plan, true);
 	SortConditions(*plan);
 	AddShortcuts(*plan);
+	SortBeforeCalls(plan);
 	if (!HasLaterRules(input.context)) {
-		LimitRowBlocks(*plan);
+		LimitModelCalls(input.context, *plan);
 	}
 }
 
