@@ -312,6 +312,26 @@ void AddModelColumns(const LogicalOperator &projection, column_binding_set_t &mo
 	}
 }
 
+//! Adds the columns of all projections and unions in a plan that need a model.
+void FindModelColumns(LogicalOperator &plan, column_binding_set_t &model_columns) {
+	for (auto &child : plan.children) {
+		FindModelColumns(*child, model_columns);
+	}
+	if (IsProjection(plan)) {
+		AddModelColumns(plan, model_columns);
+	} else if (plan.type == LogicalOperatorType::LOGICAL_UNION) {
+		auto columns = plan.GetColumnBindings();
+		for (auto &child : plan.children) {
+			auto child_columns = child->GetColumnBindings();
+			for (idx_t i = 0; i < columns.size(); i++) {
+				if (model_columns.count(child_columns[i])) {
+					model_columns.insert(columns[i]);
+				}
+			}
+		}
+	}
+}
+
 //! Returns whether the call can fail for some values, as id::TINYINT does. A model accepts any text.
 bool CanFail(const BoundFunctionExpression &call) {
 	if (call.Function().GetErrorMode() == FunctionErrors::CANNOT_ERROR || IsModelFunction(call.Function())) {
@@ -320,6 +340,12 @@ bool CanFail(const BoundFunctionExpression &call) {
 	auto &name = call.Function().GetName().GetIdentifierName();
 	if (StringUtil::StartsWith(name, "__internal_")) {
 		return false;
+	}
+	if (name == "%" || name == "//") {
+		// Only a division by 0 or -1 can fail.
+		auto &divisor = *call.GetChildren()[1];
+		return divisor.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		       !(divisor.Cast<BoundConstantExpression>().GetValue() > 0);
 	}
 	for (auto prefix : {"array_extract", "array_slice", "left", "regexp_", "right", "substr"}) {
 		if (StringUtil::StartsWith(name, prefix)) {
@@ -506,6 +532,13 @@ public:
 	    : binder(binder_p), root(root_p), parents(parents_p), plan(plan_p), optimized(optimized_p) {
 	}
 
+	//! Computes the answers that are not in the columns last, below an operator that needs them for a part of the rows.
+	void ComputeAfter(column_binding_set_t columns_p) {
+		required_columns = std::move(columns_p);
+		moves_conditions = false;
+		Apply();
+	}
+
 	void Apply() {
 		FindOperators();
 		FindModelColumns();
@@ -599,7 +632,7 @@ private:
 	bool CanMoveConditions() const {
 		// The optimizer moves conditions below joins, so most of them are moved after it. But it also turns the first
 		// input of a correlated subquery into a common table expression, which would keep them.
-		if (!optimized && !can_skip_joins) {
+		if (!moves_conditions || (!optimized && !can_skip_joins)) {
 			return false;
 		}
 		// A filter must have another condition that drops rows first.
@@ -812,20 +845,52 @@ private:
 			last_columns = std::move(late.back());
 			late.pop_back();
 		}
-		for (auto &added : late) {
-			if (added.columns.empty()) {
-				AddConditions(added);
+		for (idx_t i = 0; i < late.size(); i++) {
+			RemoveUnreadColumns(i, last_columns);
+			if (late[i].columns.empty()) {
+				AddConditions(late[i]);
 			} else {
-				AddColumns(added);
+				AddColumns(late[i]);
 			}
 		}
 		AddOutput(last_columns);
 	}
 
+	//! Forgets the columns that only the late calls before this one have read.
+	void RemoveUnreadColumns(idx_t late_index, const LateCalls &last_columns) {
+		column_binding_set_t read_columns;
+		auto add_columns = [&](const LateCalls &calls) {
+			for (auto &expression : calls.expressions) {
+				VisitColumns(*expression,
+				             [&](const BoundColumnRefExpression &column) { read_columns.insert(column.Binding()); });
+			}
+		};
+		std::for_each(late.begin() + NumericCast<int64_t>(late_index), late.end(), add_columns);
+		add_columns(last_columns);
+		for (auto &column : output) {
+			read_columns.insert(column.binding);
+		}
+		for (auto entry = columns.begin(); entry != columns.end();) {
+			entry = read_columns.count(entry->first) ? std::next(entry) : columns.erase(entry);
+		}
+	}
+
 	//! Computes late columns next to the columns that are still needed.
 	void AddColumns(LateCalls &added) {
-		for (auto &expression : added.expressions) {
+		LateCalls calls;
+		for (idx_t i = 0; i < added.columns.size(); i++) {
+			auto &expression = added.expressions[i];
 			UpdateColumns(expression);
+			if (expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				// The operator only handed on another late column.
+				columns.emplace(added.columns[i], expression->Cast<BoundColumnRefExpression>().Binding());
+			} else {
+				calls.columns.push_back(added.columns[i]);
+				calls.expressions.push_back(std::move(expression));
+			}
+		}
+		if (calls.expressions.empty() && !added.columns.empty()) {
+			return;
 		}
 		column_binding_set_t needed_columns;
 		for (auto &entry : columns) {
@@ -846,9 +911,9 @@ private:
 		for (auto &entry : columns) {
 			entry.second = new_places.at(entry.second);
 		}
-		for (idx_t i = 0; i < added.columns.size(); i++) {
-			auto index = ColumnBinding::PushExpression(expressions, std::move(added.expressions[i]));
-			columns.emplace(added.columns[i], ColumnBinding(table_index, index));
+		for (idx_t i = 0; i < calls.columns.size(); i++) {
+			auto index = ColumnBinding::PushExpression(expressions, std::move(calls.expressions[i]));
+			columns.emplace(calls.columns[i], ColumnBinding(table_index, index));
 		}
 		if (expressions.empty()) {
 			expressions.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
@@ -943,6 +1008,7 @@ private:
 	//! Whether the plan has correlated subqueries that DuckDB did not flatten yet, and can run them and all other joins
 	//! before the model conditions.
 	bool can_skip_joins = false;
+	bool moves_conditions = true;
 	vector<OutputColumn> output;
 	column_binding_set_t model_columns;
 	column_binding_set_t required_columns;
@@ -1040,20 +1106,82 @@ void SplitJoins(unique_ptr<LogicalOperator> &plan, column_binding_set_t &model_c
 	plan = std::move(filter);
 }
 
-//! Checks the conditions that call a model last. DuckDB does not sort conditions that can fail, so
-//! WHERE a % 10 = 0 AND ai_filter(...) would otherwise pay for every row.
-void SortConditions(LogicalFilter &filter) {
-	std::stable_partition(filter.expressions.begin(), filter.expressions.end(),
-	                      [](const unique_ptr<Expression> &condition) { return !CallsModel(*condition); });
+//! Returns when to check a part of an AND or OR: first the parts that need no model, then those that read an answer
+//! from below, then others that change with each row such as random(), and last those that call a model.
+idx_t GetRank(const Expression &part, const column_binding_set_t &model_columns) {
+	if (CallsModel(part)) {
+		return 3;
+	}
+	if (part.IsVolatile() || part.HasSubquery()) {
+		return 2;
+	}
+	return ReadsColumn(part, model_columns) ? 1 : 0;
 }
 
-void SortConditions(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-		SortConditions(op.Cast<LogicalFilter>());
+//! Sorts the parts of an AND or OR. A part that can fail does not see more rows than before.
+void SortParts(vector<unique_ptr<Expression>> &parts, const column_binding_set_t &model_columns) {
+	vector<unique_ptr<Expression>> sorted;
+	for (auto &part : parts) {
+		auto next = sorted.end();
+		if (!CanFail(*part)) {
+			next = std::find_if(sorted.begin(), sorted.end(), [&](const unique_ptr<Expression> &other) {
+				return GetRank(*other, model_columns) > GetRank(*part, model_columns);
+			});
+		}
+		sorted.insert(next, std::move(part));
 	}
-	for (auto &child : op.children) {
-		SortConditions(*child);
+	parts = std::move(sorted);
+}
+
+//! Sorts the parts of each AND and OR in a WHERE or WHEN.
+void SortParts(Expression &expression, bool is_condition, const column_binding_set_t &model_columns) {
+	if (!NeedsModel(expression, model_columns)) {
+		return;
 	}
+	optional_ptr<const Expression> filter;
+	reference_set_t<const Expression> conditions;
+	switch (expression.GetExpressionClass()) {
+	case ExpressionClass::BOUND_AGGREGATE:
+		filter = expression.Cast<BoundAggregateExpression>().GetFilter().get();
+		break;
+	case ExpressionClass::BOUND_CASE:
+		for (auto &check : expression.Cast<BoundCaseExpression>().CaseChecks()) {
+			conditions.insert(*check.when_expr);
+		}
+		break;
+	case ExpressionClass::BOUND_CONJUNCTION:
+		if (is_condition) {
+			auto &parts = expression.Cast<BoundConjunctionExpression>().GetChildrenMutable();
+			SortParts(parts, model_columns);
+			for (auto &part : parts) {
+				conditions.insert(*part);
+			}
+		}
+		break;
+	case ExpressionClass::BOUND_WINDOW:
+		filter = expression.Cast<BoundWindowExpression>().Filter().get();
+		break;
+	default:
+		break;
+	}
+	if (filter) {
+		conditions.insert(*filter);
+	}
+	ExpressionIterator::EnumerateChildren(expression, [&](unique_ptr<Expression> &child) {
+		SortParts(*child, conditions.count(*child) > 0, model_columns);
+	});
+}
+
+//! Checks the conditions that call a model last. DuckDB does not sort conditions that can fail, so
+//! WHERE a % 10 = 0 AND ai_filter(...) would otherwise pay for every row.
+void SortConditions(LogicalOperator &op, const column_binding_set_t &model_columns) {
+	bool is_filter = IsFilter(op);
+	if (is_filter) {
+		std::stable_partition(op.expressions.begin(), op.expressions.end(),
+		                      [](const unique_ptr<Expression> &condition) { return !CallsModel(*condition); });
+	}
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](unique_ptr<Expression> *expression) { SortParts(**expression, is_filter, model_columns); });
 }
 
 //! Adds the IDs of the model calls in an expression.
@@ -2598,20 +2726,328 @@ private:
 	vector<reference<const ParsedExpression>> macros;
 };
 
+//! A condition that decides whether a row needs a part of an expression.
+struct Step {
+	enum class Outcome : uint8_t { IS_TRUE, IS_NOT_TRUE, IS_NOT_FALSE, IS_NULL };
+
+	reference<const Expression> condition;
+	Outcome outcome;
+	//! Whether DuckDB computes the part for all rows although not all need it.
+	bool is_ignored;
+};
+
+//! What a row has to pass before it needs a part of an expression, in the order of the checks.
+using Place = vector<Step>;
+
+//! How many answers of an operator can decide about each other. Each one needs a projection of its own with the
+//! conditions for all others.
+constexpr idx_t MOST_DECIDING_ANSWERS = 32;
+
+//! Returns the parts of an aggregate that it needs only for the rows that pass its FILTER.
+reference_set_t<const Expression> GetFilteredParts(const Expression &aggregate) {
+	reference_set_t<const Expression> parts;
+	if (aggregate.GetExpressionClass() == ExpressionClass::BOUND_WINDOW) {
+		// The other parts of a window apply to all rows, such as its sort keys.
+		for (auto &argument : aggregate.Cast<BoundWindowExpression>().GetChildren()) {
+			parts.insert(*argument);
+		}
+		return parts;
+	}
+	ExpressionIterator::EnumerateChildren(aggregate, [&](const Expression &part) { parts.insert(part); });
+	parts.erase(*aggregate.Cast<BoundAggregateExpression>().GetFilter());
+	return parts;
+}
+
+//! Walks through the expressions of an operator in the order in which it needs their parts. DuckDB evaluates CASE and
+//! COALESCE in this order, but AND and OR only in a WHERE or WHEN. In a SELECT it computes all parts, and an aggregate
+//! computes its arguments also for rows that do not pass its FILTER. AddShortcuts() changes that at the end.
+class NeededParts {
+public:
+	//! Returns whether to skip the parts of the expression.
+	using Visitor = std::function<bool(NeededParts &parts, const Expression &expression, const Place &place)>;
+
+	NeededParts(const column_binding_set_t &model_columns_p, Visitor visitor_p)
+	    : model_columns(model_columns_p), visitor(std::move(visitor_p)) {
+	}
+
+	//! Visits the last of the operators, which start at the root of the plan.
+	void Visit(const vector<reference<LogicalOperator>> &operators) {
+		auto &op = operators.back().get();
+		if (IsProjection(op)) {
+			// LateModelCalls can hand on columns that nothing reads.
+			for (auto &column : FindOutput(operators)) {
+				Visit(*op.expressions[column.column_index.GetIndex()], false);
+			}
+			return;
+		}
+		LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+			Visit(**expression, IsFilter(op));
+			if (IsFilter(op)) {
+				AddStep(**expression, Step::Outcome::IS_TRUE);
+				condition_index++;
+			}
+		});
+	}
+
+	//! Visits the answers that a filter hands on after its conditions. The operators above only read them for the rows
+	//! that pass all conditions.
+	void VisitOutput(const vector<reference<LogicalOperator>> &operators) {
+		if (!IsFilter(operators.back())) {
+			return;
+		}
+		for (auto &column : FindOutput(operators)) {
+			if (model_columns.count(column)) {
+				visitor(*this, BoundColumnRefExpression(LogicalType::ANY, column), place);
+			}
+		}
+	}
+
+	void VisitParts(const Expression &expression) {
+		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &part) { Visit(part, false); });
+	}
+
+	//! Returns which condition of a filter the walk is in.
+	idx_t ConditionIndex() const {
+		return condition_index;
+	}
+
+private:
+	//! Returns the columns of the last operator that the ones above read.
+	static vector<ColumnBinding> FindOutput(const vector<reference<LogicalOperator>> &operators) {
+		auto columns = operators.back().get().GetColumnBindings();
+		column_binding_set_t read_columns;
+		if (FindUsedColumns(vector<reference<LogicalOperator>>(operators.begin(), operators.end() - 1), read_columns)) {
+			columns.erase(std::remove_if(columns.begin(), columns.end(),
+			                             [&](const ColumnBinding &column) { return !read_columns.count(column); }),
+			              columns.end());
+		}
+		return columns;
+	}
+
+	void Visit(const Expression &expression, bool is_condition) {
+		if (visitor(*this, expression, place)) {
+			return;
+		}
+		auto step_count = place.size();
+		if (expression.GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+			auto &case_expression = expression.Cast<BoundCaseExpression>();
+			for (auto &check : case_expression.CaseChecks()) {
+				auto check_step = place.size();
+				Visit(*check.when_expr, true);
+				AddStep(*check.when_expr, Step::Outcome::IS_TRUE);
+				Visit(*check.then_expr, false);
+				RemoveSteps(check_step);
+				AddStep(*check.when_expr, Step::Outcome::IS_NOT_TRUE);
+			}
+			Visit(case_expression.Else(), false);
+		} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+			VisitConjunction(expression, is_condition);
+		} else if (expression.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
+			for (auto &child : expression.Cast<BoundOperatorExpression>().GetChildren()) {
+				Visit(*child, false);
+				AddStep(*child, Step::Outcome::IS_NULL);
+			}
+		} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
+			VisitAggregate(expression, expression.Cast<BoundAggregateExpression>().GetFilter());
+		} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_WINDOW) {
+			VisitAggregate(expression, expression.Cast<BoundWindowExpression>().Filter());
+		} else {
+			VisitParts(expression);
+		}
+		RemoveSteps(step_count);
+	}
+
+	void VisitConjunction(const Expression &conjunction, bool is_condition) {
+		vector<reference<const Expression>> parts;
+		for (auto &part : conjunction.Cast<BoundConjunctionExpression>().GetChildren()) {
+			parts.push_back(*part);
+		}
+		auto outcome = Step::Outcome::IS_NOT_TRUE;
+		if (conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+			outcome = is_condition ? Step::Outcome::IS_TRUE : Step::Outcome::IS_NOT_FALSE;
+		}
+		if (!is_condition) {
+			Sort(parts);
+		}
+		for (auto &part : parts) {
+			Visit(part, is_condition);
+			AddStep(part, outcome, !is_condition);
+		}
+	}
+
+	void VisitAggregate(const Expression &aggregate, const unique_ptr<Expression> &filter) {
+		if (!filter) {
+			VisitParts(aggregate);
+			return;
+		}
+		auto filtered_parts = GetFilteredParts(aggregate);
+		ExpressionIterator::EnumerateChildren(aggregate, [&](const Expression &part) {
+			if (!filtered_parts.count(part) && !RefersToSameObject(part, *filter)) {
+				Visit(part, false);
+			}
+		});
+		vector<reference<const Expression>> conditions;
+		SplitAnd(*filter, conditions);
+		Sort(conditions);
+		for (auto &condition : conditions) {
+			Visit(condition, true);
+			AddStep(condition, Step::Outcome::IS_TRUE, true);
+		}
+		ExpressionIterator::EnumerateChildren(aggregate, [&](const Expression &part) {
+			if (filtered_parts.count(part)) {
+				Visit(part, false);
+			}
+		});
+	}
+
+	static void SplitAnd(const Expression &expression, vector<reference<const Expression>> &parts) {
+		if (expression.GetExpressionType() != ExpressionType::CONJUNCTION_AND) {
+			parts.push_back(expression);
+			return;
+		}
+		for (auto &part : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
+			SplitAnd(*part, parts);
+		}
+	}
+
+	void Sort(vector<reference<const Expression>> &parts) const {
+		std::stable_sort(parts.begin(), parts.end(), [&](const Expression &left, const Expression &right) {
+			return GetRank(left, model_columns) < GetRank(right, model_columns);
+		});
+	}
+
+	//! Adds the step, as one for each part of an AND that must be true or an OR that must not.
+	void AddStep(const Expression &condition, Step::Outcome outcome, bool is_ignored = false) {
+		auto type = condition.GetExpressionType();
+		if ((type == ExpressionType::CONJUNCTION_AND && outcome == Step::Outcome::IS_TRUE) ||
+		    (type == ExpressionType::CONJUNCTION_OR && outcome == Step::Outcome::IS_NOT_TRUE)) {
+			for (auto &part : condition.Cast<BoundConjunctionExpression>().GetChildren()) {
+				AddStep(*part, outcome, is_ignored);
+			}
+			return;
+		}
+		place.push_back({condition, outcome, is_ignored});
+	}
+
+	void RemoveSteps(idx_t new_count) {
+		place.erase(place.begin() + NumericCast<int64_t>(new_count), place.end());
+	}
+
+	//! The columns below the operator that need a model.
+	const column_binding_set_t &model_columns;
+	Visitor visitor;
+	//! The place of the current part.
+	Place place;
+	idx_t condition_index = 0;
+};
+
+//! Returns whether each row that passes the second place also passes the first one.
+bool Includes(const Place &place, const Place &later_place) {
+	for (idx_t i = 0; i < place.size(); i++) {
+		auto &step = place[i];
+		auto is_same = [&](const Step &other) {
+			return step.outcome == other.outcome &&
+			       (RefersToSameObject(step.condition, other.condition) ||
+			        (step.condition.get().Equals(other.condition) && !step.condition.get().IsVolatile()));
+		};
+		// Most places start with the same steps.
+		if ((i >= later_place.size() || !is_same(later_place[i])) &&
+		    std::none_of(later_place.begin(), later_place.end(), is_same)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+//! Finds the places that some rows reach without having been at another one. If all rows reach one, it is the last.
+vector<reference<const Place>> FindFirstPlaces(const vector<Place> &places) {
+	vector<reference<const Place>> result;
+	for (auto &place : places) {
+		if (std::none_of(result.begin(), result.end(),
+		                 [&](const Place &earlier_place) { return Includes(earlier_place, place); })) {
+			result.push_back(place);
+		}
+	}
+	return result;
+}
+
+//! Returns a condition that is true for the rows that pass the step.
+unique_ptr<Expression> PassesStep(const Step &step) {
+	auto condition = step.condition.get().Copy();
+	switch (step.outcome) {
+	case Step::Outcome::IS_TRUE:
+		return condition;
+	case Step::Outcome::IS_NULL: {
+		auto is_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
+		is_null->GetChildrenMutable().push_back(std::move(condition));
+		return std::move(is_null);
+	}
+	case Step::Outcome::IS_NOT_FALSE:
+		return BoundComparisonExpression::Create(ExpressionType::COMPARE_DISTINCT_FROM, std::move(condition),
+		                                         make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+	default:
+		// DuckDB stops at the first part of an AND or OR that decides only if it is a condition itself.
+		auto fails = make_uniq<BoundCaseExpression>(LogicalType::BOOLEAN);
+		fails->CaseChecksMutable().push_back(
+		    {std::move(condition), make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))});
+		fails->ElseMutable() = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
+		return std::move(fails);
+	}
+}
+
+//! Returns a condition that is true for the rows that pass the steps. A WHEN checks them in the same order: 10 / x > 1
+//! still sees only the rows with x <> 0.
+unique_ptr<Expression> PassesSteps(const Place &steps) {
+	vector<unique_ptr<Expression>> conditions;
+	for (auto &step : steps) {
+		conditions.push_back(PassesStep(step));
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(conditions));
+}
+
+//! Returns a condition that is true for the rows that reach one of the places, or nullptr if all rows do.
+unique_ptr<Expression> ReachesPlaces(const vector<Place> &places) {
+	auto first_places = FindFirstPlaces(places);
+	if (first_places.back().get().empty()) {
+		return nullptr;
+	}
+	vector<unique_ptr<Expression>> conditions;
+	for (auto &place : first_places) {
+		conditions.push_back(PassesSteps(place));
+	}
+	return BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(conditions));
+}
+
+//! Splits an AND or OR into its parts, also if it is nested.
+void SplitConjunction(ExpressionType type, unique_ptr<Expression> expression, vector<unique_ptr<Expression>> &parts) {
+	if (expression->GetExpressionType() != type) {
+		parts.push_back(std::move(expression));
+		return;
+	}
+	for (auto &part : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
+		SplitConjunction(type, std::move(part), parts);
+	}
+}
+
+//! Returns the expression for the rows for which the condition is true, and NULL for the others.
+unique_ptr<Expression> ComputeIf(unique_ptr<Expression> condition, unique_ptr<Expression> expression) {
+	auto null = make_uniq<BoundConstantExpression>(Value(expression->GetReturnType()));
+	return make_uniq<BoundCaseExpression>(std::move(condition), std::move(expression), std::move(null));
+}
+
 //! Lets the copies of a model call share one answer. NULLIF(ai_complete(body), 'x') has two, and
 //! SELECT unnest(ai_extract_record(...)) one for each field. Every copy would send its own request, and the answers can
 //! differ.
 class SharedModelCalls {
 public:
 	SharedModelCalls(Binder &binder_p, unique_ptr<LogicalOperator> &root_p,
-	                 const vector<reference<LogicalOperator>> &operators_p)
-	    : binder(binder_p), root(root_p), operators(operators_p), op(operators_p.back()) {
+	                 const vector<reference<LogicalOperator>> &operators_p, column_binding_set_t &model_columns_p,
+	                 bool optimized_p)
+	    : binder(binder_p), root(root_p), operators(operators_p), op(operators_p.back()),
+	      model_columns(model_columns_p), optimized(optimized_p) {
 	}
 
 	void Apply() {
-		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-			SortConditions(op.Cast<LogicalFilter>());
-		}
 		while (auto call = FindCall()) {
 			if (call->condition_index > 0) {
 				SplitFilter(call->condition_index);
@@ -2622,25 +3058,12 @@ public:
 	}
 
 private:
-	enum class Outcome : uint8_t { IS_TRUE, IS_NOT_TRUE, IS_NULL };
-
-	//! A condition that DuckDB checks before it evaluates a part of an expression.
-	struct Step {
-		reference<const Expression> condition;
-		Outcome outcome;
-
-		bool operator==(const Step &other) const {
-			return RefersToSameObject(condition, other.condition) && outcome == other.outcome;
-		}
-	};
-
 	//! A call that can give another result each time, with the places where the operator has it.
 	struct Call {
 		reference<const Expression> expression;
 		//! The first condition of a filter that has the call.
 		idx_t condition_index;
-		//! The steps before each place, in the order in which DuckDB evaluates the places.
-		vector<vector<Step>> places;
+		vector<Place> places;
 	};
 
 	//! Returns whether the call can give another result each time, apart from its arguments.
@@ -2653,72 +3076,87 @@ private:
 		return call.Function().GetStability() == FunctionStability::VOLATILE || (lambda && lambda->IsVolatile());
 	}
 
-	void AddStep(const Expression &condition, Outcome outcome) {
-		steps.push_back({condition, outcome});
-	}
-
-	//! Finds the calls in an expression in the order in which DuckDB evaluates them. AND and OR stop at the condition
-	//! that decides, but only in a WHERE or WHEN. In a SELECT, DuckDB computes both sides.
-	void FindCalls(const Expression &expression, bool is_condition, idx_t condition_index) {
-		auto step_count = steps.size();
-		if (expression.GetExpressionClass() == ExpressionClass::BOUND_CASE) {
-			auto &case_expression = expression.Cast<BoundCaseExpression>();
-			for (auto &check : case_expression.CaseChecks()) {
-				FindCalls(*check.when_expr, true, condition_index);
-				AddStep(*check.when_expr, Outcome::IS_TRUE);
-				FindCalls(*check.then_expr, false, condition_index);
-				steps.back().outcome = Outcome::IS_NOT_TRUE;
-			}
-			FindCalls(case_expression.Else(), false, condition_index);
-		} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION && is_condition) {
-			auto is_and = expression.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
-			for (auto &child : expression.Cast<BoundConjunctionExpression>().GetChildren()) {
-				FindCalls(*child, true, condition_index);
-				AddStep(*child, is_and ? Outcome::IS_TRUE : Outcome::IS_NOT_TRUE);
-			}
-		} else if (expression.GetExpressionType() == ExpressionType::OPERATOR_COALESCE) {
-			for (auto &child : expression.Cast<BoundOperatorExpression>().GetChildren()) {
-				FindCalls(*child, false, condition_index);
-				AddStep(*child, Outcome::IS_NULL);
-			}
-		} else if (IsVolatileCall(expression)) {
-			for (auto &call : calls) {
-				if (AreCopies(call.expression, expression)) {
-					call.places.push_back(steps);
-					return;
+	//! Finds the calls of the operator, in the order in which it needs them, and the answers that it reads from below.
+	void FindCalls() {
+		calls.clear();
+		answers.clear();
+		NeededParts walk(model_columns, [&](NeededParts &parts, const Expression &expression, const Place &place) {
+			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto &column = expression.Cast<BoundColumnRefExpression>().Binding();
+				if (model_columns.count(column)) {
+					answers[column].push_back(place);
 				}
 			}
-			FindCallsInChildren(expression, condition_index);
-			calls.push_back({expression, condition_index, {steps}});
-		} else {
-			FindCallsInChildren(expression, condition_index);
-		}
-		steps.erase(steps.begin() + NumericCast<int64_t>(step_count), steps.end());
+			if (!IsVolatileCall(expression)) {
+				return false;
+			}
+			auto copy = FindCopy(expression);
+			if (copy) {
+				copy->places.push_back(place);
+				return true;
+			}
+			parts.VisitParts(expression);
+			calls.push_back({expression, parts.ConditionIndex(), {place}});
+			return true;
+		});
+		walk.Visit(operators);
+		walk.VisitOutput(operators);
 	}
 
-	void FindCallsInChildren(const Expression &expression, idx_t condition_index) {
-		ExpressionIterator::EnumerateChildren(
-		    expression, [&](const Expression &child) { FindCalls(child, false, condition_index); });
+	optional_ptr<Call> FindCopy(const Expression &expression) {
+		for (auto &call : calls) {
+			if (AreCopies(call.expression, expression)) {
+				return call;
+			}
+		}
+		return nullptr;
 	}
 
 	//! Finds the next call that needs a column of its own.
 	optional_ptr<Call> FindCall() {
-		calls.clear();
-		steps.clear();
-		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
-			for (idx_t i = 0; i < op.expressions.size(); i++) {
-				FindCalls(*op.expressions[i], true, i);
-				AddStep(*op.expressions[i], Outcome::IS_TRUE);
-			}
-		} else {
-			LogicalOperatorVisitor::EnumerateExpressions(
-			    op, [&](unique_ptr<Expression> *expression) { FindCalls(**expression, false, 0); });
-		}
+		FindCalls();
 		for (auto &call : calls) {
 			if (call.places.size() > 1 && IsModelCall(call.expression)) {
 				auto next = FindFirstCall(call);
 				if (next) {
 					return next;
+				}
+			}
+		}
+		return optimized && deciding_count++ < MOST_DECIDING_ANSWERS ? FindDecidingCall() : nullptr;
+	}
+
+	//! Finds a call that decides which rows need another answer, as the first one in the SELECT list
+	//! ai_filter(body, 'a') AND ai_filter(body, 'b') does. DuckDB computes both unless the first one has a column.
+	optional_ptr<Call> FindDecidingCall() {
+		for (auto &call : calls) {
+			auto result = IsModelCall(call.expression) ? FindDecidingCall(call.places, false) : nullptr;
+			if (result) {
+				return result;
+			}
+		}
+		for (auto &entry : answers) {
+			auto result = FindDecidingCall(entry.second, true);
+			if (result) {
+				return result;
+			}
+		}
+		return nullptr;
+	}
+
+	//! Finds a call that decides which rows need the call or answer with these places.
+	optional_ptr<Call> FindDecidingCall(const vector<Place> &places, bool is_below) {
+		auto first_places = FindFirstPlaces(places);
+		if (first_places.back().get().empty()) {
+			return nullptr;
+		}
+		for (auto &place : first_places) {
+			for (auto &step : place.get()) {
+				// DuckDB computes an answer below the operator for all rows, also if a CASE decides about it.
+				auto call = is_below || step.is_ignored ? FindVolatileCall(step.condition) : nullptr;
+				auto result = call ? FindFirstCall(*call) : nullptr;
+				if (result) {
+					return result;
 				}
 			}
 		}
@@ -2734,105 +3172,47 @@ private:
 			if (!condition_call) {
 				return next.get();
 			}
-			auto entry = std::find_if(calls.begin(), calls.end(),
-			                          [&](const Call &other) { return AreCopies(other.expression, *condition_call); });
-			if (entry == calls.end()) {
-				return nullptr;
-			}
-			next = *entry;
+			next = *condition_call;
 		}
 		return nullptr;
 	}
 
 	//! Finds another call in the conditions that decide which rows need the call.
-	static optional_ptr<const Expression> FindCallInConditions(const Call &call) {
-		optional_ptr<const Expression> result;
-		std::function<void(const Expression &)> visit = [&](const Expression &expression) {
-			if (result || AreCopies(call.expression, expression)) {
-				return;
-			}
-			if (IsVolatileCall(expression)) {
-				result = expression;
-				return;
-			}
-			ExpressionIterator::EnumerateChildren(expression, visit);
-		};
-		for (auto &place : FindFirstPlaces(call)) {
+	optional_ptr<Call> FindCallInConditions(const Call &call) {
+		for (auto &place : FindFirstPlaces(call.places)) {
 			for (auto &step : place.get()) {
-				visit(step.condition);
+				auto other = FindVolatileCall(step.condition, call.expression.get());
+				if (other) {
+					return other;
+				}
 			}
 		}
-		return result;
+		return nullptr;
 	}
 
-	//! Finds the places that DuckDB can reach without having been at another one.
-	static vector<reference<const vector<Step>>> FindFirstPlaces(const Call &call) {
-		vector<reference<const vector<Step>>> result;
-		for (auto &place : call.places) {
-			if (std::none_of(result.begin(), result.end(), [&](const vector<Step> &earlier) {
-				    return earlier.size() <= place.size() && std::equal(earlier.begin(), earlier.end(), place.begin());
-			    })) {
-				result.push_back(place);
-			}
+	//! Finds the first call in an expression that can give another result each time.
+	optional_ptr<Call> FindVolatileCall(const Expression &expression,
+	                                    optional_ptr<const Expression> ignored_call = nullptr) {
+		if (ignored_call && AreCopies(*ignored_call, expression)) {
+			return nullptr;
 		}
+		if (IsVolatileCall(expression)) {
+			return FindCopy(expression);
+		}
+		optional_ptr<Call> result;
+		ExpressionIterator::EnumerateChildren(expression, [&](const Expression &child) {
+			result = result ? result : FindVolatileCall(child, ignored_call);
+		});
 		return result;
 	}
 
 	//! Returns a condition that is true for the rows that need the call, or nullptr if all rows need it.
 	static unique_ptr<Expression> NeedsCall(const Call &call) {
-		vector<unique_ptr<Expression>> conditions;
-		for (auto &place : FindFirstPlaces(call)) {
-			if (place.get().empty()) {
-				return nullptr;
-			}
-			conditions.push_back(PassesSteps(place));
-		}
-		auto result = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(conditions));
-		// The condition of a later place can read the answer. It only decides about rows that had no earlier place.
-		ReplaceCopies(result, call.expression, BoundConstantExpression(Value(call.expression.get().GetReturnType())));
-		return result;
-	}
-
-	//! Returns a condition that is true for the rows that pass the steps. It checks them in the same order: 10 / x > 1
-	//! still sees only the rows with x <> 0.
-	static unique_ptr<Expression> PassesSteps(const vector<Step> &steps) {
-		unique_ptr<Expression> result = make_uniq<BoundConstantExpression>(Value::BOOLEAN(true));
-		idx_t end = steps.size();
-		while (end > 0) {
-			idx_t first_true = end;
-			while (first_true > 0 && steps[first_true - 1].outcome == Outcome::IS_TRUE) {
-				first_true--;
-			}
-			idx_t begin = first_true;
-			while (begin > 0 && steps[begin - 1].outcome != Outcome::IS_TRUE) {
-				begin--;
-			}
-			auto checks = make_uniq<BoundCaseExpression>(LogicalType::BOOLEAN);
-			auto no = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
-			for (idx_t i = begin; i < first_true; i++) {
-				auto condition = steps[i].condition.get().Copy();
-				if (steps[i].outcome == Outcome::IS_NULL) {
-					auto is_not_null =
-					    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN);
-					is_not_null->GetChildrenMutable().push_back(std::move(condition));
-					condition = std::move(is_not_null);
-				}
-				checks->CaseChecksMutable().push_back({std::move(condition), no->Copy()});
-			}
-			if (first_true < end) {
-				vector<unique_ptr<Expression>> conditions;
-				for (idx_t i = first_true; i < end; i++) {
-					conditions.push_back(steps[i].condition.get().Copy());
-				}
-				checks->CaseChecksMutable().push_back(
-				    {BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(conditions)),
-				     std::move(result)});
-				checks->ElseMutable() = std::move(no);
-			} else {
-				checks->ElseMutable() = std::move(result);
-			}
-			result = std::move(checks);
-			end = begin;
+		auto result = ReachesPlaces(call.places);
+		if (result) {
+			// The condition of a later place can read the answer. It only decides about rows that had no earlier place.
+			ReplaceCopies(result, call.expression,
+			              BoundConstantExpression(Value(call.expression.get().GetReturnType())));
 		}
 		return result;
 	}
@@ -2862,8 +3242,7 @@ private:
 		auto type = expression->GetReturnType();
 		auto column = expression->Copy();
 		if (auto condition = NeedsCall(call)) {
-			column = make_uniq<BoundCaseExpression>(std::move(condition), std::move(column),
-			                                        make_uniq<BoundConstantExpression>(Value(type)));
+			column = ComputeIf(std::move(condition), std::move(column));
 		}
 		auto table_index = binder.GenerateTableIndex();
 		vector<unique_ptr<Expression>> columns;
@@ -2895,6 +3274,7 @@ private:
 		if (is_filter) {
 			HideFirstColumn(op.Cast<LogicalFilter>(), bindings.size());
 		}
+		AddModelColumns(*op.children[0], model_columns);
 	}
 
 	//! The operators above the filter do not expect another column.
@@ -2923,10 +3303,355 @@ private:
 	//! The operators from the root down to the one that has the calls.
 	const vector<reference<LogicalOperator>> &operators;
 	LogicalOperator &op;
+	//! The columns below the operator that need a model.
+	column_binding_set_t &model_columns;
+	//! Whether DuckDB's optimizer is done with the plan.
+	bool optimized;
 
 	vector<Call> calls;
-	//! The conditions that DuckDB checked before the current place.
-	vector<Step> steps;
+	column_binding_map_t<vector<Place>> answers;
+	idx_t deciding_count = 0;
+};
+
+//! Computes an answer below an operator only for the rows for which the operator reads it. DuckDB computes the columns
+//! of a view or common table expression first, so SELECT coalesce(label, ai_label) FROM labeled would pay for every
+//! row.
+class UnreadAnswers {
+public:
+	UnreadAnswers(Binder &binder_p, unique_ptr<LogicalOperator> &root_p,
+	              const vector<reference<LogicalOperator>> &operators_p, column_binding_set_t &model_columns_p)
+	    : binder(binder_p), root(root_p), operators(operators_p), op(operators_p.back()),
+	      model_columns(model_columns_p) {
+	}
+
+	void Skip() {
+		if (op.children.size() != 1) {
+			return;
+		}
+		FindAnswers();
+		auto unknown = FindTargets();
+		auto child = op.children[0].get();
+		while (!unknown.empty() && op.children[0].get() == child) {
+			// Another answer decides who needs this one, or a column from above the projection. Compute this one last.
+			ComputeLast(answers[unknown.back()]);
+			unknown.pop_back();
+		}
+		if (op.children[0].get() != child) {
+			FindModelColumns(*op.children[0], model_columns);
+			FindAnswers();
+			FindTargets();
+		}
+		for (auto &target : targets) {
+			auto &expression = target.projection.get().expressions[target.index];
+			if (IsComputedIf(*expression, *target.condition)) {
+				continue;
+			}
+			bool is_column =
+			    expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || IsMark(*expression);
+			expression = ComputeIf(std::move(target.condition), std::move(expression));
+			if (is_column) {
+				expression->SetAlias(NEEDED_ROWS_NAME);
+			}
+		}
+	}
+
+	//! Removes the conditions of columns that projections only hand on. They tell which rows of an answer below are
+	//! needed.
+	static void RemoveMarks(LogicalOperator &plan) {
+		if (IsProjection(plan)) {
+			for (auto &expression : plan.expressions) {
+				while (IsMark(*expression)) {
+					expression = std::move(expression->Cast<BoundCaseExpression>().CaseChecksMutable()[0].then_expr);
+				}
+			}
+		}
+		for (auto &child : plan.children) {
+			RemoveMarks(*child);
+		}
+	}
+
+private:
+	//! Starts with a control character, so that no alias in a query is the same.
+	static constexpr const char *NEEDED_ROWS_NAME = "\1ai_needed_rows";
+
+	//! An answer that not all rows need.
+	struct Answer {
+		ColumnBinding column;
+		//! The places where the operator reads the answer.
+		vector<Place> places;
+	};
+
+	//! The column of a projection that can wait, with a condition for the rows that need it.
+	struct Target {
+		reference<LogicalProjection> projection;
+		idx_t index;
+		unique_ptr<Expression> condition;
+	};
+
+	static bool IsMark(const Expression &expression) {
+		return expression.GetExpressionClass() == ExpressionClass::BOUND_CASE &&
+		       expression.GetAlias() == NEEDED_ROWS_NAME;
+	}
+
+	//! Copies a column of a projection into a condition. EXPLAIN would show the alias of a mark there.
+	static unique_ptr<Expression> CopyColumn(const Expression &expression) {
+		auto copy = expression.Copy();
+		if (IsMark(*copy)) {
+			copy->ClearAlias();
+		}
+		return copy;
+	}
+
+	//! Finds the answers that the operator does not read for all rows, in an order in which each can depend on the ones
+	//! before.
+	void FindAnswers() {
+		answers.clear();
+		read_columns.clear();
+		vector<Answer> new_answers;
+		column_binding_map_t<idx_t> positions;
+		NeededParts parts(model_columns, [&](NeededParts &, const Expression &expression, const Place &place) {
+			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto &column = expression.Cast<BoundColumnRefExpression>().Binding();
+				read_columns.insert(column);
+				if (model_columns.count(column)) {
+					auto entry = positions.emplace(column, new_answers.size());
+					if (entry.second) {
+						new_answers.push_back({column, {}});
+					}
+					new_answers[entry.first->second].places.push_back(place);
+				}
+			}
+			return false;
+		});
+		parts.Visit(operators);
+		parts.VisitOutput(operators);
+
+		column_binding_set_t unknown_columns;
+		for (auto &answer : new_answers) {
+			unknown_columns.insert(answer.column);
+		}
+		idx_t step_count = 0;
+		while (!new_answers.empty() && step_count <= MOST_DECIDING_ANSWERS * MOST_DECIDING_ANSWERS / 2) {
+			auto next = std::find_if(new_answers.begin(), new_answers.end(),
+			                         [&](const Answer &answer) { return !DependsOn(answer, unknown_columns); });
+			if (next == new_answers.end()) {
+				// These decide about each other. Compute the one that the operator needs first for more rows.
+				next = new_answers.begin();
+			}
+			unknown_columns.erase(next->column);
+			CutPlaces(next->places, unknown_columns);
+			Answer answer {next->column, {}};
+			for (auto &place : FindFirstPlaces(next->places)) {
+				answer.places.push_back(place);
+				step_count += place.get().size();
+			}
+			if (!answer.places.back().empty()) {
+				answers.push_back(std::move(answer));
+			}
+			new_answers.erase(next);
+		}
+	}
+
+	//! Returns whether another one of the columns decides which rows need the answer.
+	static bool DependsOn(const Answer &answer, const column_binding_set_t &columns) {
+		bool depends = false;
+		for (auto &place : answer.places) {
+			for (auto &step : place) {
+				VisitColumns(step.condition, [&](const BoundColumnRefExpression &column) {
+					depends = depends || (columns.count(column.Binding()) > 0 && column.Binding() != answer.column);
+				});
+			}
+		}
+		return depends;
+	}
+
+	//! Leaves out the steps that are not known when an answer is computed. They can read an earlier answer that not all
+	//! rows have: the operator then does not need that part of the step for the other rows.
+	static void CutPlaces(vector<Place> &places, const column_binding_set_t &unknown_columns) {
+		for (auto &place : places) {
+			auto unknown = std::find_if(place.begin(), place.end(), [&](const Step &step) {
+				auto &condition = step.condition.get();
+				return condition.IsVolatile() || condition.HasSubquery() || ReadsColumn(condition, unknown_columns);
+			});
+			place.erase(unknown, place.end());
+		}
+	}
+
+	//! Moves the call behind an answer above all others that the operator reads.
+	void ComputeLast(const Answer &answer) {
+		auto other_columns = read_columns;
+		other_columns.erase(answer.column);
+		LateModelCalls(binder, root, operators, op.children[0], true).ComputeAfter(std::move(other_columns));
+	}
+
+	//! Finds the columns of projections below that hold the answers. Returns the answers for which a projection cannot
+	//! tell which rows need them.
+	vector<idx_t> FindTargets() {
+		targets.clear();
+		vector<idx_t> unknown;
+		for (idx_t i = 0; i < answers.size(); i++) {
+			unique_ptr<Expression> condition;
+			AddPlaces(answers[i].places, answers[i].column, condition);
+			if (!FindTargets(*op.children[0], answers[i].column, std::move(condition))) {
+				unknown.push_back(i);
+			}
+		}
+		return unknown;
+	}
+
+	bool FindTargets(LogicalOperator &plan, const ColumnBinding &column, unique_ptr<Expression> condition) {
+		if (IsProjection(plan)) {
+			auto &projection = plan.Cast<LogicalProjection>();
+			if (!ReplaceColumns(
+			        condition, projection.table_index,
+			        [&](idx_t index, const LogicalType &) { return CopyColumn(*projection.expressions[index]); }) ||
+			    condition->IsVolatile() || IsLarge(*condition)) {
+				return false;
+			}
+			targets.push_back({projection, column.column_index.GetIndex(), std::move(condition)});
+			return true;
+		}
+		if (plan.type == LogicalOperatorType::LOGICAL_UNION && plan.Cast<LogicalSetOperation>().setop_all) {
+			auto table_index = plan.Cast<LogicalSetOperation>().table_index;
+			bool is_known = true;
+			for (auto &child : plan.children) {
+				auto bindings = child->GetColumnBindings();
+				auto child_condition = condition->Copy();
+				is_known = ReplaceColumns(child_condition, table_index,
+				                          [&](idx_t index, const LogicalType &type) {
+					                          return make_uniq<BoundColumnRefExpression>(type, bindings[index]);
+				                          }) &&
+				           FindTargets(*child, bindings[column.column_index.GetIndex()], std::move(child_condition)) &&
+				           is_known;
+			}
+			return is_known;
+		}
+		// The projection has rows that an operator in between can drop. The condition must not fail for these.
+		if (!HandsOnColumns(plan) || CanFail(*condition) || !AddReader(plan, column, condition)) {
+			return false;
+		}
+		for (auto &child : plan.children) {
+			auto bindings = child->GetColumnBindings();
+			if (std::find(bindings.begin(), bindings.end(), column) != bindings.end()) {
+				return FindTargets(*child, column, std::move(condition));
+			}
+		}
+		return false;
+	}
+
+	//! Extends the condition to the rows that reach one of the places where an operator reads the column.
+	static void AddPlaces(const vector<Place> &places, const ColumnBinding &column, unique_ptr<Expression> &condition) {
+		vector<unique_ptr<Expression>> conditions;
+		if (condition) {
+			SplitConjunction(ExpressionType::CONJUNCTION_OR, std::move(condition), conditions);
+		}
+		for (auto &place : FindFirstPlaces(places)) {
+			auto passes = PassesSteps(place);
+			// The steps before a later place can read the column too. They only decide about rows that had no earlier
+			// place.
+			ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+			    passes, [&](BoundColumnRefExpression &read_column, unique_ptr<Expression> &expression) {
+				    if (read_column.Binding() == column) {
+					    expression = make_uniq<BoundConstantExpression>(Value(read_column.GetReturnType()));
+				    }
+			    });
+			vector<unique_ptr<Expression>> new_conditions;
+			SplitConjunction(ExpressionType::CONJUNCTION_OR, std::move(passes), new_conditions);
+			for (auto &new_condition : new_conditions) {
+				if (std::none_of(conditions.begin(), conditions.end(),
+				                 [&](const unique_ptr<Expression> &other) { return other->Equals(*new_condition); })) {
+					conditions.push_back(std::move(new_condition));
+				}
+			}
+		}
+		condition = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(conditions));
+	}
+
+	//! Extends the condition to the rows for which an operator in between reads the column. Returns false if it needs
+	//! all.
+	bool AddReader(LogicalOperator &reader, const ColumnBinding &column, unique_ptr<Expression> &condition) const {
+		vector<Place> places;
+		NeededParts parts(model_columns, [&](NeededParts &, const Expression &expression, const Place &place) {
+			if (expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+			    expression.Cast<BoundColumnRefExpression>().Binding() == column) {
+				places.push_back(place);
+			}
+			return false;
+		});
+		parts.Visit({reader});
+		CutPlaces(places, {});
+		if (std::any_of(places.begin(), places.end(), [](const Place &place) { return place.empty(); })) {
+			return false;
+		}
+		AddPlaces(places, column, condition);
+		return true;
+	}
+
+	//! Returns whether the condition is too long to repeat it. Each projection can read a column of the last one twice.
+	static bool IsLarge(const Expression &condition) {
+		idx_t count = 0;
+		std::function<void(const Expression &)> add_parts = [&](const Expression &expression) {
+			if (++count < 1000) {
+				ExpressionIterator::EnumerateChildren(expression, add_parts);
+			}
+		};
+		add_parts(condition);
+		return count >= 1000;
+	}
+
+	//! Returns whether the operator hands on columns of its inputs without a change.
+	static bool HandsOnColumns(const LogicalOperator &op) {
+		switch (op.type) {
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		case LogicalOperatorType::LOGICAL_UNNEST:
+			return true;
+		default:
+			return GetSource(op).IsValid() || IsOptimizedJoin(op);
+		}
+	}
+
+	static bool IsComputedIf(const Expression &expression, const Expression &condition) {
+		if (expression.GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+			return false;
+		}
+		auto &case_expression = expression.Cast<BoundCaseExpression>();
+		auto &otherwise = case_expression.Else();
+		return case_expression.CaseChecks().size() == 1 &&
+		       case_expression.CaseChecks()[0].when_expr->Equals(condition) &&
+		       otherwise.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		       otherwise.Cast<BoundConstantExpression>().GetValue().IsNull();
+	}
+
+	using ColumnReplacer = std::function<unique_ptr<Expression>(idx_t index, const LogicalType &type)>;
+
+	//! Replaces the columns of a table in an expression. Returns whether it reads no other columns.
+	static bool ReplaceColumns(unique_ptr<Expression> &expression, TableIndex table_index,
+	                           const ColumnReplacer &replacer) {
+		bool can_replace = true;
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    expression, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &place) {
+			    if (column.Binding().table_index == table_index) {
+				    place = replacer(column.Binding().column_index.GetIndex(), column.GetReturnType());
+			    } else {
+				    can_replace = false;
+			    }
+		    });
+		return can_replace;
+	}
+
+	Binder &binder;
+	//! The whole query.
+	unique_ptr<LogicalOperator> &root;
+	//! The operators from the root down to the one that reads the answers.
+	const vector<reference<LogicalOperator>> &operators;
+	LogicalOperator &op;
+	//! The columns below the operator that need a model.
+	column_binding_set_t &model_columns;
+
+	//! The columns that the operator reads.
+	column_binding_set_t read_columns;
+	vector<Answer> answers;
+	vector<Target> targets;
 };
 
 constexpr const char *ROW_BLOCKS_NAME = "AI_ROW_BLOCKS";
@@ -3060,6 +3785,121 @@ void LimitRowBlocks(LogicalOperator &op) {
 	}
 }
 
+//! Copies the parts of an AND or OR that can be checked before those that call a model. Returns nullptr without such
+//! parts.
+unique_ptr<Expression> GetFirstParts(ExpressionType type, const vector<unique_ptr<Expression>> &parts) {
+	vector<unique_ptr<Expression>> first_parts;
+	for (auto &part : parts) {
+		if (!part->IsVolatile() && !part->HasSubquery()) {
+			first_parts.push_back(part->Copy());
+		}
+	}
+	return first_parts.empty() ? nullptr : BoundConjunctionExpression::Create(type, std::move(first_parts));
+}
+
+void AddShortcuts(unique_ptr<Expression> &expression, bool is_condition);
+
+//! Calls the model only for the rows that pass the FILTER of an aggregate, and checks the FILTER as DuckDB checks a
+//! WHERE.
+void AddFilterShortcuts(Expression &aggregate, unique_ptr<Expression> &filter) {
+	auto filtered_parts = GetFilteredParts(aggregate);
+	vector<unique_ptr<Expression>> conditions;
+	SplitConjunction(ExpressionType::CONJUNCTION_AND, std::move(filter), conditions);
+	std::stable_partition(conditions.begin(), conditions.end(),
+	                      [](const unique_ptr<Expression> &condition) { return !CallsModel(*condition); });
+	auto first_conditions = GetFirstParts(ExpressionType::CONJUNCTION_AND, conditions);
+	ExpressionIterator::EnumerateChildren(aggregate, [&](unique_ptr<Expression> &part) {
+		bool is_filtered = filtered_parts.count(*part) > 0;
+		AddShortcuts(part, false);
+		if (is_filtered && first_conditions && CallsModel(*part)) {
+			part = ComputeIf(first_conditions->Copy(), std::move(part));
+		}
+	});
+	filter = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(conditions));
+	AddShortcuts(filter, true);
+	if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION && CallsModel(*filter)) {
+		filter =
+		    make_uniq<BoundCaseExpression>(std::move(filter), make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)),
+		                                   make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+	}
+}
+
+//! Skips the model calls that cannot change the result of an AND or OR. In a SELECT, DuckDB computes both parts of
+//! paid AND ai_filter(body, ...), so this becomes CASE WHEN NOT paid THEN false ELSE paid AND ai_filter(body, ...) END.
+void AddShortcuts(unique_ptr<Expression> &expression, bool is_condition) {
+	if (!CallsModel(*expression)) {
+		return;
+	}
+	if (expression->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+		auto &case_expression = expression->Cast<BoundCaseExpression>();
+		for (auto &check : case_expression.CaseChecksMutable()) {
+			AddShortcuts(check.when_expr, true);
+			AddShortcuts(check.then_expr, false);
+		}
+		AddShortcuts(case_expression.ElseMutable(), false);
+		return;
+	}
+	if (expression->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
+		auto &aggregate = expression->Cast<BoundAggregateExpression>();
+		if (aggregate.GetFilter()) {
+			AddFilterShortcuts(aggregate, aggregate.GetFilterMutable());
+			return;
+		}
+	}
+	if (expression->GetExpressionClass() == ExpressionClass::BOUND_WINDOW) {
+		auto &window = expression->Cast<BoundWindowExpression>();
+		if (window.Filter()) {
+			AddFilterShortcuts(window, window.FilterMutable());
+			return;
+		}
+	}
+	bool is_conjunction = expression->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION;
+	ExpressionIterator::EnumerateChildren(
+	    *expression, [&](unique_ptr<Expression> &child) { AddShortcuts(child, is_conjunction && is_condition); });
+	if (!is_conjunction || is_condition) {
+		return;
+	}
+	auto type = expression->GetExpressionType();
+	auto check = GetFirstParts(type, expression->Cast<BoundConjunctionExpression>().GetChildren());
+	if (!check) {
+		return;
+	}
+	bool is_or = type == ExpressionType::CONJUNCTION_OR;
+	if (!is_or) {
+		auto fails = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_NOT, LogicalType::BOOLEAN);
+		fails->GetChildrenMutable().push_back(std::move(check));
+		check = std::move(fails);
+	}
+	expression = make_uniq<BoundCaseExpression>(
+	    std::move(check), make_uniq<BoundConstantExpression>(Value::BOOLEAN(is_or)), std::move(expression));
+}
+
+//! Does that before DuckDB's optimizer for count(DISTINCT ai_complete(body)) FILTER (WHERE paid). It would look for the
+//! different answers of all rows first.
+void AddDistinctShortcuts(LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		for (auto &expression : op.expressions) {
+			auto &aggregate = expression->Cast<BoundAggregateExpression>();
+			if (aggregate.IsDistinct() && aggregate.GetFilter() && CallsModel(aggregate)) {
+				AddFilterShortcuts(aggregate, aggregate.GetFilterMutable());
+			}
+		}
+	}
+	for (auto &child : op.children) {
+		AddDistinctShortcuts(*child);
+	}
+}
+
+void AddShortcuts(LogicalOperator &op) {
+	if (!IsOptimizedJoin(op)) {
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    op, [&](unique_ptr<Expression> *expression) { AddShortcuts(*expression, IsFilter(op)); });
+	}
+	for (auto &child : op.children) {
+		AddShortcuts(*child);
+	}
+}
+
 void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator> &plan);
 
 //! Returns whether the rules of another extension see the plan later. They may not know AI_ROW_BLOCKS.
@@ -3091,22 +3931,37 @@ bool CanShareModelCalls(const LogicalOperator &op, bool optimized) {
 	}
 }
 
-//! Lets the copies of each model call share one answer.
-void ShareModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, vector<reference<LogicalOperator>> &parents,
-                     LogicalOperator &op, bool optimized) {
+//! Calls the model once for all copies of a call, and only for the rows that need the answer.
+void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, vector<reference<LogicalOperator>> &parents,
+                    LogicalOperator &op, column_binding_set_t &model_columns, bool optimized) {
 	parents.push_back(op);
-	if (CanShareModelCalls(op, optimized) && CallsModel(op) && !HasSubquery(op)) {
-		SharedModelCalls(binder, root, parents).Apply();
+	if (CanShareModelCalls(op, optimized) && !HasSubquery(op)) {
+		SortConditions(op, model_columns);
+		if (CallsModel(op)) {
+			SharedModelCalls(binder, root, parents, model_columns, optimized).Apply();
+		}
+		if (optimized) {
+			UnreadAnswers(binder, root, parents, model_columns).Skip();
+		}
 	}
 	for (auto &child : op.children) {
-		ShareModelCalls(binder, root, parents, *child, optimized);
+		SaveModelCalls(binder, root, parents, *child, model_columns, optimized);
 	}
 	parents.pop_back();
 }
 
-void ShareModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, bool optimized) {
+void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, bool optimized) {
 	vector<reference<LogicalOperator>> parents;
-	ShareModelCalls(binder, root, parents, *root, optimized);
+	column_binding_set_t model_columns;
+	FindModelColumns(*root, model_columns);
+	SaveModelCalls(binder, root, parents, *root, model_columns, optimized);
+}
+
+void SortConditions(LogicalOperator &plan) {
+	SortConditions(plan, {});
+	for (auto &child : plan.children) {
+		SortConditions(*child);
+	}
 }
 
 //! Runs before DuckDB plans correlated subqueries and before its optimizer, which replace some of the operators that
@@ -3117,8 +3972,9 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 			InlineTables(statement.plan, false);
 		}
 		RepeatedModelCalls(input.context).Replace(*statement.plan);
-		ShareModelCalls(input.binder, statement.plan, false);
+		SaveModelCalls(input.binder, statement.plan, false);
 		MoveModelCalls(input.binder, statement.plan, false);
+		AddDistinctShortcuts(*statement.plan);
 	}
 }
 
@@ -3139,9 +3995,11 @@ void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator>
 		DropRows(input.context, input.optimizer.binder, plan, plan, callers, new_joins, false, 0);
 	}
 	MoveJoinCalls(input.context, input.optimizer.binder, plan, plan, can_share_rows, false, 0);
-	ShareModelCalls(input.optimizer.binder, plan, true);
+	SaveModelCalls(input.optimizer.binder, plan, true);
+	UnreadAnswers::RemoveMarks(*plan);
 	MoveModelCalls(input.optimizer.binder, plan, true);
 	SortConditions(*plan);
+	AddShortcuts(*plan);
 	if (!HasLaterRules(input.context)) {
 		LimitRowBlocks(*plan);
 	}

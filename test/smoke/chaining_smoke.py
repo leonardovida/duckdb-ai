@@ -105,7 +105,7 @@ def run(duckdb_path):
         OLLAMA_BASE_URL=base,
     )
 
-    def query(sql, database=":memory:"):
+    def query_all(sql, database=":memory:"):
         process = subprocess.run(
             [str(duckdb_path), "-unsigned", "-batch", "-bail", "-json", database],
             input="LOAD ai; " + sql,
@@ -116,11 +116,16 @@ def run(duckdb_path):
         )
         assert process.returncode == 0, process.stderr
         output = process.stdout.strip()
-        rows = []
+        results = []
         while output:
             rows, end = json.JSONDecoder().raw_decode(output)
+            results.append(rows)
             output = output[end:].lstrip()
-        return rows
+        return results
+
+    def query(sql, database=":memory:"):
+        results = query_all(sql, database)
+        return results[-1] if results else []
 
     def count(sql, kind="chat"):
         calls.clear()
@@ -553,6 +558,67 @@ def run(duckdb_path):
             rows = query(f"{partners}{select};")
             assert sorted(row["id"] for row in rows) == ids, (select, rows)
             assert len(calls) == expected, (select, len(calls))
+        # A call or an answer that cannot change the result of a row costs nothing. The rows are the same as with a
+        # macro that returns what the mock provider returns.
+        labels = (
+            f"{others}CREATE MACRO reply(prompt) AS 'ok:' || prompt; "
+            "CREATE TABLE labels AS SELECT *, CASE WHEN id % 2 = 0 THEN 'manual ' || id END AS label FROM tickets; "
+            "CREATE VIEW labeled AS SELECT *, MODEL(body) AS answer, MODEL('sum ' || body) AS summary FROM labels; "
+            "CREATE VIEW all_labels AS SELECT id, label, answer FROM labeled UNION ALL SELECT id + 40, NULL, MODEL('b' || id) FROM done; "
+            "CREATE VIEW numbered AS SELECT *, row_number() OVER (PARTITION BY team ORDER BY id) AS number FROM labeled; "
+            "CREATE VIEW page_answers AS SELECT *, MODEL(page) AS answer FROM pages; "
+        )
+        needed_calls = (
+            # Aggregates with a FILTER.
+            ("SELECT count(*) FILTER (WHERE team = 1 AND MODEL(body) LIKE '%3') AS n FROM tickets", 10),
+            ("SELECT count(*) FILTER (WHERE MODEL(body) LIKE '%3' AND team = 1) AS n FROM tickets", 10),
+            ("SELECT team, max(MODEL(body)) FILTER (WHERE id < 8) AS n FROM tickets GROUP BY team", 8),
+            ("SELECT count(DISTINCT MODEL(body)) FILTER (WHERE team = 1) AS n FROM tickets", 10),
+            (
+                "SELECT string_agg(id::VARCHAR, ' ' ORDER BY MODEL(body) DESC) FILTER (WHERE team = 1) AS n FROM tickets",
+                10,
+            ),
+            ("SELECT id, max(MODEL(body)) FILTER (WHERE team = 1) OVER (ORDER BY id) AS n FROM tickets", 10),
+            # AND and OR outside a WHERE. NULL AND false is false, so a NULL needs the call.
+            ("SELECT id, team = 1 AND MODEL(body) LIKE '%3' AS n FROM tickets", 10),
+            ("SELECT id, MODEL(body) LIKE '%3' OR team = 1 AS n FROM tickets", 30),
+            ("SELECT id, label = 'manual 2' AND MODEL(body) LIKE '%3' AS n FROM labels", 21),
+            ("SELECT id, MODEL(body) LIKE '%3' AND MODEL('b' || body) <> '' AS n FROM tickets", 44),
+            ("SELECT id FROM tickets WHERE NOT (MODEL(body) LIKE '%3' AND team = 3)", 10),
+            ("SELECT id FROM tickets WHERE MODEL(body) LIKE '%3' OR team <> 3", 10),
+            # Answers of a view.
+            ("SELECT id, coalesce(label, answer) AS n FROM labeled", 20),
+            ("SELECT id, CASE WHEN team = 1 THEN answer WHEN team = 2 THEN summary END AS n FROM labeled", 20),
+            ("SELECT id, CASE WHEN answer LIKE '%3' THEN summary END AS n FROM labeled", 44),
+            ("SELECT count(*) FILTER (WHERE team = 1 AND answer LIKE '%3') AS n FROM labeled", 10),
+            ("SELECT coalesce(label, answer) AS n, count(*) AS rows FROM labeled GROUP BY n", 20),
+            ("SELECT id FROM labeled WHERE team <> 3 OR answer LIKE '%3'", 10),
+            (
+                "SELECT id, coalesce(label, answer) AS n FROM labeled WHERE id < 10 AND team <> 3 OR answer LIKE '%3'",
+                35,
+            ),
+            ("SELECT id, coalesce(label, answer) AS n FROM labeled ORDER BY id DESC LIMIT 7", 4),
+            ("SELECT id, coalesce(label, answer) AS n FROM all_labels", 57),
+            ("SELECT id, CASE WHEN number = 2 THEN answer END AS n FROM numbered", 4),
+            ("SELECT id, coalesce(label, answer) AS n, answer FROM labeled", 40),
+            # The cast fails for the other page.
+            (
+                "SELECT CASE WHEN page <> 'abc' THEN CASE WHEN page::INTEGER > 5 THEN answer END END AS n FROM page_answers",
+                1,
+            ),
+        )
+        # A call with a prompt of its own ends each query.
+        statements = labels + "".join(f"{select}; SELECT MODEL('end'); " for select, _ in needed_calls)
+        calls.clear()
+        results = query_all(statements.replace("MODEL(", "ai_complete("))[::2]
+        right_results = query_all(statements.replace("MODEL(", "reply("))[::2]
+        assert len(results) == len(right_results) == len(needed_calls), (len(results), len(right_results))
+        prompts = [prompt for _, prompt in calls]
+        for (select, expected), rows, right_rows in zip(needed_calls, results, right_results):
+            end = prompts.index("end")
+            assert end == expected, (select, end)
+            prompts = prompts[end + 1 :]
+            assert sorted(map(json.dumps, rows)) == sorted(map(json.dumps, right_rows)), (select, rows, right_rows)
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
@@ -676,7 +742,7 @@ def run(duckdb_path):
         thread.join()
     print(
         "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, conditions on other tables, "
-        "join conditions, subquery fields, copies, cookbook reruns"
+        "join conditions, unread answers, subquery fields, copies, cookbook reruns"
     )
 
 

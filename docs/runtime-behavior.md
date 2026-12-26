@@ -85,6 +85,26 @@ the other table is more than 100 times larger and has over 1 million rows, or if
 both tables have over 1,000 rows and are joined only on a range such as
 `BETWEEN`.
 
+A row also needs no call if the answer cannot change its result. This query calls
+the model only for tickets without a `manual_label`, although the view asks it
+about every ticket:
+
+```sql
+CREATE VIEW labeled_tickets AS
+SELECT ticket_id, manual_label,
+    ai_classify(body, ['billing', 'technical']) AS ai_label
+FROM tickets;
+
+SELECT ticket_id, coalesce(manual_label, ai_label) AS label
+FROM labeled_tickets;
+```
+
+The same goes for `CASE WHEN is_open THEN ai_label END`, for both sides of `AND`
+and `OR`, and for aggregates such as
+`count(*) FILTER (WHERE is_open AND ai_filter(body, 'is urgent'))`. Version
+0.13.1 and earlier skip these rows only if the model function itself is inside
+the `CASE` or `coalesce()`.
+
 These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
@@ -92,6 +112,9 @@ These queries need more calls than they return rows:
 - An `ORDER BY ... LIMIT` follows a join, a `GROUP BY` or a `UNION ALL` that
   reads the answers. Join, group and limit the input first and call the model on
   the result.
+- A column of another table decides which answers of a view are needed, as in
+  `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
+  after the join instead.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
 
 A `LIMIT` ends the query as soon as enough rows match. For
