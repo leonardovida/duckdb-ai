@@ -54,6 +54,7 @@
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/planner/operator/logical_merge_into.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
@@ -680,8 +681,10 @@ public:
 	}
 
 	//! Computes the answers that are not in the columns last, below an operator that needs them for a part of the rows.
-	void ComputeAfter(column_binding_set_t columns_p) {
+	//! The joins hand on each of these rows of an input only once.
+	void ComputeAfter(column_binding_set_t columns_p, reference_map_t<LogicalOperator, idx_t> joins_p = {}) {
 		required_columns = std::move(columns_p);
+		joins = std::move(joins_p);
 		moves_conditions = false;
 		Apply();
 	}
@@ -713,12 +716,18 @@ private:
 		vector<unique_ptr<Expression>> expressions;
 	};
 
+	//! Returns the input whose rows the operator hands on.
+	optional_idx FindSource(LogicalOperator &op) const {
+		auto join = joins.find(op);
+		return join == joins.end() ? GetSource(op) : join->second;
+	}
+
 	//! Finds the operators from the one that drops rows down to the last projection or filter that calls a model.
 	void FindOperators() {
 		idx_t count = 0;
 		reference<LogicalOperator> op = *plan;
 		while (!HasSubquery(op)) {
-			auto source = IsProjection(op) ? 0 : GetSource(op);
+			auto source = IsProjection(op) ? 0 : FindSource(op);
 			if (!source.IsValid()) {
 				break;
 			}
@@ -933,7 +942,7 @@ private:
 				RemoveLateConditions(op.expressions);
 			}
 			UpdateColumns(op);
-			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(op, GetSource(op).GetIndex());
+			auto projection_map = LogicalOperatorVisitor::GetProjectionMap(op, FindSource(op).GetIndex());
 			if (projection_map) {
 				projection_map->clear();
 			}
@@ -1194,6 +1203,8 @@ private:
 	//! before the model conditions.
 	bool can_skip_joins = false;
 	bool moves_conditions = true;
+	//! Joins that repeat rows, but none that need an answer, with the input that has the answers.
+	reference_map_t<LogicalOperator, idx_t> joins;
 	vector<OutputColumn> output;
 	column_binding_set_t model_columns;
 	column_binding_set_t required_columns;
@@ -4006,12 +4017,14 @@ private:
 
 //! A condition that decides whether a row needs a part of an expression.
 struct Step {
-	enum class Outcome : uint8_t { IS_TRUE, IS_NOT_TRUE, IS_NOT_FALSE, IS_NULL };
+	enum class Outcome : uint8_t { IS_TRUE, IS_NOT_TRUE, IS_NOT_FALSE, IS_NULL, IS_NOT_NULL };
 
 	reference<const Expression> condition;
 	Outcome outcome;
 	//! Whether DuckDB computes the part for all rows although not all need it.
-	bool is_ignored;
+	bool is_ignored = false;
+	//! Keeps a condition that is not a part of the operator.
+	shared_ptr<const Expression> owner = nullptr;
 };
 
 //! What a row has to pass before it needs a part of an expression, in the order of the checks.
@@ -4051,6 +4064,10 @@ public:
 	//! Visits the last of the operators, which start at the root of the plan.
 	void Visit(const vector<reference<LogicalOperator>> &operators) {
 		auto &op = operators.back().get();
+		if (op.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+			VisitActions(op.Cast<LogicalMergeInto>());
+			return;
+		}
 		if (IsProjection(op)) {
 			// LateModelCalls can hand on columns that nothing reads.
 			for (auto &column : FindOutput(operators)) {
@@ -4100,6 +4117,55 @@ private:
 			              columns.end());
 		}
 		return columns;
+	}
+
+	//! Visits the actions of a MERGE INTO. Each row gets the first one that fits it.
+	void VisitActions(LogicalMergeInto &merge) {
+		for (auto &entry : merge.actions) {
+			AddMatchSteps(merge, entry.first);
+			for (auto &action : entry.second) {
+				auto step_count = place.size();
+				if (action->condition) {
+					Visit(*action->condition, true);
+					AddStep(*action->condition, Step::Outcome::IS_TRUE);
+				}
+				for (auto &value : action->expressions) {
+					Visit(*value, false);
+				}
+				RemoveSteps(step_count);
+				if (!action->condition) {
+					break;
+				}
+				AddStep(*action->condition, Step::Outcome::IS_NOT_TRUE);
+			}
+			RemoveSteps(0);
+		}
+	}
+
+	//! Adds the steps for the rows of a MERGE INTO that have a partner in both tables or in one of them only.
+	void AddMatchSteps(LogicalMergeInto &merge, MergeActionCondition rows) {
+		auto &input = *merge.children[0];
+		input.ResolveOperatorTypes();
+		auto columns = input.GetColumnBindings();
+		auto add_step = [&](idx_t index, bool is_null) {
+			if (IsProjection(input) &&
+			    input.expressions[index]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				// DropMatchedRows left out all other rows.
+				return;
+			}
+			auto column = make_shared_ptr<BoundColumnRefExpression>(input.types[index], columns[index]);
+			place.push_back({*column, is_null ? Step::Outcome::IS_NULL : Step::Outcome::IS_NOT_NULL, false, column});
+		};
+		if (merge.source_marker.IsValid()) {
+			bool has_source = rows != MergeActionCondition::WHEN_NOT_MATCHED_BY_SOURCE;
+			add_step(merge.source_marker.GetIndex(), !has_source);
+			if (!has_source) {
+				return;
+			}
+		}
+		if (merge.actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET)) {
+			add_step(merge.row_id_start, rows == MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET);
+		}
 	}
 
 	void Visit(const Expression &expression, bool is_condition) {
@@ -4204,6 +4270,13 @@ private:
 			}
 			return;
 		}
+		bool is_null_test = type == ExpressionType::OPERATOR_IS_NULL || type == ExpressionType::OPERATOR_IS_NOT_NULL;
+		if (is_null_test && outcome != Step::Outcome::IS_NULL) {
+			bool is_null = (type == ExpressionType::OPERATOR_IS_NULL) == (outcome != Step::Outcome::IS_NOT_TRUE);
+			auto &input = *condition.Cast<BoundOperatorExpression>().GetChildren()[0];
+			place.push_back({input, is_null ? Step::Outcome::IS_NULL : Step::Outcome::IS_NOT_NULL, is_ignored});
+			return;
+		}
 		place.push_back({condition, outcome, is_ignored});
 	}
 
@@ -4255,11 +4328,10 @@ unique_ptr<Expression> PassesStep(const Step &step) {
 	switch (step.outcome) {
 	case Step::Outcome::IS_TRUE:
 		return condition;
-	case Step::Outcome::IS_NULL: {
-		auto is_null = make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN);
-		is_null->GetChildrenMutable().push_back(std::move(condition));
-		return std::move(is_null);
-	}
+	case Step::Outcome::IS_NULL:
+		return MakeOperator(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN, std::move(condition));
+	case Step::Outcome::IS_NOT_NULL:
+		return MakeOperator(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, std::move(condition));
 	case Step::Outcome::IS_NOT_FALSE:
 		return BoundComparisonExpression::Create(ExpressionType::COMPARE_DISTINCT_FROM, std::move(condition),
 		                                         make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
@@ -4305,6 +4377,60 @@ void SplitConjunction(ExpressionType type, unique_ptr<Expression> expression, ve
 	for (auto &part : expression->Cast<BoundConjunctionExpression>().GetChildrenMutable()) {
 		SplitConjunction(type, std::move(part), parts);
 	}
+}
+
+//! Returns the column behind the function with which DuckDB compresses or restores it.
+const Expression &SkipCompression(const Expression &expression) {
+	reference<const Expression> column = expression;
+	while (column.get().GetExpressionClass() == ExpressionClass::BOUND_FUNCTION) {
+		auto &call = column.get().Cast<BoundFunctionExpression>();
+		auto &name = call.Function().GetName().GetIdentifierName();
+		if (!StringUtil::StartsWith(name, "__internal_compress") &&
+		    !StringUtil::StartsWith(name, "__internal_decompress")) {
+			break;
+		}
+		column = *call.GetChildren()[0];
+	}
+	return column;
+}
+
+//! Returns whether the column is the ID of a row in the table, which is never NULL.
+bool IsRowId(LogicalOperator &table, const Expression &expression) {
+	auto &column = SkipCompression(expression);
+	if (column.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return false;
+	}
+	auto &binding = column.Cast<BoundColumnRefExpression>().Binding();
+	switch (table.type) {
+	case LogicalOperatorType::LOGICAL_FILTER:
+		return IsRowId(*table.children[0], column);
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &get = table.Cast<LogicalGet>();
+		return binding.table_index == get.table_index && get.GetColumnIndex(binding).IsVirtualColumn();
+	}
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+		return binding.table_index == table.Cast<LogicalProjection>().table_index &&
+		       IsRowId(*table.children[0], *table.expressions[binding.column_index]);
+	default:
+		return false;
+	}
+}
+
+//! Returns whether the column of a joined table is NULL only in the rows without a partner in this table.
+bool ShowsPartner(LogicalOperator &join, idx_t table, const Expression &expression) {
+	if (IsRowId(*join.children[table], expression)) {
+		return true;
+	}
+	if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	auto &column = SkipCompression(expression);
+	auto &conditions = join.Cast<LogicalComparisonJoin>().conditions;
+	return std::any_of(conditions.begin(), conditions.end(), [&](const JoinCondition &condition) {
+		return condition.IsComparison() && condition.GetComparisonType() != ExpressionType::COMPARE_DISTINCT_FROM &&
+		       condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM &&
+		       (table == 0 ? condition.GetLHS() : condition.GetRHS()).Equals(column);
+	});
 }
 
 //! Returns the expression for the rows for which the condition is true, and NULL for the others.
@@ -4759,7 +4885,43 @@ private:
 	void ComputeLast(const Answer &answer) {
 		auto other_columns = read_columns;
 		other_columns.erase(answer.column);
-		LateModelCalls(binder, root, operators, op.children[0], true).ComputeAfter(std::move(other_columns));
+		LateModelCalls(binder, root, operators, op.children[0], true)
+		    .ComputeAfter(std::move(other_columns), FindJoinsWithoutPartners(answer));
+	}
+
+	//! Finds the joins below the operator that repeat a row for each partner, but not the rows that need the answer:
+	//! these have no partner.
+	reference_map_t<LogicalOperator, idx_t> FindJoinsWithoutPartners(const Answer &answer) const {
+		reference_map_t<LogicalOperator, idx_t> joins;
+		reference<LogicalOperator> plan = *op.children[0];
+		while (HandsOnColumns(plan)) {
+			auto &children = plan.get().children;
+			auto input = std::find_if(children.begin(), children.end(), [&](const unique_ptr<LogicalOperator> &child) {
+				auto columns = child->GetColumnBindings();
+				return std::find(columns.begin(), columns.end(), answer.column) != columns.end();
+			});
+			if (input == children.end()) {
+				break;
+			}
+			auto index = NumericCast<idx_t>(input - children.begin());
+			if (!GetSource(plan).IsValid()) {
+				if (!IsOptimizedJoin(plan) || !HasNoPartner(answer, plan, 1 - index)) {
+					break;
+				}
+				joins.emplace(plan, index);
+			}
+			plan = **input;
+		}
+		return joins;
+	}
+
+	//! Returns whether all rows that need the answer have no partner in a joined table.
+	static bool HasNoPartner(const Answer &answer, LogicalOperator &join, idx_t table) {
+		return std::all_of(answer.places.begin(), answer.places.end(), [&](const Place &place) {
+			return std::any_of(place.begin(), place.end(), [&](const Step &step) {
+				return step.outcome == Step::Outcome::IS_NULL && ShowsPartner(join, table, step.condition);
+			});
+		});
 	}
 
 	//! Finds the columns of projections below that hold the answers. Returns the answers for which a projection cannot
@@ -5779,14 +5941,15 @@ bool CanShareModelCalls(const LogicalOperator &op, bool optimized) {
 void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, vector<reference<LogicalOperator>> &parents,
                     LogicalOperator &op, column_binding_set_t &model_columns, bool optimized) {
 	parents.push_back(op);
-	if (CanShareModelCalls(op, optimized) && !HasSubquery(op)) {
+	bool can_share = CanShareModelCalls(op, optimized) && !HasSubquery(op);
+	if (can_share) {
 		SortConditions(op, model_columns);
 		if (CallsModel(op)) {
 			SharedModelCalls(binder, root, parents, model_columns, optimized).Apply();
 		}
-		if (optimized) {
-			UnreadAnswers(binder, root, parents, model_columns).Skip();
-		}
+	}
+	if (optimized && (can_share || op.type == LogicalOperatorType::LOGICAL_MERGE_INTO)) {
+		UnreadAnswers(binder, root, parents, model_columns).Skip();
 	}
 	for (auto &child : op.children) {
 		SaveModelCalls(binder, root, parents, *child, model_columns, optimized);
@@ -5832,12 +5995,55 @@ bool ShowsCompressedColumns(const LogicalOperator &plan) {
 	});
 }
 
+//! Finds the join of a MERGE INTO with its target. Joins with the subqueries of its actions can be above it.
+optional_ptr<LogicalOperator> FindTargetJoin(LogicalOperator &rows, const Expression &row_id) {
+	reference<LogicalOperator> op = *rows.children[0];
+	while (true) {
+		bool is_join = op.get().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		               op.get().type == LogicalOperatorType::LOGICAL_ANY_JOIN;
+		if (is_join && op.get().Cast<LogicalJoin>().join_type == JoinType::LEFT &&
+		    IsRowId(*op.get().children[1], row_id)) {
+			return op.get();
+		}
+		auto source = GetSource(op);
+		if (!source.IsValid()) {
+			return nullptr;
+		}
+		op = *op.get().children[source.GetIndex()];
+	}
+}
+
+//! Leaves out the rows that are in the target of a MERGE INTO already if it only adds new ones. DuckDB joins them with
+//! the target and ignores them later. Without them, the source needs no answers for these rows.
+void DropMatchedRows(LogicalOperator &plan) {
+	for (auto &child : plan.children) {
+		DropMatchedRows(*child);
+	}
+	if (plan.type != LogicalOperatorType::LOGICAL_MERGE_INTO) {
+		return;
+	}
+	auto &merge = plan.Cast<LogicalMergeInto>();
+	auto &rows = *merge.children[0];
+	if (merge.actions.size() > 1 || !merge.actions.count(MergeActionCondition::WHEN_NOT_MATCHED_BY_TARGET)) {
+		return;
+	}
+	auto join = FindTargetJoin(rows, *rows.expressions[merge.row_id_start]);
+	if (!join) {
+		return;
+	}
+	join->Cast<LogicalJoin>().join_type = JoinType::ANTI;
+	for (idx_t i = merge.row_id_start; i < rows.expressions.size(); i++) {
+		rows.expressions[i] = make_uniq<BoundConstantExpression>(Value(rows.expressions[i]->GetReturnType()));
+	}
+}
+
 //! Runs before DuckDB plans correlated subqueries and before its optimizer, which replace some of the operators that
 //! drop rows. An optimizer extension that runs before the optimizer would switch a part of it off.
 void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 	if (statement.plan) {
 		if (PlanCallsModel(*statement.plan)) {
 			InlineTables(statement.plan, false);
+			DropMatchedRows(*statement.plan);
 		}
 		RepeatedModelCalls(input.context).Replace(*statement.plan);
 		if (!Optimizer::OptimizerDisabled(input.context, OptimizerType::CTE_INLINING) &&
