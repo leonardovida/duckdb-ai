@@ -89,6 +89,28 @@ the other table is more than 100 times larger and has over 1 million rows, or if
 both tables have over 1,000 rows and are joined only on a range such as
 `BETWEEN`.
 
+A subquery can also look up an answer for each row of the outer query. The model
+then answers once for each row of the view that is needed, however many rows look
+it up. This query makes 1 call per customer, also for customers with many
+tickets:
+
+```sql
+CREATE VIEW customer_profiles AS
+SELECT customer_id, ai_summarize(notes) AS profile FROM customers;
+
+SELECT ticket_id, (
+    SELECT profile FROM customer_profiles
+    WHERE customer_profiles.customer_id = tickets.customer_id
+) AS profile
+FROM tickets;
+```
+
+The same goes for `EXISTS`, for `LATERAL` and for a view with `ai_agg()`. Version
+0.13.1 and earlier make a new call for each ticket. A model function that you
+write in such a subquery yourself, as in
+`(SELECT ai_summarize(notes) FROM customers WHERE ...)`, still runs for each
+ticket.
+
 A `LIMIT` after the join drops rows as well. This query makes 10 calls, for the
 latest 10 tickets that have a customer:
 
@@ -139,6 +161,8 @@ These queries need more calls than they return rows:
   `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
   after the join instead.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
+- A `SECURE VIEW` that calls a model is part of a join or a subquery, or a `LIMIT`
+  follows it. Only `WHERE` conditions on its columns run before the model.
 
 A `LIMIT` ends the query as soon as enough rows match. For
 `WHERE ai_filter(...) LIMIT 5` the model sees 16 rows first, then 32, 64 and so
