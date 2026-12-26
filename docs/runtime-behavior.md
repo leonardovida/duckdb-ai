@@ -40,12 +40,39 @@ The model sees only the rows that are left after `WHERE`, `LIMIT`, `OFFSET`,
 includes model calls in a view, a subquery or a `WITH` query. Version 0.13.1 and
 earlier do this for `WHERE`, and for `LIMIT` without `ORDER BY` and `OFFSET`.
 
+If a model decides in `WHERE`, the conditions that need no model run first, in
+whatever order you write them. They can read other tables. This query calls the
+model only for tickets that have no label yet:
+
+```sql
+SELECT ticket_id
+FROM tickets
+WHERE ai_filter(body, 'is about billing')
+  AND ticket_id NOT IN (SELECT ticket_id FROM ticket_labels);
+```
+
+The same goes for `IN`, `EXISTS` and
+`created_at > (SELECT max(created_at) FROM ticket_labels)`. A condition that is
+false for the whole query, such as `(SELECT sum(cost) FROM spent) < 10` for a
+budget, stops it before the first call. Version 0.13.1 and earlier call the model
+before they read other tables.
+
+- Several model conditions run in the order in which you write them. Start with
+  the one that drops the most rows.
+- A cast such as `body::INTEGER > 5` also runs before the model and fails for
+  text that is no number. Write `TRY_CAST(body AS INTEGER) > 5`.
+- Read a prompt or a threshold from a table with a subquery, such as
+  `ai_filter(body, (SELECT question FROM settings))`. In a join with `settings`,
+  the model can see rows that the other conditions drop.
+
 These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
   `GROUP BY`.
 - A join, a `GROUP BY` or a `UNION ALL` reads the answers. Join and group the
   input first and call the model on the result.
+- A join drops rows of the table that the model reads. If you only need to know
+  that a row has a match, write `WHERE id IN (SELECT ...)` instead of a join.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
 
 A `LIMIT` ends the query as soon as enough rows match. For

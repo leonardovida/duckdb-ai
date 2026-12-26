@@ -168,7 +168,8 @@ row function. Follow these steps:
 - Model functions run once per input row. Bound the input in a subquery, for
   example `FROM (SELECT * FROM t ORDER BY id LIMIT 100)`, and paginate, join and
   group there too. In 0.13.1 and earlier an outer `ORDER BY ... LIMIT` or
-  `OFFSET` calls the model for every row of the table. Later versions call it
+  `OFFSET` calls the model for every row of the table, and so does `ai_filter`
+  next to `NOT IN (SELECT ...)` in a `WHERE`. Later versions call it
   [only for the rows that are left](runtime-behavior.md#rows-that-cost-a-call).
 - Model functions are `VOLATILE`: re-running a query, or referencing the same
   call in several places, calls the provider again. Save results with

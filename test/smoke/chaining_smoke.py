@@ -203,6 +203,112 @@ def run(duckdb_path):
             rows = query(f"{tickets.replace('range(40)', 'range(3000)')}{select};")
             assert rows == [{"id": i} for i in ids], (select, rows)
             assert len(calls) == expected, (select, len(calls))
+
+        # Conditions that need no model run first, also when they read another table.
+        others = (
+            f"{tickets}CREATE TABLE done AS SELECT * FROM range(37) t(id); "
+            "CREATE TABLE settings AS SELECT 'Is it urgent? ' AS question, 2 AS length, false AS enabled; "
+            "CREATE TABLE prompts AS SELECT i AS version, 'question ' || i AS question FROM range(3) t(i); "
+            "CREATE TABLE pages AS SELECT * FROM (VALUES ('12'), ('abc')) t(page); "
+            "CREATE VIEW steps AS WITH base AS (FROM tickets), final AS (SELECT id, team, ai_complete(body) AS answer "
+            "FROM base) FROM final; "
+            "CREATE VIEW joined AS WITH base AS (FROM tickets) SELECT id, team, ai_complete(body) AS answer FROM base "
+            "WHERE id IN (SELECT id FROM base); "
+        )
+        condition = "ai_complete(body) <> ''"
+        latest = "id = (SELECT max(id) FROM tickets t WHERE t.team = {}.team)"
+        for select, ids in (
+            (f"SELECT id FROM tickets WHERE {condition} AND id IN (SELECT 10 * i FROM range(3) t(i))", [0, 10, 20]),
+            (f"SELECT id FROM tickets WHERE {condition} AND id NOT IN (FROM done)", [37, 38, 39]),
+            (
+                f"SELECT id FROM tickets WHERE {condition} AND NOT EXISTS (FROM done WHERE done.id = tickets.id)",
+                [37, 38, 39],
+            ),
+            (
+                f"SELECT tickets.id FROM tickets LEFT JOIN done USING (id) WHERE done.id IS NULL AND {condition}",
+                [37, 38, 39],
+            ),
+            (f"SELECT id FROM tickets WHERE {condition} AND id > (SELECT max(id) FROM done)", [37, 38, 39]),
+            (f"SELECT id FROM tickets WHERE {condition} AND {latest.format('tickets')}", [36, 37, 38, 39]),
+            (f"DELETE FROM tickets WHERE {condition} AND id NOT IN (FROM done) RETURNING id", [37, 38, 39]),
+            ("SELECT id FROM answers WHERE answer <> '' AND id NOT IN (FROM done)", [37, 38, 39]),
+            (f"SELECT id, answer FROM answers WHERE {latest.format('answers')}", [36, 37, 38, 39]),
+            # The views have common table expressions.
+            (f"SELECT id, answer FROM steps WHERE answer <> '' AND {latest.format('steps')}", [36, 37, 38, 39]),
+            ("SELECT id, answer FROM joined LIMIT 3", [0, 1, 2]),
+            ("SELECT id, answer FROM joined ORDER BY id DESC LIMIT 3", [37, 38, 39]),
+            # The prompt or the threshold is in another table.
+            (
+                "SELECT id FROM tickets WHERE ai_complete((SELECT question FROM settings) || body) <> '' "
+                "AND id NOT IN (FROM done)",
+                [37, 38, 39],
+            ),
+            (
+                "SELECT id FROM tickets WHERE length(ai_complete(body)) > (SELECT length FROM settings) "
+                "AND id NOT IN (FROM done)",
+                [37, 38, 39],
+            ),
+            (
+                "SELECT id FROM tickets, (SELECT question FROM prompts ORDER BY version DESC LIMIT 1) "
+                "WHERE ai_complete(question || body) <> '' AND id NOT IN (FROM done)",
+                [37, 38, 39],
+            ),
+            # These conditions rule out all rows.
+            (f"SELECT id FROM tickets WHERE (SELECT enabled FROM settings) AND {condition}", []),
+            (f"SELECT id FROM tickets WHERE {condition} AND EXISTS (FROM settings WHERE enabled)", []),
+            (f"SELECT id FROM tickets WHERE {condition} AND (SELECT count(*) FROM done) < 10", []),
+            ("SELECT id, answer FROM answers WHERE (SELECT enabled FROM settings)", []),
+        ):
+            calls.clear()
+            rows = query(f"{others}{select};")
+            assert sorted(row["id"] for row in rows) == ids, (select, rows)
+            assert len(calls) == len(ids), (select, len(calls))
+            assert all(row.get("answer", f"ok:x{row['id']}") == f"ok:x{row['id']}" for row in rows), (select, rows)
+        for select, value, expected in (
+            # A correlated subquery reads the answers of a common table expression, which still has one call per row.
+            (
+                "WITH a AS NOT MATERIALIZED (FROM answers) SELECT count(*) AS n FROM a "
+                "WHERE EXISTS (FROM done WHERE done.id = length(a.answer))",
+                40,
+                40,
+            ),
+            # One call for the single row of the other table.
+            (
+                "SELECT count(*) AS n FROM tickets, (SELECT max(question) AS question FROM prompts) "
+                "WHERE ai_complete(question) = 'ok:question ' || team",
+                10,
+                1,
+            ),
+            (
+                "SELECT count(*) AS n FROM (SELECT 1 AS team LIMIT 1) a, LATERAL (SELECT ai_complete(body) AS answer "
+                "FROM tickets WHERE tickets.team = a.team)",
+                10,
+                10,
+            ),
+            # The prompt reads no column of the rows that are left.
+            (
+                "SELECT count(*) AS n FROM tickets WHERE ai_complete('ping') = 'ok:ping' "
+                "AND NOT EXISTS (FROM done WHERE done.id = tickets.id)",
+                3,
+                3,
+            ),
+            # A cast that needs the model condition still runs after it.
+            (
+                "SELECT count(*) AS n FROM pages WHERE ai_complete(page) = 'ok:12' "
+                "AND EXISTS (FROM done WHERE id = page::INTEGER)",
+                1,
+                2,
+            ),
+            (
+                "SELECT count(*) AS n FROM pages WHERE ai_complete(page) = 'ok:12' "
+                "AND page::INTEGER > (SELECT min(id) FROM done)",
+                1,
+                2,
+            ),
+        ):
+            calls.clear()
+            assert query(f"{others}{select};") == [{"n": value}], select
+            assert len(calls) == expected, (select, len(calls))
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 
@@ -325,8 +431,8 @@ def run(duckdb_path):
         server.server_close()
         thread.join()
     print(
-        "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, subquery fields, copies, "
-        "cookbook reruns"
+        "Chaining smoke passed: NULL skip, upstream failure skip, CASE, WHERE, dropped rows, conditions on other tables, "
+        "subquery fields, copies, cookbook reruns"
     )
 
 
