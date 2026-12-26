@@ -34,7 +34,6 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
-#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
@@ -313,9 +312,8 @@ void AddModelColumns(const LogicalOperator &projection, column_binding_set_t &mo
 	}
 }
 
-//! Returns whether the call reads text from a column and can fail for some texts, as body::INTEGER does. A model
-//! accepts any text.
-bool CanFailOnText(const BoundFunctionExpression &call) {
+//! Returns whether the call can fail for some values, as id::TINYINT does. A model accepts any text.
+bool CanFail(const BoundFunctionExpression &call) {
 	if (call.Function().GetErrorMode() == FunctionErrors::CANNOT_ERROR || IsModelFunction(call.Function())) {
 		return false;
 	}
@@ -326,6 +324,14 @@ bool CanFailOnText(const BoundFunctionExpression &call) {
 			return false;
 		}
 	}
+	return true;
+}
+
+//! Returns whether the call reads text from a column and can fail for some texts, as body::INTEGER does.
+bool CanFailOnText(const BoundFunctionExpression &call) {
+	if (!CanFail(call)) {
+		return false;
+	}
 	bool reads_text = false;
 	ExpressionIterator::EnumerateChildren(call, [&](const Expression &argument) {
 		if (TypeVisitor::Contains(argument.GetReturnType(), [](const LogicalType &type) {
@@ -334,8 +340,6 @@ bool CanFailOnText(const BoundFunctionExpression &call) {
 			// Also count the columns that a correlated subquery reads from the query around it.
 			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
 			    argument, [&](const BoundColumnRefExpression &) { reads_text = true; });
-			ExpressionIterator::VisitExpression<BoundReferenceExpression>(
-			    argument, [&](const BoundReferenceExpression &) { reads_text = true; });
 		}
 	});
 	return reads_text;
@@ -349,23 +353,41 @@ bool CanFailOnText(const Expression &expression) {
 	return can_fail;
 }
 
-bool CanFailOnText(const TableFilter &filter) {
-	return filter.filter_type == TableFilterType::EXPRESSION_FILTER &&
-	       CanFailOnText(*filter.Cast<ExpressionFilter>().expr);
-}
-
 bool CanFailOnText(const LogicalOperator &op) {
 	bool can_fail = false;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    op, [&](const unique_ptr<Expression> *expression) { can_fail = can_fail || CanFailOnText(**expression); });
+	return can_fail;
+}
+
+bool CanFail(const Expression &expression) {
+	if (expression.GetExpressionType() == ExpressionType::OPERATOR_TRY) {
+		return false;
+	}
+	bool can_fail = expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	                CanFail(expression.Cast<BoundFunctionExpression>());
+	ExpressionIterator::EnumerateChildren(expression,
+	                                      [&](const Expression &child) { can_fail = can_fail || CanFail(child); });
+	return can_fail;
+}
+
+bool CanFail(const TableFilter &filter) {
+	return filter.filter_type == TableFilterType::EXPRESSION_FILTER && CanFail(*filter.Cast<ExpressionFilter>().expr);
+}
+
+//! Returns whether the operator can fail for some rows.
+bool CanFail(const LogicalOperator &op) {
+	bool can_fail = false;
+	LogicalOperatorVisitor::EnumerateExpressions(
+	    op, [&](const unique_ptr<Expression> *expression) { can_fail = can_fail || CanFail(**expression); });
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		// DuckDB moves conditions into the scan of a table.
 		auto &filters = op.Cast<LogicalGet>().table_filters;
 		for (auto &entry : filters) {
-			can_fail = can_fail || CanFailOnText(entry.Filter());
+			can_fail = can_fail || CanFail(entry.Filter());
 		}
 		for (auto &filter : filters.GetMultiColumnFilters()) {
-			can_fail = can_fail || CanFailOnText(*filter);
+			can_fail = can_fail || CanFail(*filter);
 		}
 	}
 	return can_fail;
@@ -1443,7 +1465,7 @@ private:
 			bool skips_rows = first_block > 0 || !inputs[0].keeps_rows;
 			bool costs_more = PlanCallsModel(other) && (first_block > 0 || other_count > row_count);
 			if (skips_rows &&
-			    (costs_more || HasOperator(other, [](const LogicalOperator &op) { return CanFailOnText(op); }))) {
+			    (costs_more || HasOperator(other, [](const LogicalOperator &op) { return CanFail(op); }))) {
 				can_find_partners = false;
 			}
 		}

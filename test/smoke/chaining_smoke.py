@@ -373,7 +373,7 @@ def run(duckdb_path):
                 1,
                 8,
             ),
-            # DuckDB stops reading the notes when there is no rule, so the cast does not fail on the last ones.
+            # DuckDB stops reading the notes when there is no rule, so the casts do not fail on the last ones.
             (
                 "SELECT n.id FROM (SELECT id, team, code::INTEGER AS code FROM notes) n JOIN "
                 "(FROM rules WHERE word = 'none') r ON r.team = n.team AND contains(ai_complete(word), code::VARCHAR)",
@@ -383,6 +383,12 @@ def run(duckdb_path):
             (
                 "SELECT n.id FROM notes n JOIN (FROM rules WHERE word = 'none') r "
                 "ON r.team = n.team AND n.code::INTEGER > 3 AND contains(ai_complete(word), n.code)",
+                0,
+                0,
+            ),
+            (
+                "SELECT n.id FROM (SELECT id, team, (id // 32)::TINYINT AS page FROM notes) n JOIN "
+                "(FROM rules WHERE word = 'none') r ON r.team = n.team AND contains(ai_complete(word), page::VARCHAR)",
                 0,
                 0,
             ),
