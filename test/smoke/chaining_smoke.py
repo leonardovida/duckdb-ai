@@ -1181,6 +1181,102 @@ def run(duckdb_path):
             statements = f"{merges}SET debug_verify_statement = 'explain_sql_strict'; {merge}; FROM notes ORDER BY ALL;"
             rows = query(statements.replace("MODEL(", "ai_complete("))
             assert rows == query(statements.replace("MODEL(", "reply(")), (merge, rows)
+        # A column of a joined table can decide which tickets need an answer: those that need it for one of their partners,
+        # or without one. 20 tickets have no row in notes, and 2 have a row without a note.
+        partner_tables = (
+            f"{merges}CREATE TABLE teams AS SELECT i AS team, i <> 2 AS active, CASE WHEN i <> 1 THEN 'team ' || i END AS label "
+            "FROM range(3) t(i); CREATE TABLE edits AS SELECT 3 * i AS id, 'edit ' || i AS note FROM range(10) t(i); "
+            "CREATE VIEW short_notes AS SELECT id, lower(note) AS note FROM new_notes; "
+            "CREATE SECURE VIEW private_notes AS SELECT id, note FROM notes WHERE body <> 'x7'; "
+            "CREATE VIEW all_notes AS SELECT id, note FROM new_notes WHERE team = 0 UNION ALL "
+            "SELECT id, MODEL('other ' || body) FROM tickets WHERE team = 1; "
+        )
+        partner_calls = (
+            ("SELECT id, coalesce(n.note, t.note) AS note FROM new_notes t LEFT JOIN notes n USING (id)", 22),
+            ("SELECT id, coalesce(n.note, t.note) AS note FROM notes n RIGHT JOIN new_notes t USING (id)", 22),
+            ("SELECT n.id, coalesce(n.note, t.note) AS note FROM new_notes t RIGHT JOIN notes n USING (id)", 2),
+            (
+                "SELECT t.id, n.id, coalesce(n.note, t.note) AS note FROM new_notes t FULL JOIN repeated n USING (id)",
+                22,
+            ),
+            (
+                "SELECT id, coalesce(n.note, 'new ' || t.note) AS note FROM short_notes t LEFT JOIN notes n USING (id)",
+                22,
+            ),
+            ("SELECT id, coalesce(n.note, t.note) AS note FROM all_notes t LEFT JOIN notes n USING (id)", 11),
+            ("SELECT id, coalesce(n.note, t.note) AS note FROM new_notes t LEFT JOIN private_notes n USING (id)", 23),
+            (
+                "WITH n AS MATERIALIZED (FROM notes WHERE id < 10) SELECT id, coalesce(n.note, t.note) AS note, "
+                "(SELECT count(*) FROM n) AS notes FROM new_notes t LEFT JOIN n USING (id)",
+                31,
+            ),
+            # The ticket has a new text.
+            (
+                "SELECT id, CASE WHEN n.body = t.body THEN n.note ELSE t.note END AS note "
+                "FROM new_notes t LEFT JOIN notes n USING (id)",
+                24,
+            ),
+            (
+                "SELECT id, CASE WHEN n.body <> t.body THEN t.note END AS note FROM new_notes t JOIN notes n USING (id)",
+                4,
+            ),
+            # DuckDB knows from the ranges of the columns that no note is newer.
+            (
+                "SELECT id, CASE WHEN n.note > t.body THEN t.note END AS note FROM new_notes t JOIN notes n USING (id)",
+                0,
+            ),
+            (
+                "SELECT t.id, CASE WHEN n.id > t.id THEN t.note END AS note FROM new_notes t "
+                "LEFT JOIN notes n ON n.body = t.body AND n.id >= t.team",
+                0,
+            ),
+            # Conditions on 1 table and on both of them.
+            (
+                "SELECT id, CASE WHEN g.active THEN t.note END AS note FROM new_notes t LEFT JOIN teams g USING (team)",
+                20,
+            ),
+            (
+                "SELECT id, CASE WHEN g.active OR t.id < 4 THEN t.note END AS note "
+                "FROM new_notes t LEFT JOIN teams g USING (team)",
+                22,
+            ),
+            ("SELECT id, t.note FROM new_notes t LEFT JOIN teams g USING (team) WHERE g.label IS NULL OR t.id < 4", 22),
+            (
+                "SELECT g.label, count(*) FILTER (WHERE g.active AND t.note <> 'ok:x4') AS notes "
+                "FROM new_notes t LEFT JOIN teams g USING (team) GROUP BY ALL",
+                20,
+            ),
+            # Several joined tables.
+            (
+                "SELECT id, coalesce(n.note, e.note, t.note) AS note "
+                "FROM new_notes t LEFT JOIN notes n USING (id) LEFT JOIN edits e USING (id)",
+                18,
+            ),
+            (
+                "SELECT id, coalesce(g.label, n.note, t.note) AS note "
+                "FROM new_notes t LEFT JOIN notes n USING (id) LEFT JOIN teams g ON g.team = n.id % 4",
+                22,
+            ),
+            # The answers that are left have no partner.
+            (
+                "SELECT id, coalesce(n.note, t.note) AS note FROM short_notes t LEFT JOIN notes n USING (id) WHERE n.id IS NULL",
+                20,
+            ),
+            (
+                "SELECT max(t.note) FILTER (WHERE n.body = 'old') AS note "
+                "FROM short_notes t LEFT JOIN notes n USING (id) WHERE n.id IS NULL",
+                0,
+            ),
+            (
+                "SELECT id, coalesce(n.note, t.note) AS note FROM new_notes t LEFT JOIN notes n USING (id) ORDER BY id LIMIT 10",
+                1,
+            ),
+        )
+        check_calls(partner_tables, partner_calls)
+        for select in (partner_calls[0][0], partner_calls[3][0], partner_calls[8][0], partner_calls[16][0]):
+            statements = f"{partner_tables}SET debug_verify_statement = 'explain_sql_strict'; {select} ORDER BY ALL;"
+            rows = query(statements.replace("MODEL(", "ai_complete("))
+            assert rows == query(statements.replace("MODEL(", "reply(")), (select, rows)
         # Reading several fields from a subquery calls once per row.
         assert count("SELECT r.response, r.error FROM (SELECT ai_try_complete('x' || i) AS r FROM range(3) t(i));") == 3
 

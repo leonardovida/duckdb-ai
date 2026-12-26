@@ -7,10 +7,12 @@
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/reference_map.hpp"
 #include "duckdb/common/type_visitor.hpp"
+#include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/execution/physical_operator.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/function/lambda_functions.hpp"
+#include "duckdb/function/scalar/generic_functions.hpp"
 #include "duckdb/function/scalar_macro_function.hpp"
 #include "duckdb/function/window/rows_functions.hpp"
 #include "duckdb/main/attached_database.hpp"
@@ -24,6 +26,7 @@
 #include "duckdb/parser/expression/cast_expression.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression_util.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -4292,14 +4295,67 @@ private:
 	idx_t condition_index = 0;
 };
 
+bool HaveSameCondition(const Step &left, const Step &right) {
+	return RefersToSameObject(left.condition, right.condition) ||
+	       (left.condition.get().Equals(right.condition) && !left.condition.get().IsVolatile());
+}
+
+//! Returns whether each row passes exactly one of the two steps.
+bool AreOpposite(const Step &left, const Step &right) {
+	using Outcome = Step::Outcome;
+	auto have_outcomes = [&](Outcome first, Outcome second) {
+		return (left.outcome == first && right.outcome == second) || (left.outcome == second && right.outcome == first);
+	};
+	return (have_outcomes(Outcome::IS_TRUE, Outcome::IS_NOT_TRUE) ||
+	        have_outcomes(Outcome::IS_NULL, Outcome::IS_NOT_NULL)) &&
+	       HaveSameCondition(left, right);
+}
+
+//! Returns whether another place has all rows that pass the steps of this one except for the one with the index.
+bool HasOtherRows(const Place &other, const Place &place, idx_t index) {
+	bool has_opposite = false;
+	bool has_rows = std::all_of(other.begin(), other.end(), [&](const Step &step) {
+		if (AreOpposite(step, place[index])) {
+			has_opposite = true;
+			return true;
+		}
+		for (idx_t i = 0; i < place.size(); i++) {
+			if (i != index && step.outcome == place[i].outcome && HaveSameCondition(step, place[i])) {
+				return true;
+			}
+		}
+		return false;
+	});
+	return has_rows && has_opposite;
+}
+
+//! Leaves out the steps that only tell two places apart, such as a row with a partner in another table and one without.
+//! The places still have the same rows.
+void JoinPlaces(vector<Place> &places) {
+	bool has_changed = places.size() <= MOST_DECIDING_ANSWERS;
+	while (has_changed) {
+		has_changed = false;
+		for (auto &place : places) {
+			for (idx_t i = place.size(); i-- > 0;) {
+				if (std::any_of(places.begin(), places.end(),
+				                [&](const Place &other) { return HasOtherRows(other, place, i); })) {
+					place.erase(place.begin() + NumericCast<int64_t>(i));
+					has_changed = true;
+				} else if (CanFail(place[i].condition)) {
+					// The steps before can leave out the rows on which it fails.
+					break;
+				}
+			}
+		}
+	}
+}
+
 //! Returns whether each row that passes the second place also passes the first one.
 bool Includes(const Place &place, const Place &later_place) {
 	for (idx_t i = 0; i < place.size(); i++) {
 		auto &step = place[i];
 		auto is_same = [&](const Step &other) {
-			return step.outcome == other.outcome &&
-			       (RefersToSameObject(step.condition, other.condition) ||
-			        (step.condition.get().Equals(other.condition) && !step.condition.get().IsVolatile()));
+			return step.outcome == other.outcome && HaveSameCondition(step, other);
 		};
 		// Most places start with the same steps.
 		if ((i >= later_place.size() || !is_same(later_place[i])) &&
@@ -4320,6 +4376,27 @@ vector<reference<const Place>> FindFirstPlaces(const vector<Place> &places) {
 		}
 	}
 	return result;
+}
+
+bool IsBoolean(const Expression &expression, bool value) {
+	return expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+	       expression.Cast<BoundConstantExpression>().GetValue() == Value::BOOLEAN(value);
+}
+
+//! Returns whether DuckDB knows the result of a comparison from the ranges of its columns, except for NULLs.
+bool IsConstantOrNull(const Expression &expression) {
+	return expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+	       expression.Cast<BoundFunctionExpression>().Function().GetName() == ConstantOrNullFun::Name;
+}
+
+//! Returns whether the expression is what PassesStep() makes for a condition that must not be true.
+bool IsNotTrueTest(const Expression &expression) {
+	if (expression.GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+		return false;
+	}
+	auto &test = expression.Cast<BoundCaseExpression>();
+	return test.CaseChecks().size() == 1 && IsBoolean(*test.CaseChecks()[0].then_expr, false) &&
+	       IsBoolean(test.Else(), true);
 }
 
 //! Returns a condition that is true for the rows that pass the step.
@@ -4394,31 +4471,57 @@ const Expression &SkipCompression(const Expression &expression) {
 	return column;
 }
 
+//! Finds the operator of a common table expression.
+optional_ptr<LogicalOperator> FindTable(LogicalOperator &plan, TableIndex cte_index) {
+	if (plan.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+	    plan.Cast<LogicalMaterializedCTE>().table_index == cte_index) {
+		return plan;
+	}
+	for (auto &child : plan.children) {
+		auto table = FindTable(*child, cte_index);
+		if (table) {
+			return table;
+		}
+	}
+	return nullptr;
+}
+
 //! Returns whether the column is the ID of a row in the table, which is never NULL.
-bool IsRowId(LogicalOperator &table, const Expression &expression) {
+bool IsRowId(LogicalOperator &root, LogicalOperator &table, const Expression &expression) {
 	auto &column = SkipCompression(expression);
 	if (column.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 		return false;
 	}
 	auto &binding = column.Cast<BoundColumnRefExpression>().Binding();
 	switch (table.type) {
+	case LogicalOperatorType::LOGICAL_CTE_REF: {
+		auto &reference = table.Cast<LogicalCTERef>();
+		auto definition = FindTable(root, reference.cte_index);
+		if (!definition || binding.table_index != reference.table_index) {
+			return false;
+		}
+		auto &rows = *definition->children[0];
+		auto columns = rows.GetColumnBindings();
+		return IsRowId(root, rows,
+		               BoundColumnRefExpression(column.GetReturnType(), columns[binding.column_index.GetIndex()]));
+	}
 	case LogicalOperatorType::LOGICAL_FILTER:
-		return IsRowId(*table.children[0], column);
+		return IsRowId(root, *table.children[0], column);
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &get = table.Cast<LogicalGet>();
 		return binding.table_index == get.table_index && get.GetColumnIndex(binding).IsVirtualColumn();
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return binding.table_index == table.Cast<LogicalProjection>().table_index &&
-		       IsRowId(*table.children[0], *table.expressions[binding.column_index]);
+		       IsRowId(root, *table.children[0], *table.expressions[binding.column_index]);
 	default:
 		return false;
 	}
 }
 
 //! Returns whether the column of a joined table is NULL only in the rows without a partner in this table.
-bool ShowsPartner(LogicalOperator &join, idx_t table, const Expression &expression) {
-	if (IsRowId(*join.children[table], expression)) {
+bool ShowsPartner(LogicalOperator &root, LogicalOperator &join, idx_t table, const Expression &expression) {
+	if (IsRowId(root, *join.children[table], expression)) {
 		return true;
 	}
 	if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -4717,15 +4820,903 @@ private:
 	idx_t deciding_count = 0;
 };
 
+//! The partners in a joined table that a condition looks for.
+struct Partners {
+	//! The join of the two tables.
+	reference<LogicalOperator> join;
+	//! The input of the join that has the partners.
+	idx_t table;
+	//! The keys of the partners, and how the keys of a row compare with them.
+	vector<unique_ptr<Expression>> keys;
+	vector<ExpressionType> comparisons;
+	//! The conditions that a partner has to pass on its own.
+	vector<unique_ptr<Expression>> filters;
+
+	bool Equals(const Partners &other) const {
+		return RefersToSameObject(join, other.join) && table == other.table && comparisons == other.comparisons &&
+		       ExpressionUtil::ListEquals(keys, other.keys) && ExpressionUtil::SetEquals(filters, other.filters);
+	}
+};
+
+//! The most mark joins below a model call.
+constexpr idx_t MOST_PARTNER_JOINS = 32;
+
+//! Finds the rows of a table that have a partner in another one. In the end, a mark join below the model call does
+//! that, but the condition that needs it can move to other places before. It has a call in the place of the mark until
+//! then, with the keys of the row as arguments.
+class PartnerMarks {
+public:
+	PartnerMarks(ClientContext &context_p, Binder &binder_p, unique_ptr<LogicalOperator> &root_p, bool can_share_rows_p)
+	    : context(context_p), binder(binder_p), root(root_p), can_share_rows(can_share_rows_p) {
+		FindRepeatedJoins(*root, false);
+	}
+
+	ClientContext &GetContext() const {
+		return context;
+	}
+
+	LogicalOperator &GetPlan() const {
+		return *root;
+	}
+
+	//! Returns whether the query is EXPLAIN (SQL), which cannot show a mark join that compares ranges.
+	bool IsShownAsSQL() const {
+		return root->type == LogicalOperatorType::LOGICAL_EXPLAIN &&
+		       root->Cast<LogicalExplain>().explain_type == ExplainType::EXPLAIN_SQL;
+	}
+
+	//! Returns whether mark joins can read this input of the join before the join itself does. DuckDB keeps its rows in
+	//! memory then.
+	bool CanShareRows(const LogicalOperator &join, idx_t table) const {
+		auto &rows = *join.children[table];
+		if (!can_share_rows || repeated_joins.count(join)) {
+			return false;
+		}
+		// DuckDB reads the first table only if the second one has rows, so it must not fail before.
+		return IsShared(rows) ||
+		       (!PlanCallsModel(rows) &&
+		        !IsMuchLarger(rows.EstimateCardinality(context),
+		                      join.children[1 - table]->EstimateCardinality(context)) &&
+		        (table == 1 || !HasOperator(rows, [](const LogicalOperator &op) { return CanFail(op); })));
+	}
+
+	//! Returns a condition that is true for the rows with one of these partners.
+	unique_ptr<Expression> HasPartner(Partners rows, vector<unique_ptr<Expression>> keys) {
+		idx_t index = 0;
+		while (index < partners.size() && !partners[index].Equals(rows)) {
+			index++;
+		}
+		if (index == partners.size()) {
+			partners.push_back(std::move(rows));
+		}
+		return MakeCall(index, std::move(keys));
+	}
+
+	//! Returns whether a mark join has to compute a part of the condition.
+	static bool NeedsJoin(const Expression &condition) {
+		bool needs_join = IsCall(condition);
+		ExpressionIterator::EnumerateChildren(
+		    condition, [&](const Expression &child) { needs_join = needs_join || NeedsJoin(child); });
+		return needs_join;
+	}
+
+	//! Lets a condition that is not in the plan read the tables that the new joins share.
+	void FollowTables(unique_ptr<Expression> &condition) const {
+		for (auto &places : shared_columns) {
+			UpdateColumns(condition, places);
+		}
+	}
+
+	//! Adds the mark joins for a condition of the operator below it. Returns false if these are too many.
+	bool AddJoins(LogicalOperator &op, unique_ptr<Expression> &condition) {
+		vector<reference<const Expression>> calls;
+		FindCalls(*condition, calls);
+		idx_t count = calls.size();
+		reference<LogicalOperator> input = *op.children[0];
+		while (FindPartners(input).IsValid()) {
+			input = *input.get().children[0];
+			count++;
+		}
+		// A mark join above the other join would not see its table.
+		if (count > MOST_PARTNER_JOINS || std::any_of(calls.begin(), calls.end(), [&](const Expression &call) {
+			    return FindOperator(op.children[0], partners[GetIndex(call)].join);
+		    })) {
+			return false;
+		}
+		ReplaceCalls(op, condition);
+		FollowTables(condition);
+		return true;
+	}
+
+	//! Changes the conditions of answers that moved above a join: only rows without a partner need these.
+	void LeaveJoin(LogicalOperator &plan, const LogicalOperator &join) const {
+		if (RefersToSameObject(plan, join)) {
+			return;
+		}
+		LogicalOperatorVisitor::EnumerateExpressions(
+		    plan, [&](unique_ptr<Expression> *expression) { LeaveJoin(*expression, join); });
+		for (auto &child : plan.children) {
+			LeaveJoin(*child, join);
+		}
+	}
+
+	//! Lets the condition move below the operator if that is a mark join from here.
+	void RemoveMark(const LogicalOperator &op, unique_ptr<Expression> &condition) const {
+		auto index = FindPartners(op);
+		if (!index.IsValid()) {
+			return;
+		}
+		auto &join = op.Cast<LogicalComparisonJoin>();
+		ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+		    condition, [&](BoundColumnRefExpression &column, unique_ptr<Expression> &place) {
+			    if (column.Binding().table_index != join.mark_index) {
+				    return;
+			    }
+			    vector<unique_ptr<Expression>> keys;
+			    for (auto &key : join.conditions) {
+				    keys.push_back(key.GetLHS().Copy());
+			    }
+			    place = MakeCall(index.GetIndex(), std::move(keys));
+		    });
+	}
+
+private:
+	//! Starts with a control character, so that no function in a query has the same name.
+	static constexpr const char *HAS_PARTNER_NAME = "\1ai_has_partner";
+
+	//! Finds the joins in recursive queries, which DuckDB runs once for each step.
+	void FindRepeatedJoins(const LogicalOperator &plan, bool is_repeated) {
+		is_repeated = is_repeated || plan.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
+		if (is_repeated && IsOptimizedJoin(plan)) {
+			repeated_joins.insert(plan);
+		}
+		for (auto &child : plan.children) {
+			FindRepeatedJoins(*child, is_repeated);
+		}
+	}
+
+	bool IsShared(const LogicalOperator &rows) const {
+		return rows.type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		       FindTable(*root, rows.Cast<LogicalCTERef>().cte_index);
+	}
+
+	static unique_ptr<Expression> MakeCall(idx_t index, vector<unique_ptr<Expression>> keys) {
+		vector<LogicalType> types {LogicalType::UBIGINT};
+		vector<unique_ptr<Expression>> arguments;
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value::UBIGINT(index)));
+		for (auto &key : keys) {
+			types.push_back(key->GetReturnType());
+			arguments.push_back(std::move(key));
+		}
+		ScalarFunction function(HAS_PARTNER_NAME, std::move(types), LogicalType::BOOLEAN,
+		                        [](DataChunk &, ExpressionState &, Vector &) {
+			                        throw InvalidInputException("Only a mark join finds the partners of a row");
+		                        });
+		return make_uniq<BoundFunctionExpression>(BoundScalarFunction(function), std::move(arguments), nullptr);
+	}
+
+	static bool IsCall(const Expression &expression) {
+		return expression.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+		       expression.Cast<BoundFunctionExpression>().Function().GetName().GetIdentifierName() == HAS_PARTNER_NAME;
+	}
+
+	static idx_t GetIndex(const Expression &call) {
+		auto &arguments = call.Cast<BoundFunctionExpression>().GetChildren();
+		return arguments[0]->Cast<BoundConstantExpression>().GetValue().GetValue<idx_t>();
+	}
+
+	void LeaveJoin(unique_ptr<Expression> &condition, const LogicalOperator &join) const {
+		ExpressionIterator::EnumerateChildren(*condition,
+		                                      [&](unique_ptr<Expression> &child) { LeaveJoin(child, join); });
+		if (IsCall(*condition) && RefersToSameObject(partners[GetIndex(*condition)].join.get(), join)) {
+			condition = make_uniq<BoundConstantExpression>(Value::BOOLEAN(false));
+		}
+	}
+
+	//! Returns the index of the partners that a mark join from here finds, or nothing for other operators.
+	optional_idx FindPartners(const LogicalOperator &op) const {
+		if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.Cast<LogicalJoin>().join_type != JoinType::MARK) {
+			return optional_idx();
+		}
+		auto entry = new_joins.find(op.Cast<LogicalJoin>().mark_index);
+		return entry == new_joins.end() ? optional_idx() : entry->second;
+	}
+
+	//! Finds the different calls in a condition.
+	static void FindCalls(const Expression &condition, vector<reference<const Expression>> &calls) {
+		if (IsCall(condition) && std::none_of(calls.begin(), calls.end(),
+		                                      [&](const Expression &other) { return other.Equals(condition); })) {
+			calls.push_back(condition);
+		}
+		ExpressionIterator::EnumerateChildren(condition, [&](const Expression &child) { FindCalls(child, calls); });
+	}
+
+	void ReplaceCalls(LogicalOperator &op, unique_ptr<Expression> &condition) {
+		ExpressionIterator::EnumerateChildren(*condition,
+		                                      [&](unique_ptr<Expression> &child) { ReplaceCalls(op, child); });
+		if (IsCall(*condition)) {
+			condition = AddJoin(op, condition->Cast<BoundFunctionExpression>());
+		}
+	}
+
+	//! Adds the mark join for a call, unless the operator has it already. Returns its column.
+	unique_ptr<Expression> AddJoin(LogicalOperator &op, BoundFunctionExpression &call) {
+		auto &arguments = call.GetChildrenMutable();
+		auto index = GetIndex(call);
+		reference<LogicalOperator> input = *op.children[0];
+		for (auto other = FindPartners(input); other.IsValid(); other = FindPartners(input)) {
+			auto &join = input.get().Cast<LogicalComparisonJoin>();
+			if (other.GetIndex() == index && HaveSameKeys(join, arguments)) {
+				return GetMark(join);
+			}
+			input = *join.children[0];
+		}
+		ShareRows(partners[index]);
+		vector<unique_ptr<Expression>> keys;
+		auto rows = ReadPartners(partners[index], keys);
+		vector<JoinCondition> conditions;
+		for (idx_t i = 0; i < keys.size(); i++) {
+			auto &row_key = arguments[i + 1];
+			FollowTables(row_key);
+			conditions.emplace_back(std::move(row_key), std::move(keys[i]), partners[index].comparisons[i]);
+		}
+		auto &place = op.children[0];
+		auto join = JoinRows(context, JoinType::MARK, std::move(place), std::move(rows), std::move(conditions));
+		// Only the rows with a partner count, so NULL is the same as false.
+		join->Cast<LogicalComparisonJoin>().mark_types.clear();
+		join->mark_index = binder.GenerateTableIndex();
+		new_joins.emplace(join->mark_index, index);
+		auto mark = GetMark(*join);
+		place = std::move(join);
+		return mark;
+	}
+
+	//! Lets the join read the partners from a common table expression, which mark joins can read too.
+	void ShareRows(const Partners &rows) {
+		auto &join = rows.join.get();
+		auto &table = join.children[rows.table];
+		if (IsShared(*table)) {
+			return;
+		}
+		auto table_index = binder.GenerateTableIndex();
+		auto columns = GetColumns(*table);
+		auto cardinality = table->EstimateCardinality(context);
+		auto definition = std::move(table);
+		ColumnPlaces places;
+		table = ReadTable(binder, table_index, columns, columns.size(), cardinality, places);
+		CorrelatedColumnBindingReplacer replacer;
+		for (auto &place : places) {
+			replacer.replacement_bindings.emplace_back(place.first, place.second);
+		}
+		replacer.BuildIndex();
+		replacer.VisitOperator(*root);
+		for (auto &other : partners) {
+			for (auto expressions : {&other.keys, &other.filters}) {
+				for (auto &expression : *expressions) {
+					UpdateColumns(expression, places);
+				}
+			}
+		}
+		shared_columns.push_back(std::move(places));
+		auto &query = *FindOperator(root, join);
+		cardinality = query->EstimateCardinality(context);
+		query = make_uniq<LogicalMaterializedCTE>("ai_join_rows", table_index, columns.size(), std::move(definition),
+		                                          std::move(query), CTEMaterialize::CTE_MATERIALIZE_ALWAYS);
+		query->SetEstimatedCardinality(cardinality);
+	}
+
+	//! Finds the place of an operator in the plan.
+	static optional_ptr<unique_ptr<LogicalOperator>> FindOperator(unique_ptr<LogicalOperator> &plan,
+	                                                              const LogicalOperator &op) {
+		if (RefersToSameObject(*plan, op)) {
+			return plan;
+		}
+		for (auto &child : plan->children) {
+			auto place = FindOperator(child, op);
+			if (place) {
+				return place;
+			}
+		}
+		return nullptr;
+	}
+
+	//! Reads the partners again. Adds the places of their keys.
+	unique_ptr<LogicalOperator> ReadPartners(const Partners &rows, vector<unique_ptr<Expression>> &keys) {
+		auto &table = *rows.join.get().children[rows.table];
+		auto columns = GetColumns(table);
+		auto cardinality = table.EstimateCardinality(context);
+		ColumnPlaces places;
+		auto plan =
+		    ReadTable(binder, table.Cast<LogicalCTERef>().cte_index, columns, columns.size(), cardinality, places);
+		for (auto &key : rows.keys) {
+			keys.push_back(key->Copy());
+			UpdateColumns(keys.back(), places);
+		}
+		auto filter = make_uniq<LogicalFilter>();
+		filter->SetEstimatedCardinality(cardinality);
+		filter->children.push_back(std::move(plan));
+		for (auto &condition : rows.filters) {
+			auto copy = condition->Copy();
+			UpdateColumns(copy, places);
+			// More partners count without a condition that needs too many joins.
+			if (AddJoins(*filter, copy)) {
+				filter->expressions.push_back(std::move(copy));
+			}
+		}
+		return filter->expressions.empty() ? std::move(filter->children[0]) : std::move(filter);
+	}
+
+	static bool HaveSameKeys(const LogicalComparisonJoin &join, const vector<unique_ptr<Expression>> &arguments) {
+		for (idx_t i = 0; i < join.conditions.size(); i++) {
+			if (!join.conditions[i].GetLHS().Equals(*arguments[i + 1])) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static unique_ptr<Expression> GetMark(const LogicalJoin &join) {
+		return make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN,
+		                                           ColumnBinding(join.mark_index, ProjectionIndex(0)));
+	}
+
+	ClientContext &context;
+	Binder &binder;
+	//! The whole query.
+	unique_ptr<LogicalOperator> &root;
+	//! Whether a table can be read twice through a common table expression.
+	const bool can_share_rows;
+	reference_set_t<const LogicalOperator> repeated_joins;
+	//! What the calls look for. The first argument of a call is an index.
+	vector<Partners> partners;
+	//! The indexes of the partners that the new mark joins find.
+	unordered_map<TableIndex, idx_t> new_joins;
+	//! Where the columns of the tables are that several joins share.
+	vector<ColumnPlaces> shared_columns;
+};
+
+//! Conditions of which a row has to pass at least one.
+class Alternatives {
+public:
+	//! Adds an alternative that has all of these conditions.
+	void Add(vector<unique_ptr<Expression>> new_conditions) {
+		if (new_conditions.empty()) {
+			is_true = true;
+			return;
+		}
+		conditions.push_back(
+		    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(new_conditions)));
+	}
+
+	bool IsTrue() const {
+		return is_true;
+	}
+
+	bool IsFalse() const {
+		return !is_true && conditions.empty();
+	}
+
+	//! Returns the alternatives as conditions that a row has to pass: none if all rows do.
+	vector<unique_ptr<Expression>> Take() {
+		vector<unique_ptr<Expression>> result;
+		if (!is_true) {
+			result.push_back(conditions.empty() ? make_uniq<BoundConstantExpression>(Value::BOOLEAN(false))
+			                                    : BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR,
+			                                                                         std::move(conditions)));
+		}
+		return result;
+	}
+
+private:
+	bool is_true = false;
+	vector<unique_ptr<Expression>> conditions;
+};
+
+//! The most marks that the conditions on a joined table can need for the rows of one place.
+constexpr idx_t MOST_PARTNER_MARKS = 8;
+
+//! Moves a condition on the rows of a join to one of its tables. The row of a table needs an answer if it is needed for
+//! one of its partners, or without one. In
+//! SELECT coalesce(manual.label, tickets.label) FROM tickets LEFT JOIN manual USING (id)
+//! these are the tickets that have a partner without a label, and those that have none. The new condition can be true
+//! for more rows, but not for fewer.
+class JoinedCondition {
+public:
+	JoinedCondition(PartnerMarks &marks_p, LogicalOperator &join_p, idx_t table_p)
+	    : marks(marks_p), join(join_p), table(table_p),
+	      keeps_rows(KeepsRows(join_p.Cast<LogicalJoin>().join_type, table_p)) {
+		auto columns = join.children[1 - table]->GetColumnBindings();
+		partner_columns = column_binding_set_t(columns.begin(), columns.end());
+		FindConditions();
+	}
+
+	//! Returns nullptr if the condition can be true for all rows of the table.
+	unique_ptr<Expression> Move(unique_ptr<Expression> condition) {
+		vector<unique_ptr<Expression>> places;
+		SplitConjunction(ExpressionType::CONJUNCTION_OR, std::move(condition), places);
+		for (auto &place : places) {
+			AddPlace(std::move(place));
+		}
+		Alternatives result;
+		for (auto &rows : needed_rows) {
+			auto needed = FindNeededRows(rows);
+			if (needed.IsFalse()) {
+				continue;
+			}
+			for (auto &step : needed.Take()) {
+				rows.steps.push_back(std::move(step));
+			}
+			result.Add(std::move(rows.steps));
+		}
+		if (result.IsTrue()) {
+			return nullptr;
+		}
+		return std::move(result.Take()[0]);
+	}
+
+private:
+	//! The rows of the table that pass some steps on their own.
+	struct Rows {
+		vector<unique_ptr<Expression>> steps;
+		//! Whether all of them are needed.
+		bool are_needed = false;
+		//! What a partner has to pass on its own so that the row is needed.
+		Alternatives partners;
+		//! The other conditions for a partner, as marks.
+		Alternatives pairs;
+		//! What the row has to pass if it has no partner.
+		Alternatives without_partner;
+	};
+
+	//! The ways to pass a condition. A row has to pass all steps of one of them.
+	using Ways = vector<vector<unique_ptr<Expression>>>;
+
+	//! Finds the parts of the join conditions that a mark join can check.
+	void FindConditions() {
+		for (auto &condition : join.Cast<LogicalComparisonJoin>().conditions) {
+			if (condition.IsComparison()) {
+				join_conditions.push_back(condition.Copy());
+				if (table == 1) {
+					join_conditions.back().Swap();
+				}
+				auto &key = join_conditions.back();
+				// DuckDB computes the keys of the first table only if the second one has rows.
+				if (key.GetLHS().IsVolatile() || key.GetRHS().IsVolatile() || (table == 1 && CanFail(key.GetRHS())) ||
+				    (!IsEquality(key) && CanFail(key.GetLHS())) || !CanCompare(key.GetComparisonType())) {
+					join_conditions.pop_back();
+					has_all_conditions = false;
+				}
+				continue;
+			}
+			vector<unique_ptr<Expression>> parts;
+			SplitConjunction(ExpressionType::CONJUNCTION_AND, condition.GetJoinExpression().Copy(), parts);
+			for (auto &part : parts) {
+				bool reads_partner = ReadsPartner(*part);
+				if (part->IsVolatile() || CanFail(*part) || (reads_partner && ReadsRow(*part))) {
+					has_all_conditions = false;
+				} else {
+					(reads_partner ? join_filters : join_steps).push_back(std::move(part));
+				}
+			}
+		}
+		can_mark = marks.CanShareRows(join, 1 - table) &&
+		           std::any_of(join_conditions.begin(), join_conditions.end(), IsEquality);
+	}
+
+	//! Returns whether a mark join can compare the row and a partner in this way.
+	bool CanCompare(ExpressionType type) const {
+		bool is_range = type != ExpressionType::COMPARE_EQUAL && type != ExpressionType::COMPARE_NOTEQUAL &&
+		                type != ExpressionType::COMPARE_DISTINCT_FROM &&
+		                type != ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+		return !is_range || !marks.IsShownAsSQL();
+	}
+
+	bool ReadsPartner(const Expression &expression) const {
+		return ReadsColumn(expression, partner_columns);
+	}
+
+	//! Returns whether the expression reads the row itself.
+	bool ReadsRow(const Expression &expression) const {
+		bool reads_row = false;
+		VisitColumns(expression, [&](const BoundColumnRefExpression &column) {
+			reads_row = reads_row || !partner_columns.count(column.Binding());
+		});
+		return reads_row;
+	}
+
+	void AddPlace(unique_ptr<Expression> place) {
+		vector<unique_ptr<Expression>> steps;
+		SplitConjunction(ExpressionType::CONJUNCTION_AND, std::move(place), steps);
+		vector<unique_ptr<Expression>> own_steps;
+		vector<unique_ptr<Expression>> partner_steps;
+		for (auto &step : steps) {
+			(ReadsPartner(*step) ? partner_steps : own_steps).push_back(std::move(step));
+		}
+		auto &rows = GetRows(std::move(own_steps));
+		Ways ways(1);
+		for (auto &step : partner_steps) {
+			ways = Combine(std::move(ways), Split(*step, true));
+		}
+		if (partner_steps.empty() || !can_mark || ways.size() > MOST_PARTNER_MARKS) {
+			rows.are_needed = true;
+			return;
+		}
+		for (auto &way : ways) {
+			AddWay(rows, std::move(way));
+		}
+		if (keeps_rows) {
+			AddWithoutPartner(rows, partner_steps);
+		}
+	}
+
+	//! Returns the rows that pass these steps.
+	Rows &GetRows(vector<unique_ptr<Expression>> steps) {
+		for (auto &rows : needed_rows) {
+			if (ExpressionUtil::SetEquals(rows.steps, steps)) {
+				return rows;
+			}
+		}
+		needed_rows.emplace_back();
+		needed_rows.back().steps = std::move(steps);
+		return needed_rows.back();
+	}
+
+	//! Splits a condition that must be true, or must not be. Its parts can read one of the tables or compare both.
+	Ways Split(const Expression &condition, bool is_true) const {
+		if (ReadsPartner(condition) && ReadsRow(condition)) {
+			auto type = condition.GetExpressionType();
+			auto ways = MakeWays(nullptr);
+			if (IsNotTrueTest(condition)) {
+				ways = Split(*condition.Cast<BoundCaseExpression>().CaseChecks()[0].when_expr, !is_true);
+			} else if (type == ExpressionType::CONJUNCTION_AND || type == ExpressionType::CONJUNCTION_OR) {
+				ways = SplitParts(condition, is_true);
+			} else if (IsConstantOrNull(condition)) {
+				ways = SplitKnownComparison(condition.Cast<BoundFunctionExpression>(), is_true);
+			} else if (!is_true && BoundComparisonExpression::IsComparison(condition)) {
+				ways = SplitComparison(condition.Cast<BoundFunctionExpression>());
+			}
+			if (!ways.empty() && ways.size() <= MOST_PARTNER_MARKS) {
+				return ways;
+			}
+		}
+		return MakeWays(PassesStep({condition, is_true ? Step::Outcome::IS_TRUE : Step::Outcome::IS_NOT_TRUE}));
+	}
+
+	static Ways MakeWays(unique_ptr<Expression> step) {
+		Ways ways;
+		if (step) {
+			ways.emplace_back();
+			ways.back().push_back(std::move(step));
+		}
+		return ways;
+	}
+
+	Ways SplitParts(const Expression &condition, bool is_true) const {
+		bool needs_all_parts = (condition.GetExpressionType() == ExpressionType::CONJUNCTION_AND) == is_true;
+		Ways ways(needs_all_parts ? 1 : 0);
+		// The parts of an OR that only read the partner need one mark together.
+		Alternatives partner_parts;
+		for (auto &part : condition.Cast<BoundConjunctionExpression>().GetChildren()) {
+			auto part_ways = Split(*part, is_true);
+			if (needs_all_parts) {
+				ways = Combine(std::move(ways), part_ways);
+			} else if (!ReadsRow(*part)) {
+				partner_parts.Add(std::move(part_ways[0]));
+			} else {
+				std::move(part_ways.begin(), part_ways.end(), std::back_inserter(ways));
+			}
+		}
+		if (!partner_parts.IsFalse()) {
+			ways.push_back(partner_parts.Take());
+		}
+		return ways;
+	}
+
+	//! Returns the ways to pass a comparison whose result only depends on NULLs.
+	static Ways SplitKnownComparison(const BoundFunctionExpression &comparison, bool is_true) {
+		auto &arguments = comparison.GetChildren();
+		if (!IsBoolean(*arguments[0], true)) {
+			return MakeWays(make_uniq<BoundConstantExpression>(Value::BOOLEAN(!is_true)));
+		}
+		Ways ways(is_true ? 1 : 0);
+		for (idx_t i = 1; i < arguments.size(); i++) {
+			auto type = is_true ? ExpressionType::OPERATOR_IS_NOT_NULL : ExpressionType::OPERATOR_IS_NULL;
+			if (!is_true) {
+				ways.emplace_back();
+			}
+			ways.back().push_back(MakeOperator(type, LogicalType::BOOLEAN, arguments[i]->Copy()));
+		}
+		return ways;
+	}
+
+	//! Returns the ways in which a comparison can be false or NULL.
+	Ways SplitComparison(const BoundFunctionExpression &comparison) const {
+		auto type = comparison.GetExpressionType();
+		reference<const Expression> row = BoundComparisonExpression::Left(comparison);
+		reference<const Expression> partner = BoundComparisonExpression::Right(comparison);
+		if (ReadsPartner(row)) {
+			std::swap(row, partner);
+			type = FlipComparisonExpression(type);
+		}
+		bool is_equality = type == ExpressionType::COMPARE_EQUAL;
+		auto new_type = is_equality ? ExpressionType::COMPARE_DISTINCT_FROM : NegateComparisonExpression(type);
+		auto ways = MakeWays(BoundComparisonExpression::Create(new_type, row.get().Copy(), partner.get().Copy()));
+		if (type == ExpressionType::COMPARE_DISTINCT_FROM || type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			return ways;
+		}
+		auto add_null = [&](const Expression &side) {
+			ways.emplace_back();
+			ways.back().push_back(MakeOperator(ExpressionType::OPERATOR_IS_NULL, LogicalType::BOOLEAN, side.Copy()));
+		};
+		add_null(row);
+		if (!is_equality) {
+			add_null(partner);
+		}
+		return ways;
+	}
+
+	//! Returns the ways to pass two conditions.
+	static Ways Combine(Ways ways, const Ways &other_ways) {
+		Ways result;
+		if (ways.size() * other_ways.size() > MOST_PARTNER_MARKS) {
+			// More rows pass without the other condition.
+			return ways;
+		}
+		for (auto &way : ways) {
+			for (auto &other_way : other_ways) {
+				result.emplace_back();
+				for (auto &steps : {std::cref(way), std::cref(other_way)}) {
+					for (auto &step : steps.get()) {
+						result.back().push_back(step->Copy());
+					}
+				}
+			}
+		}
+		return result;
+	}
+
+	//! Adds the rows that are needed for a partner that passes these steps.
+	void AddWay(Rows &rows, vector<unique_ptr<Expression>> steps) {
+		vector<unique_ptr<Expression>> own_steps;
+		vector<unique_ptr<Expression>> filters;
+		vector<JoinCondition> conditions;
+		for (auto &step : steps) {
+			auto truth = GetPartnerTruth(*step);
+			if (truth == Truth::NEVER) {
+				return;
+			}
+			if (truth == Truth::ALWAYS) {
+				continue;
+			}
+			if (!ReadsPartner(*step)) {
+				own_steps.push_back(std::move(step));
+			} else if (!ReadsRow(*step)) {
+				filters.push_back(std::move(step));
+			} else {
+				AddComparison(std::move(step), conditions);
+			}
+		}
+		if (own_steps.empty() && conditions.empty()) {
+			rows.partners.Add(std::move(filters));
+			return;
+		}
+		for (auto &step : FindPartner(std::move(filters), std::move(conditions))) {
+			own_steps.push_back(std::move(step));
+		}
+		rows.pairs.Add(std::move(own_steps));
+	}
+
+	//! Adds a comparison of the row with a partner. A mark join cannot check other conditions on both, and more rows
+	//! pass without them.
+	void AddComparison(unique_ptr<Expression> step, vector<JoinCondition> &conditions) const {
+		if (!BoundComparisonExpression::IsComparison(*step)) {
+			return;
+		}
+		auto type = step->GetExpressionType();
+		auto &comparison = step->Cast<BoundFunctionExpression>();
+		auto row = std::move(BoundComparisonExpression::LeftMutable(comparison));
+		auto partner = std::move(BoundComparisonExpression::RightMutable(comparison));
+		if (ReadsPartner(*row)) {
+			std::swap(row, partner);
+			type = FlipComparisonExpression(type);
+		}
+		if (!ReadsPartner(*row) && !ReadsRow(*partner) && CanCompare(type)) {
+			conditions.emplace_back(std::move(row), std::move(partner), type);
+		}
+	}
+
+	//! Adds the rows that are needed if they have no partner. Its columns are NULL then.
+	void AddWithoutPartner(Rows &rows, const vector<unique_ptr<Expression>> &partner_steps) const {
+		vector<unique_ptr<Expression>> steps;
+		for (auto &partner_step : partner_steps) {
+			auto step = partner_step->Copy();
+			ReplaceColumns(step, [&](const BoundColumnRefExpression &column) {
+				return partner_columns.count(column.Binding())
+				           ? make_uniq<BoundConstantExpression>(Value(column.GetReturnType()))
+				           : column.Copy();
+			});
+			auto truth = GetTruth(*step);
+			if (truth == Truth::NEVER) {
+				return;
+			}
+			if (truth == Truth::UNKNOWN) {
+				steps.push_back(std::move(step));
+			}
+		}
+		rows.without_partner.Add(std::move(steps));
+	}
+
+	//! Returns what the rows have to pass because of their partners.
+	Alternatives FindNeededRows(Rows &rows) {
+		auto needed = std::move(rows.pairs);
+		bool needs_partners = rows.partners.IsTrue();
+		if (rows.are_needed || (needs_partners && (!keeps_rows || rows.without_partner.IsTrue()))) {
+			// The join itself leaves out other rows.
+			needed.Add({});
+			return needed;
+		}
+		if (!rows.partners.IsFalse()) {
+			needed.Add(FindPartner(rows.partners.Take(), {}));
+		}
+		if (!rows.without_partner.IsFalse()) {
+			auto steps = rows.without_partner.Take();
+			if (has_all_conditions && !needs_partners) {
+				auto has_partner =
+				    BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, FindPartner({}, {}));
+				steps.push_back(
+				    BoundComparisonExpression::Create(ExpressionType::COMPARE_DISTINCT_FROM, std::move(has_partner),
+				                                      make_uniq<BoundConstantExpression>(Value::BOOLEAN(true))));
+			}
+			needed.Add(std::move(steps));
+		}
+		return needed;
+	}
+
+	//! Returns the steps for a row with a partner that passes the filters and conditions.
+	vector<unique_ptr<Expression>> FindPartner(vector<unique_ptr<Expression>> filters,
+	                                           vector<JoinCondition> conditions) {
+		for (auto &condition : join_conditions) {
+			conditions.push_back(condition.Copy());
+		}
+		for (auto &filter : join_filters) {
+			filters.push_back(filter->Copy());
+		}
+		vector<unique_ptr<Expression>> steps;
+		for (auto &step : join_steps) {
+			steps.push_back(step->Copy());
+		}
+		CompareNulls(conditions, filters, steps);
+		Partners partners {join, 1 - table, {}, {}, std::move(filters)};
+		vector<unique_ptr<Expression>> keys;
+		for (auto &condition : conditions) {
+			keys.push_back(std::move(condition.LeftReference()));
+			partners.keys.push_back(std::move(condition.RightReference()));
+			partners.comparisons.push_back(condition.GetComparisonType());
+		}
+		steps.push_back(marks.HasPartner(std::move(partners), std::move(keys)));
+		return steps;
+	}
+
+	//! Lets a mark join compare NULL like other values if it does not only look for equal ones. EXPLAIN (SQL) can then
+	//! show it.
+	static void CompareNulls(vector<JoinCondition> &conditions, vector<unique_ptr<Expression>> &filters,
+	                         vector<unique_ptr<Expression>> &steps) {
+		if (std::all_of(conditions.begin(), conditions.end(), [](const JoinCondition &condition) {
+			    return condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL;
+		    })) {
+			return;
+		}
+		auto add_check = [](vector<unique_ptr<Expression>> &checks, const Expression &value) {
+			checks.push_back(MakeOperator(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, value.Copy()));
+		};
+		for (auto &condition : conditions) {
+			bool is_equality = condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL;
+			if (!is_equality && condition.GetComparisonType() != ExpressionType::COMPARE_NOTEQUAL) {
+				continue;
+			}
+			add_check(filters, condition.GetRHS());
+			if (!is_equality) {
+				add_check(steps, condition.GetLHS());
+			}
+			auto type = is_equality ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_DISTINCT_FROM;
+			condition =
+			    JoinCondition(std::move(condition.LeftReference()), std::move(condition.RightReference()), type);
+		}
+	}
+
+	enum class Truth : uint8_t { ALWAYS, NEVER, UNKNOWN };
+
+	//! Returns whether each partner passes the step.
+	Truth GetPartnerTruth(const Expression &step) const {
+		auto type = step.GetExpressionType();
+		if ((type == ExpressionType::OPERATOR_IS_NULL || type == ExpressionType::OPERATOR_IS_NOT_NULL) &&
+		    ShowsPartner(marks.GetPlan(), join, 1 - table, *step.Cast<BoundOperatorExpression>().GetChildren()[0])) {
+			return type == ExpressionType::OPERATOR_IS_NULL ? Truth::NEVER : Truth::ALWAYS;
+		}
+		return GetTruth(step);
+	}
+
+	//! Returns whether the condition is true for all rows or for none, as far as its constants tell.
+	Truth GetTruth(const Expression &condition) const {
+		if (condition.IsFoldable()) {
+			Value value;
+			if (!ExpressionExecutor::TryEvaluateScalar(marks.GetContext(), condition, value)) {
+				return Truth::UNKNOWN;
+			}
+			return !value.IsNull() && BooleanValue::Get(value) ? Truth::ALWAYS : Truth::NEVER;
+		}
+		if (IsNotTrueTest(condition)) {
+			auto truth = GetTruth(*condition.Cast<BoundCaseExpression>().CaseChecks()[0].when_expr);
+			return truth == Truth::UNKNOWN ? truth : (truth == Truth::NEVER ? Truth::ALWAYS : Truth::NEVER);
+		}
+		if (IsConstantOrNull(condition)) {
+			auto &arguments = condition.Cast<BoundFunctionExpression>().GetChildren();
+			bool is_never = !IsBoolean(*arguments[0], true) ||
+			                std::any_of(arguments.begin(), arguments.end(),
+			                            [&](const unique_ptr<Expression> &argument) { return IsNull(*argument); });
+			return is_never ? Truth::NEVER : Truth::UNKNOWN;
+		}
+		auto type = condition.GetExpressionType();
+		if (BoundComparisonExpression::IsComparison(condition) && type != ExpressionType::COMPARE_DISTINCT_FROM &&
+		    type != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			auto &comparison = condition.Cast<BoundFunctionExpression>();
+			bool has_null = IsNull(BoundComparisonExpression::Left(comparison)) ||
+			                IsNull(BoundComparisonExpression::Right(comparison));
+			return has_null ? Truth::NEVER : Truth::UNKNOWN;
+		}
+		if (type != ExpressionType::CONJUNCTION_AND && type != ExpressionType::CONJUNCTION_OR) {
+			return Truth::UNKNOWN;
+		}
+		// One false part decides about an AND, one true part about an OR.
+		auto deciding = type == ExpressionType::CONJUNCTION_AND ? Truth::NEVER : Truth::ALWAYS;
+		auto truth = deciding == Truth::NEVER ? Truth::ALWAYS : Truth::NEVER;
+		for (auto &part : condition.Cast<BoundConjunctionExpression>().GetChildren()) {
+			auto part_truth = GetTruth(*part);
+			if (part_truth == deciding) {
+				return deciding;
+			}
+			if (part_truth == Truth::UNKNOWN) {
+				truth = Truth::UNKNOWN;
+			}
+		}
+		return truth;
+	}
+
+	bool IsNull(const Expression &expression) const {
+		Value value;
+		return expression.IsFoldable() &&
+		       ExpressionExecutor::TryEvaluateScalar(marks.GetContext(), expression, value) && value.IsNull();
+	}
+
+	PartnerMarks &marks;
+	LogicalOperator &join;
+	//! The input of the join that the condition moves to.
+	const idx_t table;
+	//! Whether the join returns the rows of the table that have no partner.
+	const bool keeps_rows;
+	column_binding_set_t partner_columns;
+	//! The conditions of the join, with the columns of the partner on the right.
+	vector<JoinCondition> join_conditions;
+	//! The conditions of the join that only read the partner, and those that only read the row.
+	vector<unique_ptr<Expression>> join_filters;
+	vector<unique_ptr<Expression>> join_steps;
+	bool has_all_conditions = true;
+	//! Whether new joins can compute marks.
+	bool can_mark = false;
+	vector<Rows> needed_rows;
+};
+
 //! Computes an answer below an operator only for the rows for which the operator reads it. DuckDB computes the columns
 //! of a view or common table expression first, so SELECT coalesce(label, ai_label) FROM labeled would pay for every
 //! row.
 class UnreadAnswers {
 public:
 	UnreadAnswers(Binder &binder_p, unique_ptr<LogicalOperator> &root_p,
-	              const vector<reference<LogicalOperator>> &operators_p, column_binding_set_t &model_columns_p)
+	              const vector<reference<LogicalOperator>> &operators_p, column_binding_set_t &model_columns_p,
+	              PartnerMarks &marks_p)
 	    : binder(binder_p), root(root_p), operators(operators_p), op(operators_p.back()),
-	      model_columns(model_columns_p) {
+	      model_columns(model_columns_p), marks(marks_p) {
 	}
 
 	void Skip() {
@@ -4733,7 +5724,8 @@ public:
 			return;
 		}
 		FindAnswers();
-		auto unknown = FindTargets();
+		auto unknown = FindTargets(true);
+		bool is_known = unknown.empty();
 		auto child = op.children[0].get();
 		while (!unknown.empty() && op.children[0].get() == child) {
 			// Another answer decides who needs this one, or a column from above the projection. Compute this one last.
@@ -4743,24 +5735,31 @@ public:
 		if (op.children[0].get() != child) {
 			FindModelColumns(*op.children[0], model_columns);
 			FindAnswers();
-			FindTargets();
+		}
+		if (!is_known) {
+			FindTargets(false);
 		}
 		for (auto &target : targets) {
-			auto &expression = target.projection.get().expressions[target.index];
+			auto &projection = target.projection.get();
+			marks.FollowTables(target.condition);
+			if (CallsModel(projection) && !marks.AddJoins(projection, target.condition)) {
+				continue;
+			}
+			auto &expression = projection.expressions[target.index];
 			if (IsComputedIf(*expression, *target.condition)) {
 				continue;
 			}
-			bool is_column =
-			    expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF || IsMark(*expression);
+			bool is_mark = expression->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ||
+			               IsMark(*expression) || PartnerMarks::NeedsJoin(*target.condition);
 			expression = ComputeIf(std::move(target.condition), std::move(expression));
-			if (is_column) {
+			if (is_mark) {
 				expression->SetAlias(NEEDED_ROWS_NAME);
 			}
 		}
 	}
 
-	//! Removes the conditions of columns that projections only hand on. They tell which rows of an answer below are
-	//! needed.
+	//! Removes the conditions of columns that projections only hand on, and those that need the partners in a joined
+	//! table. They tell which rows of an answer below are needed.
 	static void RemoveMarks(LogicalOperator &plan) {
 		if (IsProjection(plan)) {
 			for (auto &expression : plan.expressions) {
@@ -4797,13 +5796,13 @@ private:
 		       expression.GetAlias() == NEEDED_ROWS_NAME;
 	}
 
-	//! Copies a column of a projection into a condition. EXPLAIN would show the alias of a mark there.
+	//! Copies a column of a projection into a condition, without its mark.
 	static unique_ptr<Expression> CopyColumn(const Expression &expression) {
-		auto copy = expression.Copy();
-		if (IsMark(*copy)) {
-			copy->ClearAlias();
+		reference<const Expression> column = expression;
+		while (IsMark(column)) {
+			column = *column.get().Cast<BoundCaseExpression>().CaseChecks()[0].then_expr;
 		}
-		return copy;
+		return column.get().Copy();
 	}
 
 	//! Finds the answers that the operator does not read for all rows, in an order in which each can depend on the ones
@@ -4844,6 +5843,7 @@ private:
 			}
 			unknown_columns.erase(next->column);
 			CutPlaces(next->places, unknown_columns);
+			JoinPlaces(next->places);
 			Answer answer {next->column, {}};
 			for (auto &place : FindFirstPlaces(next->places)) {
 				answer.places.push_back(place);
@@ -4869,15 +5869,23 @@ private:
 		return depends;
 	}
 
-	//! Leaves out the steps that are not known when an answer is computed. They can read an earlier answer that not all
-	//! rows have: the operator then does not need that part of the step for the other rows.
+	//! Leaves out the steps that are not known when an answer is computed: more rows pass without them. The other steps
+	//! can read an earlier answer that not all rows have: the operator then does not need that part of the step for the
+	//! other rows.
 	static void CutPlaces(vector<Place> &places, const column_binding_set_t &unknown_columns) {
 		for (auto &place : places) {
-			auto unknown = std::find_if(place.begin(), place.end(), [&](const Step &step) {
-				auto &condition = step.condition.get();
-				return condition.IsVolatile() || condition.HasSubquery() || ReadsColumn(condition, unknown_columns);
-			});
-			place.erase(unknown, place.end());
+			Place known_steps;
+			for (idx_t i = 0; i < place.size(); i++) {
+				auto &condition = place[i].condition.get();
+				bool is_known =
+				    !condition.IsVolatile() && !condition.HasSubquery() && !ReadsColumn(condition, unknown_columns);
+				// A step can rely on the ones before it, as 10 / x > 1 does on x <> 0.
+				bool can_rely = known_steps.size() == i;
+				if (is_known && (can_rely || !CanFail(condition))) {
+					known_steps.push_back(place[i]);
+				}
+			}
+			place = std::move(known_steps);
 		}
 	}
 
@@ -4885,8 +5893,11 @@ private:
 	void ComputeLast(const Answer &answer) {
 		auto other_columns = read_columns;
 		other_columns.erase(answer.column);
-		LateModelCalls(binder, root, operators, op.children[0], true)
-		    .ComputeAfter(std::move(other_columns), FindJoinsWithoutPartners(answer));
+		auto joins = FindJoinsWithoutPartners(answer);
+		LateModelCalls(binder, root, operators, op.children[0], true).ComputeAfter(std::move(other_columns), joins);
+		for (auto &join : joins) {
+			marks.LeaveJoin(*op.children[0], join.first);
+		}
 	}
 
 	//! Finds the joins below the operator that repeat a row for each partner, but not the rows that need the answer:
@@ -4916,36 +5927,41 @@ private:
 	}
 
 	//! Returns whether all rows that need the answer have no partner in a joined table.
-	static bool HasNoPartner(const Answer &answer, LogicalOperator &join, idx_t table) {
+	bool HasNoPartner(const Answer &answer, LogicalOperator &join, idx_t table) const {
 		return std::all_of(answer.places.begin(), answer.places.end(), [&](const Place &place) {
 			return std::any_of(place.begin(), place.end(), [&](const Step &step) {
-				return step.outcome == Step::Outcome::IS_NULL && ShowsPartner(join, table, step.condition);
+				return step.outcome == Step::Outcome::IS_NULL && ShowsPartner(*root, join, table, step.condition);
 			});
 		});
 	}
 
 	//! Finds the columns of projections below that hold the answers. Returns the answers for which a projection cannot
-	//! tell which rows need them.
-	vector<idx_t> FindTargets() {
+	//! tell which rows need them. If the conditions do not have to be exact, they can also be true for other rows.
+	vector<idx_t> FindTargets(bool is_exact) {
 		targets.clear();
 		vector<idx_t> unknown;
 		for (idx_t i = 0; i < answers.size(); i++) {
 			unique_ptr<Expression> condition;
 			AddPlaces(answers[i].places, answers[i].column, condition);
-			if (!FindTargets(*op.children[0], answers[i].column, std::move(condition))) {
+			if (!FindTargets(*op.children[0], answers[i].column, std::move(condition), is_exact)) {
 				unknown.push_back(i);
 			}
 		}
 		return unknown;
 	}
 
-	bool FindTargets(LogicalOperator &plan, const ColumnBinding &column, unique_ptr<Expression> condition) {
+	bool FindTargets(LogicalOperator &plan, const ColumnBinding &column, unique_ptr<Expression> condition,
+	                 bool is_exact) {
 		if (IsProjection(plan)) {
 			auto &projection = plan.Cast<LogicalProjection>();
-			if (!ReplaceColumns(
-			        condition, projection.table_index,
-			        [&](idx_t index, const LogicalType &) { return CopyColumn(*projection.expressions[index]); }) ||
-			    condition->IsVolatile() || IsLarge(*condition)) {
+			auto move_part = [&](unique_ptr<Expression> &part) {
+				return ReplaceColumns(part, projection.table_index,
+				                      [&](idx_t index, const LogicalType &) {
+					                      return CopyColumn(*projection.expressions[index]);
+				                      }) &&
+				       !part->IsVolatile();
+			};
+			if (!ChangeParts(condition, is_exact, move_part) || IsLarge(*condition)) {
 				return false;
 			}
 			targets.push_back({projection, column.column_index.GetIndex(), std::move(condition)});
@@ -4957,26 +5973,79 @@ private:
 			for (auto &child : plan.children) {
 				auto bindings = child->GetColumnBindings();
 				auto child_condition = condition->Copy();
-				is_known = ReplaceColumns(child_condition, table_index,
-				                          [&](idx_t index, const LogicalType &type) {
-					                          return make_uniq<BoundColumnRefExpression>(type, bindings[index]);
-				                          }) &&
-				           FindTargets(*child, bindings[column.column_index.GetIndex()], std::move(child_condition)) &&
+				auto move_part = [&](unique_ptr<Expression> &part) {
+					return ReplaceColumns(part, table_index, [&](idx_t index, const LogicalType &type) {
+						return make_uniq<BoundColumnRefExpression>(type, bindings[index]);
+					});
+				};
+				is_known = ChangeParts(child_condition, is_exact, move_part) &&
+				           FindTargets(*child, bindings[column.column_index.GetIndex()], std::move(child_condition),
+				                       is_exact) &&
 				           is_known;
 			}
 			return is_known;
 		}
 		// The projection has rows that an operator in between can drop. The condition must not fail for these.
-		if (!HandsOnColumns(plan) || CanFail(*condition) || !AddReader(plan, column, condition)) {
+		auto cannot_fail = [](const unique_ptr<Expression> &part) {
+			return !CanFail(*part);
+		};
+		if (!HandsOnColumns(plan) || !ChangeParts(condition, is_exact, cannot_fail) ||
+		    !AddReader(plan, column, condition)) {
 			return false;
 		}
-		for (auto &child : plan.children) {
-			auto bindings = child->GetColumnBindings();
-			if (std::find(bindings.begin(), bindings.end(), column) != bindings.end()) {
-				return FindTargets(*child, column, std::move(condition));
+		for (idx_t i = 0; i < plan.children.size(); i++) {
+			auto bindings = plan.children[i]->GetColumnBindings();
+			if (std::find(bindings.begin(), bindings.end(), column) == bindings.end()) {
+				continue;
 			}
+			marks.RemoveMark(plan, condition);
+			if (!is_exact && HasPartners(plan)) {
+				if (!ChangeParts(condition, false, cannot_fail)) {
+					return false;
+				}
+				condition = JoinedCondition(marks, plan, i).Move(std::move(condition));
+			}
+			return condition && FindTargets(*plan.children[i], column, std::move(condition), is_exact);
 		}
 		return false;
+	}
+
+	//! Returns whether the operator joins the rows of both inputs, so that each can have several partners.
+	static bool HasPartners(const LogicalOperator &op) {
+		if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return false;
+		}
+		auto join_type = op.Cast<LogicalJoin>().join_type;
+		return join_type == JoinType::INNER || join_type == JoinType::LEFT || join_type == JoinType::RIGHT ||
+		       join_type == JoinType::OUTER;
+	}
+
+	//! Changes each part of a condition for another place in the plan. Leaves out the parts that cannot change unless
+	//! the condition has to be exact: it is true for more rows then. Returns false if it cannot be used.
+	static bool ChangeParts(unique_ptr<Expression> &condition, bool is_exact,
+	                        const std::function<bool(unique_ptr<Expression> &)> &change) {
+		vector<unique_ptr<Expression>> places;
+		SplitConjunction(ExpressionType::CONJUNCTION_OR, std::move(condition), places);
+		for (auto &place : places) {
+			vector<unique_ptr<Expression>> parts;
+			SplitConjunction(ExpressionType::CONJUNCTION_AND, std::move(place), parts);
+			vector<unique_ptr<Expression>> new_parts;
+			for (idx_t i = 0; i < parts.size(); i++) {
+				// A part can rely on the ones before it, as 10 / x > 1 does on x <> 0.
+				bool can_rely = new_parts.size() == i;
+				if (change(parts[i]) && (can_rely || !CanFail(*parts[i]))) {
+					new_parts.push_back(std::move(parts[i]));
+				} else if (is_exact) {
+					return false;
+				}
+			}
+			if (new_parts.empty()) {
+				return false;
+			}
+			place = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(new_parts));
+		}
+		condition = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_OR, std::move(places));
+		return true;
 	}
 
 	//! Extends the condition to the rows that reach one of the places where an operator reads the column.
@@ -5076,6 +6145,7 @@ private:
 	LogicalOperator &op;
 	//! The columns below the operator that need a model.
 	column_binding_set_t &model_columns;
+	PartnerMarks &marks;
 
 	//! The columns that the operator reads.
 	column_binding_set_t read_columns;
@@ -5939,7 +7009,8 @@ bool CanShareModelCalls(const LogicalOperator &op, bool optimized) {
 
 //! Calls the model once for all copies of a call, and only for the rows that need the answer.
 void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, vector<reference<LogicalOperator>> &parents,
-                    LogicalOperator &op, column_binding_set_t &model_columns, bool optimized) {
+                    LogicalOperator &op, column_binding_set_t &model_columns, optional_ptr<PartnerMarks> marks) {
+	bool optimized = marks != nullptr;
 	parents.push_back(op);
 	bool can_share = CanShareModelCalls(op, optimized) && !HasSubquery(op);
 	if (can_share) {
@@ -5949,19 +7020,20 @@ void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, vector<re
 		}
 	}
 	if (optimized && (can_share || op.type == LogicalOperatorType::LOGICAL_MERGE_INTO)) {
-		UnreadAnswers(binder, root, parents, model_columns).Skip();
+		UnreadAnswers(binder, root, parents, model_columns, *marks).Skip();
 	}
 	for (auto &child : op.children) {
-		SaveModelCalls(binder, root, parents, *child, model_columns, optimized);
+		SaveModelCalls(binder, root, parents, *child, model_columns, marks);
 	}
 	parents.pop_back();
 }
 
-void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, bool optimized) {
+//! Joins can mark the rows that need an answer if DuckDB's optimizer is done with the plan.
+void SaveModelCalls(Binder &binder, unique_ptr<LogicalOperator> &root, optional_ptr<PartnerMarks> marks) {
 	vector<reference<LogicalOperator>> parents;
 	column_binding_set_t model_columns;
 	FindModelColumns(*root, model_columns);
-	SaveModelCalls(binder, root, parents, *root, model_columns, optimized);
+	SaveModelCalls(binder, root, parents, *root, model_columns, marks);
 }
 
 void SortConditions(LogicalOperator &plan) {
@@ -6002,7 +7074,7 @@ optional_ptr<LogicalOperator> FindTargetJoin(LogicalOperator &rows, const Expres
 		bool is_join = op.get().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		               op.get().type == LogicalOperatorType::LOGICAL_ANY_JOIN;
 		if (is_join && op.get().Cast<LogicalJoin>().join_type == JoinType::LEFT &&
-		    IsRowId(*op.get().children[1], row_id)) {
+		    IsRowId(rows, *op.get().children[1], row_id)) {
 			return op.get();
 		}
 		auto source = GetSource(op);
@@ -6050,7 +7122,7 @@ void AfterBinding(PlannerExtensionInput &input, BoundStatement &statement) {
 		    !Optimizer::OptimizerDisabled(input.context, OptimizerType::EXTENSION)) {
 			SubqueryTables(input.binder, statement.plan).MoveOut();
 		}
-		SaveModelCalls(input.binder, statement.plan, false);
+		SaveModelCalls(input.binder, statement.plan, nullptr);
 		MoveModelCalls(input.binder, statement.plan, false);
 		ClearChecked(*statement.plan);
 		AddDistinctShortcuts(*statement.plan);
@@ -6075,7 +7147,8 @@ void AfterOptimizing(OptimizerExtensionInput &input, unique_ptr<LogicalOperator>
 	    !HasOperator(*plan, [&](const LogicalOperator &op) { return IsLargeRangeJoin(input.context, op); });
 	NeededRows(input.context, input.optimizer.binder, plan, can_share_rows).Apply();
 	MoveJoinCalls(input.context, input.optimizer.binder, plan, plan, can_share_rows, false, 0);
-	SaveModelCalls(input.optimizer.binder, plan, true);
+	PartnerMarks marks(input.context, input.optimizer.binder, plan, can_share_rows);
+	SaveModelCalls(input.optimizer.binder, plan, marks);
 	UnreadAnswers::RemoveMarks(*plan);
 	MoveModelCalls(input.optimizer.binder, plan, true);
 	SortConditions(*plan);

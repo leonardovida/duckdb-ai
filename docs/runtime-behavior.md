@@ -148,6 +148,17 @@ and `OR`, and for aggregates such as
 0.13.1 and earlier skip these rows only if the model function itself is inside
 the `CASE` or `coalesce()`.
 
+The columns that decide can also come from a joined table. This query calls the
+model only for tickets that have no label in `manual_labels`:
+
+```sql
+SELECT t.ticket_id, coalesce(m.label, t.ai_label) AS label
+FROM labeled_tickets AS t
+LEFT JOIN manual_labels AS m USING (ticket_id);
+```
+
+Version 0.13.1 and earlier call the model for every ticket in this query.
+
 `INSERT OR IGNORE`, `INSERT ... ON CONFLICT DO NOTHING` and `MERGE INTO` need an
 answer only for the rows that they write. If `ticket_labels` has a primary key,
 this statement calls the model only for new tickets each time it runs:
@@ -183,11 +194,12 @@ These queries need more calls than they return rows:
   `ORDER BY customers.revenue * tickets.priority`. Join, group and limit the input
   first and call the model on the result. Do the same if you join on a range such
   as `BETWEEN` and sort by the other table.
-- A column of another table decides which answers of a view are needed, as in
-  `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
-  after the join instead. The same goes for a `MERGE INTO` whose source calls the
-  model if `WHEN MATCHED` uses the answer for some of the rows. Call the model in
-  the actions instead.
+- A column of a joined table decides which answers are needed, as in the query
+  with `manual_labels`, but the join has no `=` condition or is an `ASOF JOIN`,
+  the joined table calls a model too, or the condition can fail. A cast such as
+  `m.score::INTEGER > 2` can fail, and so can
+  `m.labeled_at + INTERVAL 7 DAY < now()`. `TRY_CAST(m.score AS INTEGER) > 2`
+  cannot. Call the model after the join instead.
 - `WITH ... AS MATERIALIZED` and `CREATE TABLE ... AS` compute all of their rows.
 - Two parts of a query read the same answer of a `WITH` table. The model then sees
   all rows of that table. If only one part reads the answer, it sees the rows that
