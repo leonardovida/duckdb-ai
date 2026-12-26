@@ -85,6 +85,22 @@ the other table is more than 100 times larger and has over 1 million rows, or if
 both tables have over 1,000 rows and are joined only on a range such as
 `BETWEEN`.
 
+A `LIMIT` after the join drops rows as well. This query makes 10 calls, for the
+latest 10 tickets that have a customer:
+
+```sql
+SELECT customers.name, summary
+FROM ticket_summaries
+JOIN customers USING (customer_id)
+ORDER BY ticket_id DESC
+LIMIT 10;
+```
+
+The sort columns must come from the table that the model reads or from the first
+table of a `LEFT JOIN`. If the view combines several tables with `UNION ALL`, the
+model sees up to 10 rows of each. Version 0.13.1 and earlier summarize every
+ticket.
+
 A row also needs no call if the answer cannot change its result. This query calls
 the model only for tickets without a `manual_label`, although the view asks it
 about every ticket:
@@ -109,9 +125,10 @@ These queries need more calls than they return rows:
 
 - The answer decides which rows are left, for example in `WHERE`, `ORDER BY` or
   `GROUP BY`.
-- An `ORDER BY ... LIMIT` follows a join, a `GROUP BY` or a `UNION ALL` that
-  reads the answers. Join, group and limit the input first and call the model on
-  the result.
+- An `ORDER BY ... LIMIT` follows a `GROUP BY` that reads the answers, or a join
+  with the table that has the sort column, as in
+  `ORDER BY customers.revenue DESC LIMIT 10`. Join, group and limit the input
+  first and call the model on the result.
 - A column of another table decides which answers of a view are needed, as in
   `CASE WHEN customers.is_active THEN summary END` after a join. Call the model
   after the join instead.

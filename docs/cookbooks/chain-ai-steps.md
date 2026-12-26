@@ -41,6 +41,7 @@ These behaviors are covered by the extension's tests, so you can rely on them:
 | Reading several fields of a call from a subquery: `SELECT r.a, r.b FROM (SELECT ai_...(x) AS r ...)` | One per row. |
 | `unnest(ai_extract_record(x, ...))`, `NULLIF(ai_complete(x), '')`, `CASE ai_classify(x, ...) WHEN ...` or a macro that uses its argument several times | One per row, from the release after 0.13.1. Earlier versions make one call for each field or use, and the answers can differ. |
 | `JOIN customers c ON ... WHERE c.country = 'IT' AND ai_filter(t.x, ...)`, or a join with a view or subquery that calls a model | Only rows with a match in the other table, from the release after 0.13.1. Earlier versions call the model for every row. |
+| `FROM summaries s JOIN customers c ON ... ORDER BY s.created_at DESC LIMIT 10` with a view that calls a model | Only the first 10 rows of the view with a match, from the release after 0.13.1. Earlier versions call the model for every row. |
 | `coalesce(manual_label, ai_label)` or `CASE WHEN ... THEN ai_label END` on an answer of a view or subquery, `is_open AND ai_filter(x, ...)` in a `SELECT`, or an aggregate with `FILTER (WHERE ...)` | Only rows whose result can depend on the answer, from the release after 0.13.1. Earlier versions call the model for every row. |
 | `JOIN levels ON ai_score(x, ...) BETWEEN low AND high`, or an `ASOF JOIN` on an answer | One per row of the table that the model reads, from the release after 0.13.1. Earlier versions can make one call for each pair of rows, and the answers can differ. |
 
@@ -51,7 +52,7 @@ Avoid these patterns:
 | `(ai_try_complete(x)).response, (ai_try_complete(x)).error` | Two calls per row. | Call once in a subquery and read both fields outside it. |
 | `SELECT ai_redact(x) AS clean, ai_summarize(clean)` | Binder error: an alias with side effects cannot be reused in the same `SELECT`. | Compute `clean` in a subquery or an earlier step table. |
 | `ai_summarize(coalesce(x, ''))` | The task functions, such as `ai_summarize` and `ai_classify`, still send a paid request for an empty string. `ai_complete`, `ai_extract_record`, `ai_chat` and `ai_embed` raise an error for it. | Pass NULL through. NULL inputs make no call. |
-| `ORDER BY ... LIMIT` after a join, `GROUP BY` or `UNION ALL` that reads answers | The model also sees the rows that the `LIMIT` drops. | Join, group and limit the input, then call the model on the result. |
+| `ORDER BY ... LIMIT` after a `GROUP BY` that reads answers, or by a column of the table that you join | The model also sees the rows that the `LIMIT` drops. | Join, group and limit the input, then call the model on the result. |
 | Rerunning a `CREATE OR REPLACE TABLE ... AS SELECT ai_...` | Every row is sent again. | Insert only rows missing from the step table, as below. |
 
 ## Combine steps before chaining them
