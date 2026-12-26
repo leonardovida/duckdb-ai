@@ -320,8 +320,8 @@ Good to know:
 Description: Lists the runs of `ai_enrich` that were started with
 `background := true`, with their progress. Such a run is a job of the database.
 It goes on when the connection that started it closes, for example the client of
-a [Quack server](quack-server.md#run-long-jobs-in-the-background). Available in
-the release after 0.13.1.
+a [Quack server](quack-server.md#run-long-jobs-in-the-background). Available from
+0.14.0.
 
 Example:
 
@@ -373,7 +373,7 @@ Good to know:
 
 Description: Stops a job, waits until it has saved the answers that it already has,
 and returns its row. Requests that were still open are dropped. Run the `ai_enrich`
-statement again to continue. Available in the release after 0.13.1.
+statement again to continue. Available from 0.14.0.
 
 Example:
 
@@ -784,8 +784,8 @@ Description: Starts the answer of one conversation and returns its ID at once. T
 database writes the answer in the background, and [`ai_chat_read`](#ai_chat_readchat_id-)
 returns the text, one statement for each part. Use it instead of `ai_chat_stream`
 where the rows of one statement arrive together, such as on a [Quack
-server](quack-server.md#show-an-answer-while-it-is-written). Available in the release
-after 0.13.1.
+server](quack-server.md#show-an-answer-while-it-is-written). Available from
+0.14.0.
 
 Example:
 
@@ -811,7 +811,7 @@ Result shape: one row with `chat_id VARCHAR`. The arguments are those of
 #### `ai_chat_read(chat_id, ...)`
 
 Description: Returns the text of an answer that `ai_chat_start` began. It waits until
-there is new text, or for about 10 seconds. Available in the release after 0.13.1.
+there is new text, or for about 10 seconds. Available from 0.14.0.
 
 Example:
 
@@ -842,7 +842,7 @@ is true. Without `position`, the row has the whole text so far.
 
 Description: Stops an answer, for example when the user presses a stop button, and
 returns the whole text so far. The provider can still charge for the request.
-Available in the release after 0.13.1.
+Available from 0.14.0.
 
 Example:
 
@@ -1437,7 +1437,7 @@ documents with overlap-only chunks or old platform-specific IDs. Generated
 hashes now have exactly 16 lowercase hex digits. Older Linux builds could
 produce 32 digits and older builds could format overlap differently under
 a non-English numeric locale. From 0.13.1, paragraphs also end at empty lines
-with Windows line endings, and after 0.13.1 table rows stay whole. Refresh the
+with Windows line endings, and from 0.14.0 table rows stay whole. Refresh the
 stored chunks and vectors of documents with such line endings or tables. Other
 documents keep their chunks and IDs.
 
@@ -2457,7 +2457,7 @@ A call without `tenant` has no tenant limits. A connection with a
 
 Description: `PRAGMA ai_lock_tenant(tenant)` gives this connection a tenant until
 it is closed. Use it before you hand the connection to SQL that you do not
-control. Available in the release after 0.13.1.
+control. Available from 0.14.0.
 
 ```sql
 SET GLOBAL duckdb_ai_tenant_budget_usd = 5;
@@ -2484,7 +2484,7 @@ and give each tenant only the data it may see.
 
 Description: Sets the token that a tenant uses to connect to a
 [Quack server with several teams](quack-server.md#give-each-team-its-own-token).
-Available in the release after 0.13.1.
+Available from 0.14.0.
 
 ```sql
 CALL ai_set_tenant_token('team-a', getenv('TEAM_A_TOKEN'));
@@ -2504,7 +2504,7 @@ Description: Hook for Quack's `quack_authentication_function` setting. It accept
 the tokens of [`ai_set_tenant_token()`](#ai_set_tenant_tokentenant-token) and
 remembers the tenant of the session. It does not accept the token of the server.
 See [Give each team its own token](quack-server.md#give-each-team-its-own-token).
-Available in the release after 0.13.1.
+Available from 0.14.0.
 
 ```sql
 SET GLOBAL quack_authentication_function = 'system.main.ai_quack_login';
@@ -2515,8 +2515,8 @@ SET GLOBAL quack_authentication_function = 'system.main.ai_quack_login';
 Description: Hook for Quack's `quack_authorization_function` setting. It returns
 the query, and for the first query of a session it puts a call of
 `ai_quack_session(session_id)` in front, which locks the connection to its tenant.
-The client can read the name with `getvariable('ai_tenant')`. Available in the
-release after 0.13.1.
+The client can read the name with `getvariable('ai_tenant')`. Available from
+0.14.0.
 
 ```sql
 SET GLOBAL quack_authorization_function = 'system.main.ai_quack_query';

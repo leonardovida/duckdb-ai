@@ -92,7 +92,7 @@ server, limit each query with `SET GLOBAL max_execution_time`, in milliseconds.
 
 A client does not have to stay connected while the server labels a large table. With
 `background := true`, `ai_enrich` returns a job at once and the server sends the
-calls. Available in the release after 0.13.1.
+calls. Available from 0.14.0.
 
 ```sql
 CONNECT srv;
@@ -117,8 +117,8 @@ restart, run the same `ai_enrich` statement to continue. See
 ## Show an answer while it is written
 
 Quack sends the rows of `ai_chat_stream` together at the end. Start the answer with
-`ai_chat_start` instead, and read it with one statement after the other. Available in
-the release after 0.13.1.
+`ai_chat_start` instead, and read it with one statement after the other. Available from
+0.14.0.
 
 ```sql
 FROM srv.query($$ FROM ai_chat_start([{role: 'user', content: 'Where is my order?'}]) $$);
@@ -182,8 +182,8 @@ per database instance:
 
 By default every client has the same token, so the server cannot tell who made a
 call. The two hooks below give each team a token of its own. The server then knows
-the tenant of every connection, and SQL cannot change it. Available in the release
-after 0.13.1.
+the tenant of every connection, and SQL cannot change it. Available from
+0.14.0.
 
 ```sql
 -- ai-server-teams.sql

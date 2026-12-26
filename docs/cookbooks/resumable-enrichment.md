@@ -11,7 +11,7 @@ keywords: ["resumable LLM batch", "DuckDB checkpoint", "retry failed rows", "ai_
 **Start with [`ai_enrich`](../functions.md#ai_enrichsource-).** One statement
 saves results in a table, skips rows that are done and resumes after a crash. Add
 `background := true` to go on with other queries while it runs, and follow it with
-[`ai_enrich_jobs()`](../functions.md#ai_enrich_jobs) (in the release after 0.13.1).
+[`ai_enrich_jobs()`](../functions.md#ai_enrich_jobs) (from 0.14.0).
 Use the options below when you need something it does not do:
 
 - [Plain SQL](#plain-sql), to control the table and the query yourself.
