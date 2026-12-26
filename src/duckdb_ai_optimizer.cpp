@@ -317,11 +317,16 @@ bool CanFail(const BoundFunctionExpression &call) {
 	if (call.Function().GetErrorMode() == FunctionErrors::CANNOT_ERROR || IsModelFunction(call.Function())) {
 		return false;
 	}
-	// These accept any text. They fail for other reasons, such as a wrong pattern.
 	auto &name = call.Function().GetName().GetIdentifierName();
-	for (auto prefix : {"__internal_", "array_extract", "array_slice", "left", "regexp_", "right", "substr"}) {
+	if (StringUtil::StartsWith(name, "__internal_")) {
+		return false;
+	}
+	for (auto prefix : {"array_extract", "array_slice", "left", "regexp_", "right", "substr"}) {
 		if (StringUtil::StartsWith(name, prefix)) {
-			return false;
+			// These accept any text, but another argument can be wrong, such as the pattern of a row.
+			auto &arguments = call.GetChildren();
+			return std::any_of(arguments.begin() + 1, arguments.end(),
+			                   [](const unique_ptr<Expression> &argument) { return !argument->IsFoldable(); });
 		}
 	}
 	return true;
@@ -377,7 +382,8 @@ bool CanFail(const TableFilter &filter) {
 
 //! Returns whether the operator can fail for some rows.
 bool CanFail(const LogicalOperator &op) {
-	bool can_fail = false;
+	// A scalar subquery must not find 2 rows.
+	bool can_fail = IsJoin(op) && op.Cast<LogicalJoin>().join_type == JoinType::SINGLE;
 	LogicalOperatorVisitor::EnumerateExpressions(
 	    op, [&](const unique_ptr<Expression> *expression) { can_fail = can_fail || CanFail(**expression); });
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {

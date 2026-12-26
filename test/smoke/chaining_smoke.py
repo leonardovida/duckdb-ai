@@ -393,6 +393,12 @@ def run(duckdb_path):
                 0,
             ),
             (
+                "SELECT n.id FROM (SELECT id, team, regexp_matches('1', replace(code, 'none', '[')) AS found FROM notes) n "
+                "JOIN (FROM rules WHERE word = 'none') r ON r.team = n.team AND contains(ai_complete(word), found::VARCHAR)",
+                0,
+                0,
+            ),
+            (
                 "SELECT n.id FROM notes n LEFT JOIN (FROM rules WHERE word = 'none') r "
                 "ON r.team = n.code::INTEGER AND contains(ai_complete(word), n.code)",
                 5000,
