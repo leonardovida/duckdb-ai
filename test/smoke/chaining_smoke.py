@@ -105,8 +105,8 @@ def run(duckdb_path):
         OLLAMA_BASE_URL=base,
     )
 
-    def query_all(sql, database=":memory:"):
-        process = subprocess.run(
+    def execute(sql, database=":memory:"):
+        return subprocess.run(
             [str(duckdb_path), "-unsigned", "-batch", "-bail", "-json", database],
             input="LOAD ai; " + sql,
             text=True,
@@ -114,6 +114,9 @@ def run(duckdb_path):
             env=env,
             timeout=60,
         )
+
+    def query_all(sql, database=":memory:"):
+        process = execute(sql, database)
         assert process.returncode == 0, process.stderr
         output = process.stdout.strip()
         results = []
@@ -799,6 +802,69 @@ def run(duckdb_path):
                     f"FROM {latest} {join} USING (team) ORDER BY {order} LIMIT 2;"
                 )
                 assert [row["id"] for row in rows] == ids, (join, order, rows)
+        # The model can leave out the rows on which another condition fails. That condition only leaves out rows before
+        # the model, and is checked again for the rows that the model keeps.
+        codes = (
+            "CREATE TABLE codes AS SELECT i AS id, i % 4 AS team, CASE WHEN i % 2 = 0 THEN i::VARCHAR ELSE 'none' END AS code "
+            "FROM range(40) t(i); "
+            "CREATE TABLE teams AS SELECT i AS team FROM range(3) t(i); "
+            "CREATE VIEW checked AS SELECT *, ai_complete(code) AS answer FROM codes; "
+            "CREATE VIEW numbers AS FROM codes WHERE ai_complete(code) <> 'ok:none'; "
+        )
+        is_number = "ai_complete(code) <> 'ok:none'"
+        for statement, ids, expected in (
+            (f"SELECT id FROM codes WHERE {is_number} AND code::INTEGER > 30", [32, 34, 36, 38], 24),
+            (f"SELECT id FROM codes WHERE code::INTEGER > 30 AND {is_number}", [32, 34, 36, 38], 24),
+            (f"SELECT id FROM codes WHERE {is_number} AND code::INTEGER > 30 AND id % 2 = 0", [32, 34, 36, 38], 4),
+            (f"DELETE FROM codes WHERE {is_number} AND code::INTEGER > 30 RETURNING id", [32, 34, 36, 38], 24),
+            (f"UPDATE codes SET team = 9 WHERE {is_number} AND code::INTEGER > 30 RETURNING id", [32, 34, 36, 38], 24),
+            ("SELECT id FROM checked WHERE answer <> 'ok:none' AND code::INTEGER > 30", [32, 34, 36, 38], 24),
+            (
+                "SELECT id FROM checked WHERE code::INTEGER > 30 AND answer <> 'ok:none' ORDER BY id DESC LIMIT 2",
+                [38, 36],
+                16,
+            ),
+            ("SELECT id FROM numbers WHERE code::INTEGER > 30", [32, 34, 36, 38], 24),
+            ("SELECT id FROM numbers WHERE json_extract(code, '$')::INTEGER > 30", [32, 34, 36, 38], 24),
+            (
+                "SELECT id FROM (SELECT id, code::INTEGER AS number FROM numbers) WHERE number > 30",
+                [32, 34, 36, 38],
+                24,
+            ),
+            (
+                "SELECT id FROM numbers WHERE code::INTEGER > 30 AND ai_complete('b' || id) <> 'ok:b34'",
+                [32, 36, 38],
+                28,
+            ),
+            (
+                "SELECT id FROM numbers JOIN teams USING (team) WHERE code::INTEGER > 30 ORDER BY id",
+                [32, 34, 36, 38],
+                14,
+            ),
+            (
+                "SELECT id FROM numbers n WHERE code::INTEGER > 30 AND EXISTS (FROM teams t WHERE t.team = n.team)",
+                [32, 34, 36, 38],
+                14,
+            ),
+            # DuckDB also applies the condition on c.id to the cast.
+            ("SELECT n.id FROM numbers n JOIN codes c ON n.code::INTEGER = c.id WHERE c.id < 4 ORDER BY 1", [0, 2], 22),
+            # These do not fail, so the model does not see the other rows.
+            ("SELECT id FROM numbers WHERE TRY_CAST(code AS INTEGER) > 30", [32, 34, 36, 38], 4),
+            (
+                "SELECT id FROM checked WHERE answer <> 'ok:none' AND (id % 2 = 0 AND code::INTEGER > 30 OR team = 3)",
+                [32, 34, 36, 38],
+                14,
+            ),
+        ):
+            calls.clear()
+            rows = query(f"{codes}{statement};")
+            assert [row["id"] for row in rows] == ids, (statement, rows)
+            assert len(calls) == expected, (statement, len(calls))
+            assert "ai_checked" not in json.dumps(query(f"{codes}EXPLAIN (FORMAT JSON) {statement};")), statement
+        # The query fails if the model keeps such a row.
+        for source in ("codes WHERE ai_complete(code) <> ''", "checked WHERE answer <> ''"):
+            process = execute(f"{codes}SELECT id FROM {source} AND code::INTEGER > 30;")
+            assert "Could not convert string 'none'" in process.stderr, (source, process.stdout, process.stderr)
         # A call or an answer that cannot change the result of a row costs nothing. The rows are the same as with a
         # macro that returns what the mock provider returns.
         labels = (

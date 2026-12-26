@@ -59,8 +59,12 @@ before they read other tables.
 
 - Several model conditions run in the order in which you write them. Start with
   the one that drops the most rows.
-- A cast such as `body::INTEGER > 5` also runs before the model and fails for
-  text that is no number. Write `TRY_CAST(body AS INTEGER) > 5`.
+- A condition can rely on the model, as in
+  `ai_filter(body, 'is a number') AND body::INTEGER > 5`. The model then also
+  sees the rows on which the cast fails, and the query fails only if it keeps one
+  of them. `TRY_CAST(body AS INTEGER) > 5` drops these rows without a call. Use it
+  also for a long `IN` list, because DuckDB runs `body::INTEGER IN (1, 2, ...)`
+  before the model. Version 0.13.1 and earlier run every such cast first.
 - You can read a prompt or a threshold from another table, for example with
   `ai_filter(body, (SELECT question FROM settings))`.
 
