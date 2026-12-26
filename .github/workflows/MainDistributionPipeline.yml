@@ -1,51 +1,17 @@
 #
-# Fast CI for the DuckDB AI extension.
+# CI for the DuckDB AI extension.
 #
-# Code and test changes run formatting, clang-tidy, release build, SQLLogicTests,
-# and deterministic provider smokes. The Jev cookbook is included because its
-# SQL is executed by the mock smoke suite. The function reference is included
-# because docs_coverage_smoke.py checks it against the registered functions.
-# The other cookbooks are included because a smoke suite runs their SQL.
-# The macOS and Windows builds, their smokes and owned-code sanitizers run on
-# every change; the full distribution matrix remains manual. The quickstart
-# smoke runs the README, introductory guides and the homepage SQL against a
-# local provider.
+# A pull request only runs the regression tests: a release build on Linux with
+# the SQLLogicTests and the mock-provider smoke suites. The paths include the
+# docs whose SQL a smoke suite runs or checks.
+# Formatting, clang-tidy, the sanitizers and the macOS and Windows builds with
+# their smoke suites run once a day on main. Start the workflow by hand to run
+# them before a release. The full distribution matrix is an option of that run.
 #
 name: CI
 
 on:
   pull_request:
-    paths:
-      - '.github/workflows/MainDistributionPipeline.yml'
-      - '.clang-format'
-      - '.clang-tidy'
-      - '.gitmodules'
-      - 'CMakeLists.txt'
-      - 'Makefile'
-      - 'extension_config.cmake'
-      - 'vcpkg.json'
-      - 'duckdb'
-      - 'extension-ci-tools'
-      - 'src/**'
-      - 'test/**'
-      - 'examples/**'
-      - 'scripts/**'
-      - 'docs/cookbooks/jev-decisions.md'
-      - 'README.md'
-      - 'docs/index.md'
-      - 'docs/choose-a-function.md'
-      - 'docs/choose-your-setup.md'
-      - 'website/src/components/*.sql'
-      - 'docs/functions.md'
-      - 'docs/cookbooks/chain-ai-steps.md'
-      - 'docs/cookbooks/batch-planning.md'
-      - 'docs/cookbooks/automatic-evals.md'
-      - 'docs/cookbooks/trace-evaluations.md'
-      - 'docs/cookbooks/resumable-enrichment.md'
-      - 'docs/cookbooks/customer-chat.md'
-  push:
-    branches:
-      - main
     paths:
       - '.github/workflows/MainDistributionPipeline.yml'
       - '.clang-format'
@@ -98,6 +64,7 @@ env:
 jobs:
   format-check:
     name: Format check
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-22.04
     env:
       CC: gcc-10
@@ -131,6 +98,7 @@ jobs:
 
   tidy-check:
     name: Tidy check
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     env:
       CC: gcc
@@ -177,7 +145,7 @@ jobs:
         run: ccache --show-stats || true
 
   build-test:
-    name: Build and test
+    name: Regression tests
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -221,9 +189,10 @@ jobs:
 
       - name: Run mock-provider smoke tests
         shell: bash
-        run: make smoke
+        run: make smoke SMOKE="-j 4"
 
       - name: Run owned-code ASan and UBSan checks
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           cmake -G Ninja -S duckdb -B build/release -DAI_ENABLE_SANITIZERS=ON
@@ -239,6 +208,7 @@ jobs:
 
   platform-checks:
     name: Platform checks
+    if: github.event_name != 'pull_request'
     uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
     with:
       duckdb_version: v2.0.1
@@ -286,7 +256,7 @@ jobs:
 
   repository-checks:
     name: Repository checks
-    if: always()
+    if: always() && github.event_name != 'pull_request'
     needs: [format-check, tidy-check, build-test, platform-checks, platform-smoke]
     runs-on: ubuntu-24.04
     steps:
