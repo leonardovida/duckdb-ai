@@ -27,8 +27,8 @@
 | duckdb_ai_output_token_price_per_million | Output token price in USD per million tokens for estimated_cost_usd; -1 disables manual pricing                             | DOUBLE     | GLOBAL | []      | -1.0        |
 | duckdb_ai_prompt_cache                   | Send provider-side prompt caching hints (OpenAI, Anthropic, xAI) for repeated prompt prefixes                               | BOOLEAN    | GLOBAL | []      | NULL        |
 | duckdb_ai_provider                       | Default provider for ai_* functions, for example 'ollama', 'openai' or 'anthropic'                                          | VARCHAR    | GLOBAL | []      |             |
-| duckdb_ai_response_format                | Default completion response format: text, json_object or json_schema                                                        | VARCHAR    | GLOBAL | []      |             |
-| duckdb_ai_response_schema                | Default JSON Schema for structured completion responses                                                                     | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_response_format                | Default response format of ai_complete, ai_complete_json, ai_chat and ai_agg: text, json_object or json_schema              | VARCHAR    | GLOBAL | []      |             |
+| duckdb_ai_response_schema                | Default JSON Schema for the answers of ai_complete, ai_complete_json, ai_chat and ai_agg                                    | VARCHAR    | GLOBAL | []      |             |
 | duckdb_ai_retry_backoff_ms               | Base wait between retries in milliseconds (0 to 60000), with jitter; -1 uses the default                                    | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_retry_count                    | Retries after network errors and statuses such as 429 and 5xx (0 to 10); -1 retries brief failures twice                    | BIGINT     | GLOBAL | []      | -1          |
 | duckdb_ai_sql_assistant_model            | Default model for ai_sql, ai_query_data, ai_explain_sql and ai_fix_sql                                                      | VARCHAR    | GLOBAL | []      |             |
