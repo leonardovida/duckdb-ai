@@ -7,6 +7,10 @@ include SQL API changes and patch versions should preserve the SQL API.
 
 ## Unreleased
 
+### Documentation
+
+- The provider guide and the `source_note` of `ai_model_prices()` no longer mention TypeSafe's introductory price for `jev-1.16.0`, which ends on December 31, 2026. Cost estimates stay the same, because they already used the standard price.
+
 ## 0.14.0 - 2026-12-26
 
 ### Highlights

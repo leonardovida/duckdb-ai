@@ -387,13 +387,12 @@ The result preserves the complete response, including `answers`, per-option
 probabilities, confidence, the resolved model version, and usage. The extension
 appends `/systemone` to the base URL automatically.
 
-As checked on December 24, 2026, `jev-latest` points to `jev-1.14.0` and
+As checked on December 31, 2026, `jev-latest` points to `jev-1.14.0` and
 `jev-preview` points to `jev-1.16.0`. Input costs $0.042 per million tokens and
-output is free. TypeSafe charges half that rate for `jev-1.16.0` through December
-31, 2026, but `ai_usage()` estimates the standard rate. Pin the version when tuning
-decision thresholds, because an alias can move to another model. Choice supports up to
-255 options, and Score accepts 2 to 10 ordered levels. A Score uses the level
-indices, so a three-level rubric produces values from 0 to 2.
+output is free. Pin the version when tuning decision thresholds, because an alias
+can move to another model. Choice supports up to 255 options, and Score accepts 2 to
+10 ordered levels. A Score uses the level indices, so a three-level rubric produces
+values from 0 to 2.
 
 The extension's mock tests check HTTP contracts, not Jev's live latency or
 prediction quality. Follow the [typed decisions cookbook](cookbooks/jev-decisions.md)
